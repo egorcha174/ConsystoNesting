@@ -1,0 +1,38 @@
+﻿# Consysto Nesting — isolated technical prototype 0.1
+
+Independent Windows desktop application for sheet nesting. Separate repository from `D:\PROJECTS\ConsystoFlatPattern`; the existing Inventor add-in and its installation are not modified.
+
+## Current prototype
+
+- Windows Forms desktop executable (.NET 8), drag-and-drop or dialog-based DXF import.
+- Strict DXF validation using **copied and independently built** `DxfParser`, `DxfContourValidator`, and `DxfIntersections` from the existing Consysto FlatPattern Geometry codebase. Copies are in `src/Consysto.Nesting.Core/Geometry` and must be synchronised deliberately, never overwritten automatically.
+- Only explicit millimetre DXF (`$INSUNITS=4`) and supported closed 2D cutting contours on `CUT`, `CUTTING`, `IV_OUTER_PROFILE(S)` and `IV_INTERIOR_PROFILE(S)` layers are accepted. Unknown entities, critical contour defects and MARK/ETCH are blocked. No silent guesses about units or layers.
+- Quantity per part and adjustable sheet dimensions/gap/margin.
+- **Baseline rectangle shelf packing** without rotations; safe separations by bounding boxes. NOT an optimized irregular polygon nesting engine.
+- Exact supported LINE, ARC and CIRCLE cutting primitives preserved on the exported sheet DXF. The preview uses sampled curves only for display; exported geometry remains exact. Reparse and validate output; existing files are never overwritten.
+- Read-only CAD installation discovery using COM ProgID registration and Windows uninstall metadata: Autodesk Inventor, SolidWorks, KOMPAS-3D. This does NOT activate CAD or claim native import readiness.
+
+## Not available yet
+
+- Actual extraction from IAM/IPT, SLDASM/SLDPRT, A3D/M3D/CDW (adapters are interface-only).
+- SVG, CDR, DWG import.
+- Irregular-polygon nesting, rotations, part-in-hole placement, common-line cutting, remnant sheets, manual moves.
+- Materials/thickness grouping, grain direction, tool kerf compensation, lead-in/out, CAM postprocessors.
+- Subscriptions, billing, installer, Caramel theme integration.
+
+**Do not use this prototype as a final manufacturing CAM solution.** Operators must verify units, contours, process constraints, cutting sequence and toolpath in their CAM software.
+
+## Build and check
+
+```powershell
+dotnet build .\src\Consysto.Nesting.Desktop\Consysto.Nesting.Desktop.csproj -c Release
+dotnet run --project .\tests\Consysto.Nesting.Smoke\Consysto.Nesting.Smoke.csproj -c Release
+```
+
+To test the full import/export flow against diagnostic DXF data:
+
+```powershell
+dotnet run --project .\tests\Consysto.Nesting.Smoke\Consysto.Nesting.Smoke.csproj -c Release -- 'D:\PROJECTS\ConsystoFlatPattern\artifacts\diag-20261119'
+```
+
+Double-click `build\preview\Consysto.Nesting.Desktop.exe` (requires the .NET 8 Windows Desktop Runtime). Source code is in `src`, tests are in `tests`.
