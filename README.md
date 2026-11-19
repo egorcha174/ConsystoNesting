@@ -43,3 +43,16 @@ Double-click `build\preview\Consysto.Nesting.Desktop.exe` (requires the .NET 8 W
 - Fixed `SplitContainer` initialization: `PanelMinSize` and `SplitterDistance` are set **after** the form is shown and has actual layout dimensions, not when its default size is 150 pixels.
 - Added `%LOCALAPPDATA%\Consysto\Nesting\startup-errors.log` on fatal startup exceptions.
 - `tools\smoke-startup.ps1` launches the published executable and requires a non-zero Win32 main-window handle and the expected window title. Merely seeing a live process is not enough.
+
+## DXF layer assignment (0.1.1)
+
+1. `Добавить DXF` or drag the file onto the main window.
+2. The layer dialog lists source layer names, object counts and actual geometry. Choose `Рез`, `Гравировка`, `Линия гиба`, or `Игнорировать` for **each** layer; `Не назначено` is blocking. Layer `0` defaults to `Не назначено`.
+3. `Применить и импортировать` verifies the chosen cutting contours are closed. Open engraving lines are allowed.
+4. With a selected imported part, `Слои...` reopens its mapping and revalidates its geometry.
+5. If adding several files, an unchecked-by-default checkbox may explicitly reuse mappings **only for files with identical sets of layer names in the same import operation**.
+6. Exported DXF has separate `CUT` (cutting) and `ENGRAVE` (marking) layers; `BEND` and `Игнорировать` are not exported in 0.1.1. All original DXF files remain unchanged.
+
+The working test file `(2)ST-DV.02022026.001(0g0,5)_1.dxf` has 16 `LINE` entities on layer `0`, forming four rectangular loops. Mapping `0` to `Рез` yields the expected 843 x 638 mm bounding size; it passes contour verification and DXF roundtrip export. This result does **not** establish full CAM or cut-order readiness.
+
+The fixed preview is published in **both** `build/preview/` and `build/preview-0.1.1/`. The versioned folder is retained for rollback/isolation. Run `tools/smoke-startup.ps1` to verify the actual main window, and `tests/Consysto.Nesting.UiSmoke` to verify the layer dialog on the test DXF.

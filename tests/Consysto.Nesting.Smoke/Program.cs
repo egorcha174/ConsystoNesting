@@ -44,7 +44,37 @@ try
     var markFile=Path.Combine(dir,"mark.dxf");
     File.WriteAllText(markFile,File.ReadAllText(path).Replace("0\r\nENDSEC\r\n0\r\nEOF", "0\r\nCIRCLE\r\n8\r\nMARK\r\n10\r\n200\r\n20\r\n200\r\n40\r\n3\r\n0\r\nENDSEC\r\n0\r\nEOF"));
     try{DxfImport.Read(markFile);throw new Exception("mark silently lost");}
-    catch(InvalidDataException){Check(true,"unconfigured MARK layer blocked");}    Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
+    catch(InvalidDataException){Check(true,"unconfigured MARK layer blocked");}    var mixed=Path.Combine(dir,"mixed.dxf");
+    var insert="0\r\nLINE\r\n8\r\nETCH\r\n10\r\n15\r\n20\r\n15\r\n11\r\n50\r\n21\r\n15\r\n"+
+               "0\r\nLINE\r\n8\r\n0\r\n10\r\n150\r\n20\r\n150\r\n11\r\n160\r\n21\r\n150\r\n";
+    File.WriteAllText(mixed,File.ReadAllText(path).Replace("0\r\nENDSEC\r\n0\r\nEOF",insert+"0\r\nENDSEC\r\n0\r\nEOF"));
+    var inspection=DxfLayerMapping.Inspect(mixed);
+    Check(inspection.Layers.Count==3 && inspection.Layers.Any(x=>x.Name=="0"&&x.Suggested==LayerOperation.Unassigned),"layer 0 is not assumed to be cutting");
+    try{DxfLayerMapping.Build(inspection,1);throw new Exception("auto assigned layer 0");}
+    catch(InvalidDataException){Check(true,"unknown layer requires user assignment");}
+    var assignments=new Dictionary<string,LayerOperation>{{"0",LayerOperation.Ignore},{"CUT",LayerOperation.Cut},{"ETCH",LayerOperation.Engrave}};
+    var mixedPart=DxfLayerMapping.Build(inspection,1,assignments);
+    Check(mixedPart.Geometry.Elements.Count(x=>x.Layer=="ENGRAVE")==1,"open engraving imported separately");
+    Check(mixedPart.Geometry.Elements.All(x=>x.Layer!="0"),"ignored layer omitted intentionally");
+    var mixedNest=ShelfNesting.Place(new[]{mixedPart},new(250,120,10,5));
+    var mixedTarget=Path.Combine(dir,"mixed-output.dxf");
+    DxfSheetWriter.Export(mixedNest,0,mixedTarget);
+    var mixedOut=DxfParser.Read(mixedTarget);
+    Check(mixedOut.Elements.Count(x=>x.Layer=="ENGRAVE")==1,"open engraving survives DXF roundtrip");
+    Check(mixedOut.Elements.Count(x=>x.Layer=="CUT")==5,"source cutting geometry preserved");
+    try{DxfLayerMapping.Build(inspection,1,new Dictionary<string,LayerOperation>{{"0",LayerOperation.Ignore},{"CUT",LayerOperation.Cut},{"ETCH",LayerOperation.Cut}});throw new Exception("open cut accepted");}
+    catch(InvalidDataException){Check(true,"open engraving cannot be mislabeled as valid cut");}
+    System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+    var russian=Path.Combine(dir,"russian.dxf");
+    var localText=File.ReadAllText(path)
+        .Replace("9\r\n$INSUNITS", "9\r\n$DWGCODEPAGE\r\n3\r\nANSI_1251\r\n9\r\n$INSUNITS")
+        .Replace("8\r\nCUT", "8\r\nРЕЗ");
+    File.WriteAllBytes(russian,System.Text.Encoding.GetEncoding(1251).GetBytes(localText));
+    var ru=DxfLayerMapping.Inspect(russian);
+    Check(ru.Layers.Count==1&&ru.Layers[0].Name=="РЕЗ","DXF ANSI_1251 Cyrillic layer names decoded");
+    var ruPart=DxfLayerMapping.Build(ru,1,new Dictionary<string,LayerOperation>{{"РЕЗ",LayerOperation.Cut}});
+    Check(ruPart.Bounds.Width==100&&ruPart.Bounds.Height==60,"Cyrillic layer mapped to exact CUT geometry");
+    Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
 if(args.Length>0)
@@ -52,6 +82,18 @@ if(args.Length>0)
     var folder=args[0];
     int valid=0,invalid=0;
     var accepted=new List<PartDefinition>();
+    if(File.Exists(folder))
+    {
+        var info=DxfLayerMapping.Inspect(folder);
+        Console.WriteLine($"SOURCE {Path.GetFileName(folder)}: "+string.Join(", ",info.Layers.Select(x=>$"{x.Name} ({x.ElementCount}): {x.Suggested}")));
+        var map=info.Layers.ToDictionary(x=>x.Name,x=>x.Name=="0"?LayerOperation.Cut:x.Suggested,StringComparer.OrdinalIgnoreCase);
+        var part=DxfLayerMapping.Build(info,1,map);
+        var sheets=ShelfNesting.Place(new[]{part},new NestingOptions(3000,1500,8,10));
+        var target=Path.Combine(Path.GetTempPath(),"layer-real-"+Guid.NewGuid().ToString("N")+".dxf");
+        try{DxfSheetWriter.Export(sheets,0,target);Console.WriteLine($"REAL DXF passed: {part.Bounds.Width:0.##} x {part.Bounds.Height:0.##} mm, {part.Geometry.Elements.Count} primitives, exported {new FileInfo(target).Length} bytes");}
+        finally {if(File.Exists(target))File.Delete(target);}
+        return;
+    }
     foreach(var file in Directory.EnumerateFiles(folder,"part_*.dxf").Order())
     {
         try {var part=DxfImport.Read(file);accepted.Add(part);valid++;Console.WriteLine($"READY {Path.GetFileName(file)} {part.Bounds.Width:0.#}x{part.Bounds.Height:0.#}");}
@@ -67,4 +109,6 @@ if(args.Length>0)
         finally{if(File.Exists(target))File.Delete(target);}
     }
 }
+
+
 
