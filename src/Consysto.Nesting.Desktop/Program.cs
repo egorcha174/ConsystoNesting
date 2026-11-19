@@ -1,5 +1,26 @@
 ﻿namespace Consysto.Nesting.Desktop;
 internal static class Program
 {
-    [STAThread] private static void Main(){ApplicationConfiguration.Initialize();Application.Run(new MainForm());}
+    [STAThread]
+    private static void Main()
+    {
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new MainForm());
+        }
+        catch(Exception ex)
+        {
+            var message=ex.ToString();
+            try
+            {
+                var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Consysto","Nesting");
+                Directory.CreateDirectory(folder);
+                File.AppendAllText(Path.Combine(folder,"startup-errors.log"),$"{DateTimeOffset.Now:O}\r\n{message}\r\n\r\n");
+            }
+            catch { /* Logging must not hide the original failure. */ }
+            MessageBox.Show("Ошибка запуска Consysto Nesting:\n"+ex.Message+"\n\nПодробности: %LOCALAPPDATA%\\Consysto\\Nesting\\startup-errors.log",
+                "Consysto Nesting",MessageBoxButtons.OK,MessageBoxIcon.Error);
+        }
+    }
 }

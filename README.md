@@ -36,3 +36,10 @@ dotnet run --project .\tests\Consysto.Nesting.Smoke\Consysto.Nesting.Smoke.cspro
 ```
 
 Double-click `build\preview\Consysto.Nesting.Desktop.exe` (requires the .NET 8 Windows Desktop Runtime). Source code is in `src`, tests are in `tests`.
+
+## Startup fix (2026-11-19)
+
+- Fixed WinForms `NumericUpDown` initialization: minimum and maximum are assigned **before** the initial value (otherwise the default Max=100 throws for a 3000-mm sheet).
+- Fixed `SplitContainer` initialization: `PanelMinSize` and `SplitterDistance` are set **after** the form is shown and has actual layout dimensions, not when its default size is 150 pixels.
+- Added `%LOCALAPPDATA%\Consysto\Nesting\startup-errors.log` on fatal startup exceptions.
+- `tools\smoke-startup.ps1` launches the published executable and requires a non-zero Win32 main-window handle and the expected window title. Merely seeing a live process is not enough.

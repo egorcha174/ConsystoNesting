@@ -15,7 +15,7 @@ internal sealed class MainForm:Form
     readonly Button export=new(){Text="Экспорт DXF",Enabled=false,AutoSize=true};
     NestingResult? result;
     int currentSheet;
-    static NumericUpDown Number(int start,int low,int high)=>new(){Value=start,Minimum=low,Maximum=high,Width=90};
+    static NumericUpDown Number(int start,int low,int high)=>new(){Minimum=low,Maximum=high,Value=start,Width=90};
     static Button Button(string text,Action onClick)
     {
         var b=new Button{Text=text,AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(45,105,137),ForeColor=Color.White,Margin=new Padding(2,2,8,2)};
@@ -28,7 +28,14 @@ internal sealed class MainForm:Form
         var page=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,Padding=new Padding(15)};
         page.RowStyles.Add(new RowStyle(SizeType.Absolute,75));page.RowStyles.Add(new RowStyle(SizeType.Percent,100));page.RowStyles.Add(new RowStyle(SizeType.Absolute,35));Controls.Add(page);
         page.Controls.Add(new Label{Text="CONSYSTO   /   NESTING\nDXF · автономный раскрой · обнаружение CAD",Dock=DockStyle.Fill,Font=new Font("Segoe UI Semibold",17),ForeColor=Color.FromArgb(35,67,90)},0,0);
-        var split=new SplitContainer{Dock=DockStyle.Fill,SplitterDistance=400,Panel1MinSize=320,Panel2MinSize=400};page.Controls.Add(split,0,1);
+        var split=new SplitContainer{Dock=DockStyle.Fill};page.Controls.Add(split,0,1);
+        Shown+=(_,_)=>{
+            int available=split.ClientSize.Width-split.SplitterWidth;
+            if(available>=700){
+                split.Panel1MinSize=300;split.Panel2MinSize=360;
+                split.SplitterDistance=Math.Clamp(400,300,available-360);
+            }
+        };
         var left=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,Padding=new Padding(0,0,12,0)};
         left.RowStyles.Add(new RowStyle(SizeType.Absolute,45));left.RowStyles.Add(new RowStyle(SizeType.Percent,55));left.RowStyles.Add(new RowStyle(SizeType.Absolute,40));left.RowStyles.Add(new RowStyle(SizeType.Absolute,110));left.RowStyles.Add(new RowStyle(SizeType.Percent,45));split.Panel1.Controls.Add(left);
         var commands=new FlowLayoutPanel{Dock=DockStyle.Fill};commands.Controls.Add(Button("Добавить DXF",ImportDialog));commands.Controls.Add(Button("Очистить",()=>{parts.Clear();result=null;UpdateList();UpdateView();}));left.Controls.Add(commands,0,0);
@@ -138,3 +145,5 @@ internal sealed class LayoutPreview:Panel
         g.DrawString($"Лист {Sheet+1} / {Data.Sheets.Count}  ·  {o.SheetWidthMm:0} × {o.SheetHeightMm:0} мм",Font,Brushes.DarkSlateGray,8,8);
     }
 }
+
+
