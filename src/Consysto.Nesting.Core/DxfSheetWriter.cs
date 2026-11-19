@@ -13,22 +13,17 @@ public static class DxfSheetWriter
     {
         var sheet = result.Sheets.Single(s => s.Index == sheetIndex);
         if(sheet.Placements.Count==0) throw new InvalidOperationException("Пустой лист.");
+        if(!LayoutSafety.Validate(result,sheetIndex,out string reason))
+            throw new InvalidDataException("Небезопасная раскладка: "+reason);
         var drawing = new DxfDrawing();
         foreach(var placement in sheet.Placements)
         {
             var p=placement.Part;
             if(p.Geometry.Elements.Any(e=>e.Layer is not ("CUT" or "ENGRAVE" or "BEND")))
                 throw new InvalidDataException("Обнаружен слой без технологического назначения: экспорт остановлен.");
-            var dx=placement.OriginX-p.Bounds.MinX;
-            var dy=placement.OriginY-p.Bounds.MinY;
-            foreach(var e in p.Geometry.Elements.Where(e=>e.Layer is "CUT" or "ENGRAVE"))
-            {
-                drawing.Elements.Add(e with { Layer=e.Layer, X=e.X+dx, Y=e.Y+dy,
-                    X2=e.Kind==ElementKind.Line?e.X2+dx:e.X2,
-                    Y2=e.Kind==ElementKind.Line?e.Y2+dy:e.Y2 });
-            }
-        }
-        if(drawing.Elements.Count > 100000)
+            drawing.Elements.AddRange(PlacementGeometry.OnSheet(placement)
+                .Where(e=>e.Layer is "CUT" or "ENGRAVE"));
+        }        if(drawing.Elements.Count > 100000)
             throw new InvalidDataException("Слишком много элементов на одном листе.");
         var cutDrawing=OnlyCut(drawing);
         var report=DxfContourValidator.Validate(cutDrawing);
@@ -100,6 +95,7 @@ public static class DxfSheetWriter
     };
     private static double Norm(double d)=>(d%360+360)%360;
 }
+
 
 
 

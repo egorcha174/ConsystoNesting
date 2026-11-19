@@ -15,7 +15,7 @@ public readonly record struct Bounds2D(double MinX, double MinY, double MaxX, do
 public sealed record NestingOptions(double SheetWidthMm, double SheetHeightMm,
     double GapMm, double MarginMm);
 public sealed record NestingPlacement(PartDefinition Part, int Instance,
-    double OriginX, double OriginY, int SheetIndex);
+    double OriginX, double OriginY, int SheetIndex, double RotationDegrees = 0);
 public sealed class NestingSheet
 {
     public int Index { get; init; }
@@ -35,3 +35,4 @@ public interface ICadAdapter
     // Actual native extraction requires a confirmed supported API and is intentionally separate.
     Task<IReadOnlyList<PartDefinition>> ExtractAsync(string path, CancellationToken cancellationToken);
 }
+

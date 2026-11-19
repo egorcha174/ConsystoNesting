@@ -74,6 +74,97 @@ try
     Check(ru.Layers.Count==1&&ru.Layers[0].Name=="РЕЗ","DXF ANSI_1251 Cyrillic layer names decoded");
     var ruPart=DxfLayerMapping.Build(ru,1,new Dictionary<string,LayerOperation>{{"РЕЗ",LayerOperation.Cut}});
     Check(ruPart.Bounds.Width==100&&ruPart.Bounds.Height==60,"Cyrillic layer mapped to exact CUT geometry");
+    // Interactive editing, arcs and independently checked DXF transformations.
+    PartDefinition Polygon(string name,params (double x,double y)[][] contours)
+    {
+        var drawing=new DxfDrawing();
+        foreach(var contour in contours)
+            for(int i=0;i<contour.Length;i++)
+            {
+                var a=contour[i];var b=contour[(i+1)%contour.Length];
+                drawing.Elements.Add(new DxfElement(ElementKind.Line,"CUT",a.x,a.y,b.x,b.y));
+            }
+        var cutBounds=GeometryBounds.Of(drawing.Elements);
+        return new PartDefinition("memory://"+name,name,drawing,cutBounds);
+    }
+    var rectangle=Polygon("rect",new[]{(0d,0d),(100d,0d),(100d,60d),(0d,60d)});
+    var small=Polygon("small",new[]{(0d,0d),(20d,0d),(20d,20d),(0d,20d)});
+    var editable=new NestingResult{Options=new NestingOptions(240,150,5,5)};
+    var esheet=new NestingSheet{Index=0};editable.Sheets.Add(esheet);
+    esheet.Placements.Add(new NestingPlacement(rectangle,1,5,5,0));
+    esheet.Placements.Add(new NestingPlacement(small,1,115,5,0));
+    Check(LayoutSafety.ValidateAll(editable,out _),"manual placements with 10mm separation accepted");
+    esheet.Placements[1]=esheet.Placements[1] with { OriginX=101 };
+    Check(!LayoutSafety.ValidateAll(editable,out _),"manual placement with 4mm gap rejected");
+    var badTarget=Path.Combine(dir,"unsafe.dxf");
+    try{DxfSheetWriter.Export(editable,0,badTarget);throw new Exception("unsafe export accepted");}
+    catch(InvalidDataException){Check(!File.Exists(badTarget),"unsafe export refused without creating DXF");}
+    esheet.Placements[1]=esheet.Placements[1] with { OriginX=115 };
+    var original=esheet.Placements[0];
+    var rotated=PlacementGeometry.RotateAroundCenter(original,90);
+    var rb=PlacementGeometry.PlacedCutBounds(rotated);
+    Check(Math.Abs(rb.Width-60)<1e-7&&Math.Abs(rb.Height-100)<1e-7,"90 degree turn swaps exact envelope sizes");
+    Check(Math.Abs((rb.MinX+rb.MaxX)-(original.OriginX*2+100))<1e-7,"rotation preserves original center");
+    esheet.Placements[0]=rotated;
+    Check(!LayoutSafety.ValidateAll(editable,out _),"rotation that exits sheet margin is blocked");
+    esheet.Placements[0]=original;
+    var arc=new DxfElement(ElementKind.Arc,"CUT",70,80,Radius:25,StartDegrees:45,SweepDegrees:180);
+    var rotatedArc=PlacementGeometry.Rotate(arc,73);
+    Check(Math.Abs(rotatedArc.StartDegrees-118)<1e-9&&rotatedArc.SweepDegrees==180&&rotatedArc.Radius==25,"arcs retain exact radius and sweep after free rotation");
+    var shifted=PlacementGeometry.Rotate(new DxfElement(ElementKind.Line,"CUT",0,0,100,0),33);
+    Check(Math.Abs(Math.Sqrt(shifted.X2*shifted.X2+shifted.Y2*shifted.Y2)-100)<1e-8,"arbitrary-angle rotation preserves line length");
+    var hole=Polygon("hole",new[]{(0d,0d),(100d,0d),(100d,100d),(0d,100d)},
+        new[]{(30d,30d),(70d,30d),(70d,70d),(30d,70d)});
+    var holeResult=new NestingResult{Options=new NestingOptions(170,170,5,5)};
+    var hs=new NestingSheet{Index=0};holeResult.Sheets.Add(hs);
+    hs.Placements.Add(new NestingPlacement(hole,1,5,5,0));
+    hs.Placements.Add(new NestingPlacement(small,1,45,45,0));
+    Check(LayoutSafety.ValidateAll(holeResult,out _),"small part can sit within a real cutout (not just its bounding box)");
+    hs.Placements[1]=hs.Placements[1] with { OriginX=25 };
+    Check(!LayoutSafety.ValidateAll(holeResult,out _),"small part crossing cutout border blocked");
+    var concave=Polygon("L",new[]{(0d,0d),(100d,0d),(100d,20d),(20d,20d),(20d,100d),(0d,100d)});
+    var concaveResult=new NestingResult{Options=new NestingOptions(160,160,5,5)};
+    var cs=new NestingSheet{Index=0};concaveResult.Sheets.Add(cs);
+    cs.Placements.Add(new NestingPlacement(concave,1,5,5,0));
+    cs.Placements.Add(new NestingPlacement(small,1,45,45,0));
+    Check(LayoutSafety.ValidateAll(concaveResult,out _),"valid interlocking concave footprints allowed despite bounding-box overlap");
+    var rotatedSingle=new NestingResult{Options=new NestingOptions(240,240,5,5)};
+    var rs=new NestingSheet{Index=0};rotatedSingle.Sheets.Add(rs);
+    rs.Placements.Add(new NestingPlacement(rectangle,1,70,70,0,37));
+    var roundtripPath=Path.Combine(dir,"rotated.dxf");
+    DxfSheetWriter.Export(rotatedSingle,0,roundtripPath);
+    var roundtrip=DxfParser.Read(roundtripPath);
+    Check(DxfContourValidator.Validate(roundtrip).CanExport,"arbitrary rotation DXF roundtrips with closed cutting contours");
+    var expected=PlacementGeometry.OnSheet(rs.Placements[0]).Where(e=>e.Layer=="CUT").ToArray();
+    Check(roundtrip.Elements.Count==expected.Length &&
+       Math.Abs(roundtrip.Elements.Sum(e=>e.Kind==ElementKind.Line?Math.Sqrt(Math.Pow(e.X2-e.X,2)+Math.Pow(e.Y2-e.Y,2)):0)-320)<1e-5,
+       "rotated DXF preserves original line dimensions");
+    var halfCircleGeometry=new DxfDrawing();
+    halfCircleGeometry.Elements.Add(new DxfElement(ElementKind.Arc,"CUT",0,0,Radius:50,StartDegrees:0,SweepDegrees:180));
+    halfCircleGeometry.Elements.Add(new DxfElement(ElementKind.Line,"CUT",-50,0,50,0));
+    var halfCirclePart=new PartDefinition("memory://half-circle","half circle",halfCircleGeometry,
+        GeometryBounds.Of(halfCircleGeometry.Elements));
+    var arcNesting=new NestingResult{Options=new NestingOptions(240,240,5,5)};
+    var arcSheet=new NestingSheet{Index=0};arcNesting.Sheets.Add(arcSheet);
+    arcSheet.Placements.Add(new NestingPlacement(halfCirclePart,1,75,75,0,27));
+    var arcPath=Path.Combine(dir,"rotated-arc.dxf");
+    DxfSheetWriter.Export(arcNesting,0,arcPath);
+    var arcRoundtrip=DxfParser.Read(arcPath);
+    var gotArc=arcRoundtrip.Elements.Single(e=>e.Kind==ElementKind.Arc);
+    Check(Math.Abs(gotArc.Radius-50)<1e-9 && Math.Abs(gotArc.StartDegrees-27)<1e-9 &&
+          Math.Abs(gotArc.SweepDegrees-180)<1e-9,"rotated DXF stores exact circular ARC, not segmented approximation");
+    var annulusDrawing=new DxfDrawing();
+    annulusDrawing.Elements.Add(new DxfElement(ElementKind.Circle,"CUT",50,50,Radius:50));
+    annulusDrawing.Elements.Add(new DxfElement(ElementKind.Circle,"CUT",50,50,Radius:30));
+    var annulus=new PartDefinition("memory://ring","ring",annulusDrawing,
+        GeometryBounds.Of(annulusDrawing.Elements));
+    var annulusResult=new NestingResult{Options=new NestingOptions(160,160,5,5)};
+    var annulusSheet=new NestingSheet{Index=0};annulusResult.Sheets.Add(annulusSheet);
+    annulusSheet.Placements.Add(new NestingPlacement(annulus,1,5,5,0));
+    annulusSheet.Placements.Add(new NestingPlacement(small,1,45,45,0));
+    Check(LayoutSafety.ValidateAll(annulusResult,out _),"small rectangle can nest safely inside a circular hole");
+    annulusSheet.Placements[1]=annulusSheet.Placements[1] with {OriginX=70};
+    Check(!LayoutSafety.ValidateAll(annulusResult,out _),"rectangle crossing circular hole edge is rejected");
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -109,6 +200,8 @@ if(args.Length>0)
         finally{if(File.Exists(target))File.Delete(target);}
     }
 }
+
+
 
 
 

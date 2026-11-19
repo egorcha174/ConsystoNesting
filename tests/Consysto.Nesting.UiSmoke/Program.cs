@@ -73,6 +73,55 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(()=>
         var view=(Control)type.GetField("preview",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
         using var bitmap=new System.Drawing.Bitmap(Math.Max(1,view.Width),Math.Max(1,view.Height));
         view.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));
+        var editorType=view.GetType();
+        var projection=new Func<(double scale,double ox,double oy)>(()=>
+        {
+            var size=layout.Options;
+            var scale=Math.Min((view.Width-56)/size.SheetWidthMm,(view.Height-70)/size.SheetHeightMm);
+            return (scale,(view.Width-size.SheetWidthMm*scale)/2,(view.Height-size.SheetHeightMm*scale)/2);
+        });
+        var (sc,ox,oy)=projection();
+        var selected=layout.Sheets[0].Placements[0];
+        double cx=selected.OriginX+selected.Part.Bounds.Width/2,cy=selected.OriginY+selected.Part.Bounds.Height/2;
+        int mx=(int)Math.Round(ox+cx*sc),my=(int)Math.Round(oy+(layout.Options.SheetHeightMm-cy)*sc);
+        var down=editorType.GetMethod("OnMouseDown",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        var move=editorType.GetMethod("OnMouseMove",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        var up=editorType.GetMethod("OnMouseUp",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        down.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,1,mx,my,0)});
+        var index=(int)editorType.GetProperty("SelectedIndex")!.GetValue(view)!;
+        if(index!=0)throw new Exception("Mouse click did not select placed part");
+        int ddx=(int)Math.Round(450*sc),ddy=(int)Math.Round(-500*sc);
+        move.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,0,mx+ddx,my+ddy,0)});
+        up.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,1,mx+ddx,my+ddy,0)});
+        var moved=layout.Sheets[0].Placements[0];
+        if(moved.OriginX<=selected.OriginX+200||moved.OriginY<=selected.OriginY+200)
+            throw new Exception("Mouse drag did not move the part");
+        if(!LayoutSafety.ValidateAll(layout,out var reason))throw new Exception("Mouse drag unsafe: "+reason);
+        Console.WriteLine("PASS: simulated mouse drag changed part coordinates without collision");
+        var wheel=editorType.GetMethod("OnMouseWheel",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        wheel.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.None,0,mx,my,120)});
+        bool rotated=Math.Abs(layout.Sheets[0].Placements[0].RotationDegrees-15)<1e-8;
+        if(!rotated||Math.Abs(layout.Sheets[0].Placements[0].RotationDegrees-15)>1e-8)
+            throw new Exception("Free rotation command failed");
+        if(!LayoutSafety.ValidateAll(layout,out reason))throw new Exception("Rotation unsafe: "+reason);
+        Console.WriteLine("PASS: selected DXF part rotates 15 degrees and remains within sheet");
+        var undo=editorType.GetMethod("Undo")!;
+        undo.Invoke(view,null);
+        if(Math.Abs(layout.Sheets[0].Placements[0].RotationDegrees)>1e-7)
+            throw new Exception("Undo did not restore angle");
+        undo.Invoke(view,null);
+        if(Math.Abs(layout.Sheets[0].Placements[0].OriginX-selected.OriginX)>1e-8||
+           Math.Abs(layout.Sheets[0].Placements[0].OriginY-selected.OriginY)>1e-8)
+            throw new Exception("Undo did not restore coordinates");
+        down.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,1,mx,my,0)});
+        move.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,0,mx-50,my,0)});
+        bool intermediateValid=(bool)editorType.GetProperty("CurrentValid")!.GetValue(view)!;
+        if(intermediateValid)throw new Exception("Outside-sheet drag was accepted");
+        up.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,1,mx-50,my,0)});
+        if(Math.Abs(layout.Sheets[0].Placements[0].OriginX-selected.OriginX)>1e-8)
+            throw new Exception("Rejected mouse drag did not roll back");
+        Console.WriteLine("PASS: invalid drag rejected and rolled back on release");
+        Console.WriteLine("PASS: Ctrl+Z engine restores both rotation and movement");
         Console.WriteLine("PASS: Calculation produced one sheet and preview painted");
         Console.WriteLine("PASS: MainForm displayed layer mapping dialog, layer 0 set to Cut, file imported");
     }
@@ -88,6 +137,8 @@ Console.WriteLine("UI workflow smoke test PASS");
 
 }
 }
+
+
 
 
 

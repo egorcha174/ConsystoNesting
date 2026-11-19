@@ -56,3 +56,19 @@ Double-click `build\preview\Consysto.Nesting.Desktop.exe` (requires the .NET 8 W
 The working test file `(2)ST-DV.02022026.001(0g0,5)_1.dxf` has 16 `LINE` entities on layer `0`, forming four rectangular loops. Mapping `0` to `Рез` yields the expected 843 x 638 mm bounding size; it passes contour verification and DXF roundtrip export. This result does **not** establish full CAM or cut-order readiness.
 
 The fixed preview is published in **both** `build/preview/` and `build/preview-0.1.1/`. The versioned folder is retained for rollback/isolation. Run `tools/smoke-startup.ps1` to verify the actual main window, and `tests/Consysto.Nesting.UiSmoke` to verify the layer dialog on the test DXF.
+
+## Manual nesting v0.1.2 (2026-11-19)
+
+Interactive placements work **on the DXF layout canvas** and are exported into rotated/moved exact CUT and ENGRAVE DXF paths.
+
+- Left-click a part to select; keep pressed and drag to reposition. A red outline indicates a forbidden intermediate position. On release, a forbidden drag is rolled back.
+- Mouse wheel: rotate selected part in 15-degree increments. `Shift + wheel`: 1-degree increments. Toolbar buttons: ±15 degrees and clockwise 90 degrees.
+- Keyboard while canvas is focused: `Q` / `E` rotate ±15 degrees (`Shift`: ±1 degree), arrow keys move by 1 mm (`Shift`: 0.1 mm), `Ctrl+Z` undoes the last successful move or rotation.
+- `Ctrl + wheel`: zoom around mouse cursor. Hold middle mouse button to pan. Double-click empty canvas to fit the whole sheet.
+- `PNG` exports a snapshot of the currently visible layout (useful for showing a manual rearrangement).
+- Bounding boxes may overlap if **real cut contours** do not intersect. A small part can be placed inside a sufficiently large interior cutout. The interactive verifier uses chord approximations to test collision/clearance (max chord deviation 0.01 mm and 0.03 mm safety guard). Exported arcs, lines and circles retain exact source primitives, and safety is rechecked before writing.
+- The initial automatic placement is still basic shelf/bounding-box packing: this release adds manual optimization, not an advanced auto nesting solver. For safety, overly complex geometry is rejected rather than approximated too coarsely. Separate cut-inside-hole/gap tests are included.
+
+**Important:** This is still a technical preview, not a CAM-certified production tool. Material/thickness/grain grouping, tool compensation, cut order, and engraving placement relative to complex hole boundaries are not yet production-validated. Use the output only after a separate CAM check.
+
+The standalone build is published in `build/preview-0.1.2/`; the older 0.1.1 instance was not stopped or overwritten while it remained running.
