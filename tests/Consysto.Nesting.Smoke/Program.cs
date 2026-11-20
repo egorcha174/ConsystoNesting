@@ -631,6 +631,96 @@ try
     Check(interlocked.Moves>0 && interlocked.Layout.Sheets[0].Placements[1].OriginX<260 &&
           LayoutSafety.ValidateAll(interlocked.Layout,out _),
         "contour search interlocks a tab in the open C-shaped recess without intersection");
+    var groupSmall=Polygon("two-pocket-tabs",
+        new[]{(0d,0d),(75d,0d),(75d,80d),(0d,80d)});
+    var groupLarge=Polygon("large-pocket-tab",
+        new[]{(0d,0d),(180d,0d),(180d,150d),(0d,150d)});
+    var groupStock=new NestingOptions(900,320,8,10);
+    var groupBaseline=new NestingResult{Options=groupStock};
+    var pocketGroupSheet=new NestingSheet{Index=0};groupBaseline.Sheets.Add(pocketGroupSheet);
+    pocketGroupSheet.Placements.Add(new NestingPlacement(openFrame,1,10,10,0));
+    pocketGroupSheet.Placements.Add(new NestingPlacement(groupSmall,1,50,50,0));
+    pocketGroupSheet.Placements.Add(new NestingPlacement(groupSmall,2,305,140,0));
+    pocketGroupSheet.Placements.Add(new NestingPlacement(groupLarge,1,520,50,0));
+    Check(LayoutSafety.ValidateAll(groupBaseline,out _),
+        "group nesting baseline with diagonally occupied internal aperture is valid");
+    var greedyGroupBaseline=ContourPocketRefiner.Refine(groupBaseline,TimeSpan.FromMilliseconds(500));
+    Console.WriteLine($"GREEDY group fixture: {greedyGroupBaseline.BeforeScore:0} -> {greedyGroupBaseline.AfterScore:0}");
+    var groupResult=ContourGroupSearch.Refine(groupBaseline,
+        TimeSpan.FromMilliseconds(2500),randomSeed:4217);
+    Check(groupResult.CompletedRepairs>0 && groupResult.Layout.TotalCount==4 &&
+          LayoutSafety.ValidateAll(groupResult.Layout,out _),
+        "group destroy/repair returns complete safe placements with unchanged quantities");
+    Check(groupResult.AfterScore<=groupResult.BeforeScore+1e-6,
+        "group contour search always protects the best feasible starting solution");
+    var groupMovedLarge=groupResult.Layout.Sheets[0].Placements.Single(x=>
+        ReferenceEquals(x.Part,groupLarge));
+    Check(groupResult.Improvements>0 && groupMovedLarge.OriginX>=48 &&
+          groupMovedLarge.OriginX<=212 &&
+          groupMovedLarge.OriginY>=48 && groupMovedLarge.OriginY<=72,
+        "group repair moves previously blocked large part into genuine frame opening");
+    var tabs=groupResult.Layout.Sheets[0].Placements.Where(x=>
+        ReferenceEquals(x.Part,groupSmall)).ToArray();
+    Check(tabs.Length==2 &&
+          tabs.All(x=>x.OriginX>=48 && x.OriginX<=317) &&
+          tabs.Select(x=>x.OriginY).Distinct().Count()==2,
+        "both small tabs are rearranged into separate rows beside the large inset");
+    using(var cancelGroup=new CancellationTokenSource())
+    {
+        cancelGroup.Cancel();
+        try
+        {
+            ContourGroupSearch.Refine(groupBaseline,TimeSpan.FromSeconds(1),
+                cancellationToken:cancelGroup.Token);
+            throw new Exception("Cancelled group search continued");
+        }
+        catch(OperationCanceledException)
+        {Check(true,"group contour search responds to cancellation");}
+    }
+    foreach(var q in groupResult.Layout.Sheets[0].Placements)
+        Console.WriteLine($"GROUP POSITION {q.Part.Name} # {q.Instance} at {q.OriginX:0},{q.OriginY:0} rot={q.RotationDegrees:0}");
+    Console.WriteLine($"GROUP fixture: rebuilt={groupResult.CompletedRepairs}, "+
+        $"improvements={groupResult.Improvements}, score "+
+        $"{groupResult.BeforeScore:0} -> {groupResult.AfterScore:0}");
+    // A genuinely group-only exchange: a frame sits to the RIGHT of a
+    // rectangular part, and only moving the frame LEFT while shifting the
+    // rectangle RIGHT into the frame's opening improves the layout.
+    // The old x-only single-part pocket search cannot perform this swap.
+    var swapStock=new NestingOptions(1000,330,8,10);
+    var swapLayout=new NestingResult{Options=swapStock};
+    var swapSheet=new NestingSheet{Index=0};swapLayout.Sheets.Add(swapSheet);
+    var swapTiny=Polygon("unrelated-small",
+        new[]{(0d,0d),(40d,0d),(40d,20d),(0d,20d)});
+    swapSheet.Placements.Add(new NestingPlacement(openFrame,1,500,10,0));
+    swapSheet.Placements.Add(new NestingPlacement(groupLarge,1,10,50,0));
+    swapSheet.Placements.Add(new NestingPlacement(swapTiny,1,220,280,0));
+    Check(LayoutSafety.ValidateAll(swapLayout,out _),
+        "swap benchmark begins as a complete valid geometry");
+    var swapGreedy=ContourPocketRefiner.Refine(swapLayout,
+        TimeSpan.FromMilliseconds(250),90);
+    var swapGroup=ContourGroupSearch.Refine(swapLayout,
+        TimeSpan.FromMilliseconds(1750),90,randomSeed:4217);
+    Check(Math.Abs(swapGreedy.AfterScore-swapGreedy.BeforeScore)<1e-6,
+        "old one-way pocket pass cannot solve frame-and-occupant exchange");
+    var frameAfterSwap=swapGroup.Layout.Sheets[0].Placements.Single(x=>
+        ReferenceEquals(x.Part,openFrame));
+    var insetAfterSwap=swapGroup.Layout.Sheets[0].Placements.Single(x=>
+        ReferenceEquals(x.Part,groupLarge));
+    Check(swapGroup.Improvements>0 &&
+          swapGroup.AfterScore+1e-6<swapGreedy.AfterScore &&
+          frameAfterSwap.OriginX<100 &&
+          insetAfterSwap.OriginX>frameAfterSwap.OriginX+30 &&
+          insetAfterSwap.OriginX+180<frameAfterSwap.OriginX+390,
+        "group search repositions the frame and nests the previously blocking part");
+    Check(swapGroup.Layout.TotalCount==swapLayout.TotalCount &&
+          LayoutSafety.ValidateAll(swapGroup.Layout,out _) &&
+          swapLayout.Sheets[0].Placements[0].OriginX==500 &&
+          swapGroup.Layout.Sheets[0].Placements.All(p=>!p.Mirrored),
+        "group exchange preserves source data, safety and no-mirror restrictions");
+    foreach(var pp in swapGroup.Layout.Sheets[0].Placements) Console.WriteLine($"SWAP DETAIL {pp.Part.Name}: {pp.OriginX:0.##},{pp.OriginY:0.##} angle {pp.RotationDegrees:0}");
+    Console.WriteLine($"SWAP fixture: greedy {swapGreedy.BeforeScore:0} -> "+
+        $"{swapGreedy.AfterScore:0}, group {swapGroup.BeforeScore:0} -> "+
+        $"{swapGroup.AfterScore:0}, repaired={swapGroup.CompletedRepairs}");
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -645,7 +735,22 @@ if(args.Length>0)
         var project=NestingProjectStore.Load(folder);
         if(!LayoutSafety.ValidateAll(project.Layout,out var issue))
             throw new Exception("Old project invalid: "+issue);
-        if(args.Length>=2 && args[1].Equals("pocket",
+        if(args.Length>=2 && args[1].Equals("group",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            var run=ContourGroupSearch.Refine(project.Layout,
+                TimeSpan.FromSeconds(args.Length>=3?double.Parse(args[2],
+                    System.Globalization.CultureInfo.InvariantCulture):6),
+                randomSeed:4217);
+            var before=NestingQuality.Measure(project.Layout);
+            var after=NestingQuality.Measure(run.Layout);
+            Console.WriteLine($"GROUP contour: neighborhoods={run.Neighborhoods}, "+
+                $"rebuilt={run.CompletedRepairs}, improvements={run.Improvements}, "+
+                $"accepted-worse={run.AcceptedWorse}, checked={run.CandidateChecks}, "+
+                $"offcut={before.LargestCleanEdgeRemnantMm2/1e6:0.000} -> "+
+                $"{after.LargestCleanEdgeRemnantMm2/1e6:0.000} m²");
+        }
+        else if(args.Length>=2 && args[1].Equals("pocket",
             StringComparison.OrdinalIgnoreCase))
         {
             var startScore=NestingQuality.Measure(project.Layout);

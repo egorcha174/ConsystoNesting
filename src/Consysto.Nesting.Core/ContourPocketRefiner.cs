@@ -17,7 +17,7 @@ public static class ContourPocketRefiner
     public sealed record Result(NestingResult Layout,int Moves,int InsideHoles,
         int Evaluations,double BeforeScore,double AfterScore);
 
-    private readonly record struct Pocket(int Owner,int Sheet,
+    internal readonly record struct Pocket(int Owner,int Sheet,
         double MinX,double MinY,double MaxX,double MaxY,bool Closed)
     {
         public double Width=>MaxX-MinX;
@@ -141,7 +141,7 @@ public static class ContourPocketRefiner
         return layout;
     }
 
-    private static List<Pocket> FindPockets(
+    internal static List<Pocket> FindPockets(
         IReadOnlyList<NestingPlacement> placements,int sheetIndex)
     {
         var pockets=new List<Pocket>();
@@ -186,7 +186,7 @@ public static class ContourPocketRefiner
                 yield return angle;
     }
 
-    private static IEnumerable<(double X,double Y)> Positions(
+    internal static IEnumerable<(double X,double Y)> Positions(
         Pocket pocket,Bounds2D moving,double gap,
         IReadOnlyList<NestingPlacement> parts,int movingIndex)
     {
@@ -224,7 +224,7 @@ public static class ContourPocketRefiner
             yield return (x,y);
     }
 
-    private static bool CanPlace(NestingPlacement candidate,
+    internal static bool CanPlace(NestingPlacement candidate,
         IReadOnlyList<NestingPlacement> parts,int movingIndex,
         NestingOptions options,int sheetIndex)
     {

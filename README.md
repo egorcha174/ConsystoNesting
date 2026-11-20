@@ -205,3 +205,14 @@ interlocking pieces within open concave recesses. A second contour
 refinement follows GA/ALNS. Original analytic DXF entities remain
 unchanged; all nested proposals must pass exact gap/boundary
 validation. See docs/RELEASE-v0.1.9.md.
+
+## Consysto Nesting 0.1.10
+
+Additional contour-aware LARGE NEIGHBORHOOD reconstruction: destroy
+a set of placed parts, including occupants of a hole, then insert
+the set in alternative orders and orientations, including
+right/upward moves. Unlike v0.1.9's one-way pocket filling, the
+new repair stage can shift an entire frame and insert a previously
+blocking part into its opening. Strict geometry validation and
+per-part mirror permissions remain mandatory. See
+docs/RELEASE-v0.1.10.md for tests and current limits.

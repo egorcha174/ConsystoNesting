@@ -145,9 +145,12 @@ public static class IrregularNestingOptimizer
             }
             double remaining=Math.Max(0,settings.TimeLimitSeconds-
                 stopwatch.Elapsed.TotalSeconds);
-            double pocketReserve=Math.Min(9,Math.Max(1.6,remaining*.26));
+            // Reserve time for grouped contour repairs after GA and ALNS.
+            double pocketReserve=Math.Min(9,Math.Max(1.6,remaining*.22));
+            double groupReserve=best?.Sheets.Count==1?
+                Math.Min(12,Math.Max(2,remaining*.22)):0;
             double alnsSeconds=Math.Min(30,
-                Math.Max(0,remaining-pocketReserve)*
+                Math.Max(0,remaining-pocketReserve-groupReserve)*
                 (best?.Sheets.Count==1?.95:.72));
             if(alnsSeconds>.2 && best!=null)
             {
@@ -176,7 +179,7 @@ public static class IrregularNestingOptimizer
             if(remaining>1.5)
             {
                 var pockets=ContourPocketRefiner.Refine(best,
-                    TimeSpan.FromSeconds(Math.Min(9,remaining*.91)),
+                    TimeSpan.FromSeconds(Math.Min(9,Math.Max(1.2,remaining*.42))),
                     rotationStep:90,
                     message=>report?.Invoke(new IrregularNestingProgress(
                         0,0,1,totalArea/
@@ -187,6 +190,30 @@ public static class IrregularNestingOptimizer
                 if(Score(pockets.Layout)+1e-6<bestScore)
                 {
                     best=pockets.Layout;
+                    bestScore=Score(best);
+                }
+            }
+        }
+        // Destroy/rebuild actual groups including pieces already nested in
+        // other CUT contours. This can exchange occupants of the same opening
+        // instead of stopping after the first individually feasible placement.
+        if(best?.Sheets.Count==1 && count>=3 &&
+           settings.TimeLimitSeconds>=10)
+        {
+            double remaining=settings.TimeLimitSeconds-stopwatch.Elapsed.TotalSeconds;
+            if(remaining>.3)
+            {
+                var group=ContourGroupSearch.Refine(best,
+                    TimeSpan.FromSeconds(Math.Min(12,remaining*.96)),
+                    rotationStep:settings.RotationStepDegrees,
+                    report:message=>report?.Invoke(new IrregularNestingProgress(
+                        0,0,1,totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,
+                        "Групповая контурная перестройка: "+message)),
+                    cancellationToken:cancellationToken);
+                attempt+=group.CandidateChecks;
+                if(Score(group.Layout)+1e-6<bestScore)
+                {
+                    best=group.Layout;
                     bestScore=Score(best);
                 }
             }
