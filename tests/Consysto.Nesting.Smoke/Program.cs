@@ -1,4 +1,4 @@
-﻿using Consysto.Nesting.Core;
+using Consysto.Nesting.Core;
 using Consysto.FlatPattern.Geometry;
 
 var assertions=0;
@@ -249,6 +249,69 @@ try
     File.AppendAllText(path,"changed\n");
     try{NestingProjectStore.Load(persistedPath);throw new Exception("source mutation accepted");}
     catch(InvalidDataException){Check(true,"project rejects silently changed source DXF");}
+    // Real irregular nesting must beat rectangular shelves on an L-shaped cutout.
+    var nestingL=Polygon("notched-L",new[]{(0d,0d),(100d,0d),(100d,20d),
+        (20d,20d),(20d,100d),(0d,100d)});
+    var nestingBlock=Polygon("inner-block",new[]{(0d,0d),(60d,0d),
+        (60d,60d),(0d,60d)});
+    var tightSheet=new NestingOptions(120,120,5,5);
+    var rectBaseline=ShelfNesting.Place(new[]{nestingL,nestingBlock},tightSheet);
+    Check(rectBaseline.Sheets.Count==2,"bounding-box shelf requires two sheets for complementary polygons");
+    var irregular=IrregularNestingOptimizer.Optimize(new[]{nestingL,nestingBlock},tightSheet,
+        new IrregularNestingSettings(Trials:3,RotationStepDegrees:90,
+            MaxCandidatesPerPlacement:280,TimeLimitSeconds:20));
+    Check(irregular.Layout.Sheets.Count==1,"NFP search nests complementary parts on one sheet");
+    Check(LayoutSafety.ValidateAll(irregular.Layout,out _),"NFP result independently satisfies cutting gap");
+    Check(irregular.UtilizationPercent>25,"NFP result reports valid material utilization");
+    var nestedDxf=Path.Combine(dir,"real-nesting.dxf");
+    DxfSheetWriter.Export(irregular.Layout,0,nestedDxf);
+    Check(DxfContourValidator.Validate(DxfParser.Read(nestedDxf)).CanExport,
+        "irregular NFP layout exports exact manufacturable cut contours");
+    var polygonRing=NestingPolygonGeometry.Build(annulus,0);
+    double expectedRingArea=Math.PI*(50*50-30*30);
+    Check(Math.Abs(polygonRing.MaterialAreaMm2-expectedRingArea)/expectedRingArea<0.003,
+        "polygonized circular holes are deducted from real material area");
+    var polygonSemicircle=NestingPolygonGeometry.Build(halfCirclePart,31);
+    Check(Math.Abs(polygonSemicircle.MaterialAreaMm2-Math.PI*50*50/2)/(Math.PI*50*50/2)<0.005,
+        "arc-based geometry remains area-accurate after arbitrary rotation");
+    var mixedMaterial=new[]{nestingL, nestingBlock with{Material="Сталь 09Г2С",ThicknessMm=3}};
+    try
+    {
+        IrregularNestingOptimizer.Optimize(mixedMaterial,tightSheet);
+        throw new Exception("Mixed materials accepted");
+    }
+    catch(InvalidOperationException){Check(true,"optimizer blocks unsafe mixing of materials");}
+    using(var canceled=new CancellationTokenSource())
+    {
+        canceled.Cancel();
+        try
+        {
+            IrregularNestingOptimizer.Optimize(new[]{nestingL},tightSheet,
+                cancellationToken:canceled.Token);
+            throw new Exception("cancellation ignored");
+        }
+        catch(OperationCanceledException){Check(true,"optimizer honors cancellation");}
+    }
+    var holePackingOptions=new NestingOptions(115,115,5,5);
+    var holeShelf=ShelfNesting.Place(new[]{annulus,small},holePackingOptions);
+    Check(holeShelf.Sheets.Count==2,"shelf cannot place small part in annulus hole");
+    var holeNfp=IrregularNestingOptimizer.Optimize(new[]{annulus,small},
+        holePackingOptions,new IrregularNestingSettings(Trials:3,RotationStepDegrees:90,
+            MaxCandidatesPerPlacement:240,TimeLimitSeconds:15));
+    Check(holeNfp.Layout.Sheets.Count==1,
+        "geometric NFP search uses circular interior hole for another part");
+    Check(LayoutSafety.ValidateAll(holeNfp.Layout,out _),
+        "hole nesting satisfies actual edge clearance after independent review");
+    var angle45=IrregularNestingOptimizer.Optimize(new[]{nestingL,nestingBlock},tightSheet,
+        new IrregularNestingSettings(Trials:2,RotationStepDegrees:45,
+            MaxCandidatesPerPlacement:180,TimeLimitSeconds:15));
+    Check(LayoutSafety.ValidateAll(angle45.Layout,out _),
+        "eight-direction 45-degree search produces verified geometry");
+    var angle15=IrregularNestingOptimizer.Optimize(new[]{nestingL,nestingBlock},tightSheet,
+        new IrregularNestingSettings(Trials:1,RotationStepDegrees:15,
+            MaxCandidatesPerPlacement:160,TimeLimitSeconds:15));
+    Check(LayoutSafety.ValidateAll(angle15.Layout,out _),
+        "fine 15-degree rotation search returns safe placement");
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -277,18 +340,18 @@ if(args.Length>0)
     Console.WriteLine($"Real sample DXF: {valid} accepted / {invalid} blocked");
     if(accepted.Count>0)
     {
-        var nest=ShelfNesting.Place(accepted,new NestingOptions(3000,1500,8,10));
+        var sheetOptions=new NestingOptions(args.Length>=3?double.Parse(args[1]):3000,args.Length>=3?double.Parse(args[2]):1500,8,10);
+        var nest=ShelfNesting.Place(accepted,sheetOptions);
         Console.WriteLine($"Placed {nest.TotalCount} parts on {nest.Sheets.Count} sheets");
+        Console.WriteLine("SHELF spans: "+string.Join("; ",nest.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
+        var sw=System.Diagnostics.Stopwatch.StartNew();
+        var improved=IrregularNestingOptimizer.Optimize(accepted,sheetOptions,
+            new IrregularNestingSettings(Trials:3,RotationStepDegrees:90,MaxCandidatesPerPlacement:180,TimeLimitSeconds:20));
+        Console.WriteLine($"NFP benchmark: {improved.Layout.Sheets.Count} sheets, material {improved.MaterialAreaMm2:0.0} mm², utilization {improved.UtilizationPercent:0.00}%, attempts={improved.Attempts}, elapsed={sw.Elapsed.TotalSeconds:0.00}s, improvement={improved.ImprovedOverShelf}");
+        if(!LayoutSafety.ValidateAll(improved.Layout,out var reason))throw new Exception("NFP validation failed: "+reason);
+        Console.WriteLine("NFP spans: "+string.Join("; ",improved.Layout.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
         string target=Path.Combine(Path.GetTempPath(),"nest-check-"+Guid.NewGuid().ToString("N")+".dxf");
         try{DxfSheetWriter.Export(nest,0,target);Console.WriteLine($"First sheet roundtrip validated: {new FileInfo(target).Length} bytes");}
         finally{if(File.Exists(target))File.Delete(target);}
     }
 }
-
-
-
-
-
-
-
-

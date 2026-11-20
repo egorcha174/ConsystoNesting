@@ -1,4 +1,4 @@
-﻿using Consysto.Nesting.Core;
+using Consysto.Nesting.Core;
 using Consysto.FlatPattern.Geometry;
 using System.Drawing.Drawing2D;
 
@@ -14,6 +14,12 @@ internal sealed class MainForm:Form
     readonly LayoutEditorView preview=new(){Dock=DockStyle.Fill,BackColor=Color.White};
     readonly Label status=new(){Dock=DockStyle.Fill,ForeColor=Color.FromArgb(78,98,110)};
     readonly Button export=new(){Text="Экспорт DXF",Enabled=false,AutoSize=true};
+    readonly Button optimizationButton=new(){Text="Оптимизировать",AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(25,117,94),ForeColor=Color.White};
+    readonly Button stopButton=new(){Text="Стоп",AutoSize=true,Height=36,Enabled=false};
+    readonly ComboBox angleSelector=new(){Width=77,DropDownStyle=ComboBoxStyle.DropDownList};
+    readonly ComboBox effortSelector=new(){Width=110,DropDownStyle=ComboBoxStyle.DropDownList};
+    readonly List<Control> busyControls=new();
+    CancellationTokenSource? activeOptimization;
     NestingResult? result;
     int currentSheet;
     static NumericUpDown Number(int start,int low,int high)=>new(){Minimum=low,Maximum=high,Value=start,Width=90};
@@ -24,9 +30,10 @@ internal sealed class MainForm:Form
     }
     public MainForm()
     {
-        Text="Consysto Nesting 0.1.3 — групповой редактор";Size=new Size(1250,800);MinimumSize=new Size(920,600);
+        Text="Consysto Nesting 0.1.4 — геометрический нестинг";Size=new Size(1250,800);MinimumSize=new Size(920,600);
         Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(240,245,248);KeyPreview=true;
         KeyDown+=MainFormKeyDown;
+        FormClosing+=(_,_)=>activeOptimization?.Cancel();
         preview.Notify=message=>status.Text=message;
         preview.Changed=()=>{currentSheet=preview.Sheet;export.Enabled=result!=null&&preview.CurrentValid;};
         var page=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,Padding=new Padding(15)};
@@ -65,20 +72,37 @@ internal sealed class MainForm:Form
         var cadArea=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,BackColor=Color.White,Padding=new Padding(8)};cadArea.RowStyles.Add(new RowStyle(SizeType.Absolute,35));cadArea.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         cadArea.Controls.Add(new Label{Text="Обнаруженные CAD (без запуска)",Dock=DockStyle.Fill,Font=new Font("Segoe UI Semibold",10)},0,0);cadArea.Controls.Add(cad,0,1);left.Controls.Add(cadArea,0,4);
         foreach(var c in CadDiscovery.Scan()){cad.Items.Add(c.Vendor+": "+c.Status);foreach(var s in c.InstalledProducts.Take(1))cad.Items.Add("    "+s);}
-        var right=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=4};
+        var right=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5};
+        right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute,45));
         split.Panel2.Controls.Add(right);
+        angleSelector.Items.AddRange(new object[]{"90°","45°","30°","15°"});
+        angleSelector.SelectedIndex=0;
+        effortSelector.Items.AddRange(new object[]{"15 секунд","30 секунд","90 секунд"});
+        effortSelector.SelectedIndex=1;
+        var tips=new ToolTip();
+        tips.SetToolTip(optimizationButton,"Геометрический нестинг: NFP, повороты и несколько попыток поиска.");
+        tips.SetToolTip(angleSelector,"Шаг перебора поворотов заготовок.");
+        tips.SetToolTip(effortSelector,"Ограничение времени поиска: можно остановить раньше.");
+        var optimizerBar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};
+        optimizerBar.Controls.Add(Button("Простая",Calculate));
+        optimizationButton.Click+=async (_,_)=>await OptimizeAsync();
+        optimizerBar.Controls.Add(optimizationButton);
+        stopButton.Click+=(_,_)=>{activeOptimization?.Cancel();status.Text="Остановка оптимизации...";};
+        optimizerBar.Controls.Add(stopButton);
+        optimizerBar.Controls.Add(angleSelector);
+        optimizerBar.Controls.Add(effortSelector);
+        right.Controls.Add(optimizerBar,0,0);
         var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};
-        actions.Controls.Add(Button("Рассчитать",Calculate));
         actions.Controls.Add(Button("↶ 15°",()=>preview.RotateSelected(15)));
         actions.Controls.Add(Button("15° ↷",()=>preview.RotateSelected(-15)));
         actions.Controls.Add(Button("90° ↷",()=>preview.RotateSelected(-90)));
         actions.Controls.Add(Button("Каждую 90°",()=>preview.RotateSelected(-90,true)));
         export.Click+=(_,_)=>Export();actions.Controls.Add(export);
-        right.Controls.Add(actions,0,0);
+        right.Controls.Add(actions,0,1);
         var edit=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};
         edit.Controls.Add(Button("Выбрать всё",()=>preview.SelectAll()));
         var alignment=new ContextMenuStrip();
@@ -102,8 +126,8 @@ internal sealed class MainForm:Form
         edit.Controls.Add(Button("Вписать лист",()=>preview.FitSheet()));
         edit.Controls.Add(Button("К выделенному",()=>preview.FitSelection()));
         edit.Controls.Add(Button("PNG",SavePreview));
-        right.Controls.Add(edit,0,1);
-        right.Controls.Add(preview,0,2);
+        right.Controls.Add(edit,0,2);
+        right.Controls.Add(preview,0,3);
         var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};
         nav.Controls.Add(Button("◀",()=>{currentSheet=Math.Max(0,currentSheet-1);UpdateView();}));
         nav.Controls.Add(Button("▶",()=>{currentSheet=Math.Min((result?.Sheets.Count??1)-1,currentSheet+1);UpdateView();}));
@@ -111,7 +135,11 @@ internal sealed class MainForm:Form
             Text="Рамка → внутри · рамка ← пересечение · Ctrl+щелчок — добавить · Ctrl+Z — отмена",
             AutoSize=true,Margin=new Padding(10,11,0,0),Font=new Font("Segoe UI",9)
         });
-        right.Controls.Add(nav,0,3);        status.Text="При импорте назначьте слои: рез / гравировка / линии гиба / игнорировать. Слой 0 требует решения.";page.Controls.Add(status,0,2);
+        right.Controls.Add(nav,0,4);
+        busyControls.AddRange(new Control[]{commands,items,qty,width,height,gap,margin,angleSelector,effortSelector,preview,edit,nav});
+        busyControls.AddRange(actions.Controls.Cast<Control>());
+        busyControls.AddRange(optimizerBar.Controls.Cast<Control>().Where(c=>c!=stopButton));
+        status.Text="При импорте назначьте слои: рез / гравировка / линии гиба / игнорировать. Слой 0 требует решения.";page.Controls.Add(status,0,2);
         AllowDrop=true;DragEnter+=(_,e)=>e.Effect=e.Data?.GetDataPresent(DataFormats.FileDrop)==true?DragDropEffects.Copy:DragDropEffects.None;
         DragDrop+=(_,e)=>{if(e.Data?.GetData(DataFormats.FileDrop) is string[] files)ImportFiles(files);};
     }
@@ -195,6 +223,126 @@ internal sealed class MainForm:Form
     {
         items.Items.Clear();foreach(var p in parts)items.Items.Add($"{p.Name}   ·   {p.Bounds.Width:0.#} × {p.Bounds.Height:0.#} мм   ·   {p.Quantity} шт.");
         if(selected>=0&&selected<parts.Count)items.SelectedIndex=selected;
+    }
+    private static double Compactness(NestingResult layout)
+    {
+        double score=layout.Sheets.Count*1e12;
+        foreach(var sheet in layout.Sheets)
+        {
+            if(sheet.Placements.Count==0)continue;
+            double x=sheet.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
+            double y=sheet.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxY);
+            score+=x*y;
+        }
+        return score;
+    }
+
+    private static string OccupiedFootprint(NestingResult layout)
+    {
+        return string.Join("; ",layout.Sheets.Where(s=>s.Placements.Count>0).Select(s=>
+        {
+            double width=s.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
+            double height=s.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxY);
+            return $"{width:0.#} × {height:0.#} мм";
+        }));
+    }
+    private void SetOptimizationBusy(bool busy)
+    {
+        foreach(var control in busyControls)
+        {
+            // Only the existing current-layout export may be unsafe; disabled during search.
+            if(!control.IsDisposed)control.Enabled=!busy;
+        }
+        stopButton.Enabled=busy;
+        optimizationButton.Enabled=!busy;
+        if(!busy)UpdateView();
+    }
+
+    private async Task OptimizeAsync()
+    {
+        if(activeOptimization!=null)return;
+        if(parts.Count==0)
+        {
+            MessageBox.Show(this,"Сначала добавьте DXF-развёртки.","Нестинг",
+                MessageBoxButtons.OK,MessageBoxIcon.Information);return;
+        }
+        var distinctMaterials=parts.Select(p=>(Material:p.Material.Trim().ToUpperInvariant(),
+            Thickness:Math.Round(p.ThicknessMm,4))).Distinct().Count();
+        if(distinctMaterials>1)
+        {
+            MessageBox.Show(this,"В одной карте раскроя обнаружены разные материалы или толщины. "+
+                "Автоматическое объединение таких деталей пока запрещено.",
+                "Несовместимые заготовки",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            return;
+        }
+        if(result!=null &&
+            MessageBox.Show(this,"Нестинг может заменить текущую ручную раскладку более компактной. "+
+                "Рекомендуется сначала сохранить её через «Проект → Сохранить». Продолжить?",
+                "Оптимизация текущей раскладки",MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
+            return;
+        var sheetOptions=new NestingOptions((double)width.Value,(double)height.Value,
+            (double)gap.Value,(double)margin.Value);
+        int rotation=angleSelector.SelectedIndex switch{1=>45,2=>30,3=>15,_=>90};
+        var settings=effortSelector.SelectedIndex switch
+        {
+            0=>new IrregularNestingSettings(Trials:3,RotationStepDegrees:rotation,
+                MaxCandidatesPerPlacement:180,TimeLimitSeconds:15),
+            2=>new IrregularNestingSettings(Trials:16,RotationStepDegrees:rotation,
+                MaxCandidatesPerPlacement:480,TimeLimitSeconds:90),
+            _=>new IrregularNestingSettings(Trials:7,RotationStepDegrees:rotation,
+                MaxCandidatesPerPlacement:300,TimeLimitSeconds:30)
+        };
+        var current=result;
+        using var cancel=new CancellationTokenSource();
+        activeOptimization=cancel;
+        var stopwatch=System.Diagnostics.Stopwatch.StartNew();
+        SetOptimizationBusy(true);
+        status.Text="Поиск по реальным контурам: подготовка полигонов и NFP...";
+        var progress=new Progress<IrregularNestingProgress>(p=>
+        {
+            if(!IsDisposed && ReferenceEquals(activeOptimization,cancel))
+                status.Text=$"Нестинг: {p.Trial}/{p.Trials} попыток, "+
+                    $"{p.Sheets} лист(ов), использование {p.UtilizationPercent:0.##}%. "+
+                    "«Стоп» — прервать.";
+        });
+        try
+        {
+            var outcome=await Task.Run(()=>IrregularNestingOptimizer.Optimize(
+                parts.ToArray(),sheetOptions,settings,p=>
+                    ((IProgress<IrregularNestingProgress>)progress).Report(p),
+                cancel.Token),cancel.Token);
+            if(IsDisposed)return;
+            bool better=current==null||Compactness(outcome.Layout)+1e-6<Compactness(current);
+            if(better)
+            {
+                result=outcome.Layout;
+                currentSheet=0;
+                preview.ClearHistory();
+                UpdateView();
+            }
+            status.Text=better?
+                $"Нестинг: {outcome.Layout.Sheets.Count} лист(ов), "+
+                $"использование {outcome.UtilizationPercent:0.##}%, "+
+                $"попыток {outcome.Attempts}, время {stopwatch.Elapsed.TotalSeconds:0.#} с. "+
+                $"Занято: {OccupiedFootprint(outcome.Layout)}. Можно редактировать раскладку вручную.":
+                $"Поиск завершён за {stopwatch.Elapsed.TotalSeconds:0.#} с. "+
+                "Текущая раскладка не хуже найденной; она сохранена без изменений.";
+        }
+        catch(OperationCanceledException)
+        {
+            if(!IsDisposed)status.Text="Поиск остановлен. Предыдущая раскладка сохранена.";
+        }
+        catch(Exception ex)
+        {
+            if(!IsDisposed)MessageBox.Show(this,ex.Message,"Ошибка нестинга",
+                MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            activeOptimization=null;
+            if(!IsDisposed)SetOptimizationBusy(false);
+        }
     }
     void Calculate()
     {
@@ -285,12 +433,3 @@ internal sealed class MainForm:Form
         catch(Exception ex){MessageBox.Show(this,$"Готовых листов: {count}. Ошибка: "+ex.Message,"Экспорт",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     }
 }
-
-
-
-
-
-
-
-
-

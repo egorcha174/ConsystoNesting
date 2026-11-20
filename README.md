@@ -88,3 +88,57 @@ The standalone build is published in `build/preview-0.1.2/`; the older 0.1.1 ins
 This remains a technical preview, not CAM-certified nesting. Automatic irregular-polygon optimization, grain, material/thickness grouping, machine kerf, cut order and advanced collision cases require further development. User-arranged results must still be inspected in the target CAM application.
 
 v0.1.3 preview is published separately to build/preview-0.1.3, keeping 0.1.2 unchanged.
+
+## Irregular polygon nesting v0.1.4 (2026-11-20)
+
+The new **Оптимизировать** button uses actual CUT geometry rather than the
+part bounding rectangles. The previous **Простая** mode remains available as
+a fallback and comparison.
+
+- Clipper2 2.0.0 (Boost Software License 1.0) is a pinned .NET dependency.
+  Approximate closed polygons are built from the DXF's LINE/ARC/CIRCLE
+  primitives (35-micron maximum arc chord error), then normalized with
+  even-odd handling for holes. The original DXF geometry is never replaced.
+- The optimizer builds No-Fit-Polygon contact candidates using Clipper2
+  Minkowski sums, sheet skyline contact candidates, and vertex alignment
+  proposals. Candidate placement undergoes a Clipper2 material intersection
+  precheck (including interior holes) and the original independent
+  LayoutSafety gap, overlap and sheet-boundary validation.
+- Several deterministic ordering trials and allowed rotations (90, 45,
+  30, 15 degree increments) are evaluated. The best result is kept; safe
+  shelf placement is used as fallback if it remains better. Results are
+  optimized for fewest sheets and the smallest occupied rectangular envelope.
+- Search runs on a background worker. Users can choose 15, 30 or 90 seconds,
+  see progress and press **Стоп**. The previous layout is left untouched
+  when canceled, when the optimizer fails, or when a proposed layout is no
+  better. Existing manually arranged layouts prompt a reminder to save.
+- The final status shows the number of sheets, material utilization
+  (material area divided by total used sheet area), elapsed time and
+  bounding footprints. The graphical layout is fully editable afterward,
+  with every operation supported by .cnest save and exact DXF export.
+- The current solver supports 1–1000 individual part instances from
+  DXF and requires a single material/thickness group. Mixed material
+  batches are explicitly blocked. Other CAD adapters and full production
+  CAM verification are not part of this release.
+
+### Reproducible QA results
+
+- Complementary polygon test: L-shaped part and nested rectangular
+  part: 2 sheets with bounding-box packing, 1 sheet using NFP.
+- Circular hole test: 100 mm OD annular part with 60 mm ID and
+  a 20 mm square: 2 sheets with the shelf mode, 1 sheet with NFP.
+- Real FlatPattern diagnostics: 16 accepted DXFs and 3 blocked as
+  geometrically invalid. For a 1000 × 800 mm sheet, 8 mm separation and
+  10 mm edge margins: 3 sheets with the simple mode; 2 sheets with NFP.
+  On a 3000 × 1500 mm sheet, both need 1 sheet, but the occupied bounding
+  rectangle decreases from about 2928 × 781 mm to 1253 × 781 mm.
+  The particular 3-trial benchmark was approximately 4–6 seconds.
+  Improvements may vary with input order and cut geometry.
+- Independent post-placement verification and exported DXF roundtrip checks
+  are included. Original diagnostic input DXFs are never modified.
+
+CAUTION: This is a genuine irregular geometric nesting prototype,
+but not a production-certified CAM engine. Kerf compensation,
+grain directions, material grouping, automatic cut ordering, reusable stock
+inventory, and further large-scale reliability work are outstanding.
+Always validate output in target CAM before cutting.

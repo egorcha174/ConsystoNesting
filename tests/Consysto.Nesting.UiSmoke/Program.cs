@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Reflection;
 using System.Windows.Forms;
 using Consysto.Nesting.Core;
@@ -58,7 +58,7 @@ static IEnumerable<Control> Flatten(Control c)
     foreach(Control sub in c.Controls)
         foreach(Control nested in Flatten(sub))yield return nested;
 }
-form.Shown+=(_,_)=>form.BeginInvoke(new Action(()=>
+form.Shown+=(_,_)=>form.BeginInvoke(new Action(async()=>
 {
     try
     {
@@ -201,6 +201,13 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(()=>
         editorType.GetMethod("FitSelection")!.Invoke(view,null);
         editorType.GetMethod("FitSheet")!.Invoke(view,null);
         Console.WriteLine("PASS: right-to-left crossing selects touched part, fit-view works");
+        type.GetField("result",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(form,null);
+        var optimize=(Task)type.GetMethod("OptimizeAsync",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,null)!;
+        await optimize;
+        var optimized=(NestingResult?)type.GetField("result",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form);
+        if(optimized==null||optimized.TotalCount!=1||!LayoutSafety.ValidateAll(optimized,out _))
+            throw new Exception("New NFP action from UI did not return safe layout");
+        Console.WriteLine("PASS: UI asynchronous NFP OptimizeAsync returns valid layout");
         Console.WriteLine("PASS: Ctrl+Z engine restores both rotation and movement");
         Console.WriteLine("PASS: Calculation produced one sheet and preview painted");
         Console.WriteLine("PASS: MainForm displayed layer mapping dialog, layer 0 set to Cut, file imported");
@@ -217,10 +224,3 @@ Console.WriteLine("UI workflow smoke test PASS");
 
 }
 }
-
-
-
-
-
-
-
