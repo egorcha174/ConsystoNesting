@@ -295,6 +295,32 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             .Invoke(form,null)!)
             throw new Exception("Export stayed active for crossed contours");
         Console.WriteLine("PASS: both actual CUT outlines remain classified orange after mouse release");
+        var selectedBeforeRotation=(IReadOnlyList<int>)editorType.GetProperty("SelectedIndices")!.GetValue(view)!;
+        if(!selectedBeforeRotation.SequenceEqual(new[]{0}))
+            throw new Exception("Mouse-selected overlapping part lost selection before rotation");
+        var preTurn=layout.Sheets[0].Placements[0];
+        bool freeNinety=(bool)editorType.GetMethod("RotateSelected")!.Invoke(view,
+            new object[]{90d,false})!;
+        if(!freeNinety || Math.Abs(layout.Sheets[0].Placements[0].RotationDegrees-90)>1e-7)
+            throw new Exception("GUI blocked 90 degree rotation of overlapping selected detail");
+        bool freeFifteen=(bool)editorType.GetMethod("RotateSelected")!.Invoke(view,
+            new object[]{15d,false})!;
+        if(!freeFifteen || Math.Abs(layout.Sheets[0].Placements[0].RotationDegrees-105)>1e-7)
+            throw new Exception("GUI blocked 15 degree rotation of overlapping selected detail");
+        if((bool)type.GetMethod("CanExport",BindingFlags.NonPublic|BindingFlags.Instance)!
+            .Invoke(form,null)!)
+            throw new Exception("Export became enabled after unrestricted draft turning");
+        Console.WriteLine("PASS: existing overlap no longer blocks UI 90° and 15° rotations");
+        undo.Invoke(view,null);
+        if(Math.Abs(layout.Sheets[0].Placements[0].RotationDegrees-90)>1e-7)
+            throw new Exception("Undo failed to restore 90-degree intermediate angle");
+        undo.Invoke(view,null);
+        if(layout.Sheets[0].Placements[0]!=preTurn)
+            throw new Exception("Undo failed to restore pre-rotation overlapping placement");
+        conflicting=(IReadOnlyCollection<int>)editorType.GetProperty("ConflictIndices")!.GetValue(view)!;
+        if(!conflicting.Order().SequenceEqual(new[]{0,1}))
+            throw new Exception("Persistent orange conflict highlights lost after rotation undo");
+        Console.WriteLine("PASS: two-step Undo restores overlapping selection and persistent conflict colors");
         editorType.GetMethod("ResetSelection")!.Invoke(view,null);
         selection=(IReadOnlyList<int>)editorType.GetProperty("SelectedIndices")!.GetValue(view)!;
         conflicting=(IReadOnlyCollection<int>)editorType.GetProperty("ConflictIndices")!

@@ -187,3 +187,12 @@ default automatic reflection. See docs/RELEASE-v0.1.6.md.
   states, and a protected global best. Full rebuilds and the existing
   genetic/NFP search remain available.
 - See docs/RELEASE-v0.1.7.md for behavior, tests and limitations.
+
+## Consysto Nesting v0.1.8
+
+Fixes a regression where a part already involved in an intersection
+could be dragged in the draft editor but could not be rotated.
+The manual draft rotation, alignment and distribution operations now
+forward the allowDraft permission to their common geometry transform.
+Exact overlap diagnostics, Undo and DXF export protection remain.
+See docs/RELEASE-v0.1.8.md.

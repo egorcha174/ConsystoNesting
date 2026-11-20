@@ -519,6 +519,59 @@ try
     Check(LayoutSafety.ValidateAll(sparseBest.Layout,out _) &&
           sparseBest.Layout.TotalCount==3,
         "improved ALNS layout keeps every component on an independently safe sheet");
+    // Regression v0.1.8: rotation was always rejected when a selected part
+    // already overlapped another part. The UI passes allowDraft=true, which
+    // must reach TryTransform (also for align / distribute).
+    var draftTurning=new NestingResult{Options=new NestingOptions(280,210,8,5)};
+    var draftTurningSheet=new NestingSheet{Index=0};draftTurning.Sheets.Add(draftTurningSheet);
+    draftTurningSheet.Placements.Add(new NestingPlacement(rectangle,1,40,35,0));
+    draftTurningSheet.Placements.Add(new NestingPlacement(small,1,65,55,0));
+    draftTurningSheet.Placements.Add(new NestingPlacement(small,2,200,165,0));
+    Check(!LayoutSafety.ValidateAll(draftTurning,out _) &&
+          LayoutSafety.InspectIssues(draftTurning,0).Conflicting.SetEquals(new[]{0,1}),
+        "rotation regression begins with exactly two intersecting CUT outlines");
+    var turnStart=draftTurningSheet.Placements[1];
+    Check(!LayoutGroupCommands.Rotate(draftTurning,0,new[]{1},90,false,out _,out _),
+        "strict core rotation must still reject draft collisions");
+    Check(draftTurningSheet.Placements[1]==turnStart,
+        "strictly rejected rotation must restore the previous coordinates");
+    Check(LayoutGroupCommands.Rotate(draftTurning,0,new[]{1},90,false,
+              out _,out var turnUndo90,allowDraft:true) &&
+          draftTurningSheet.Placements[1].RotationDegrees==90,
+        "draft mode rotates already-overlapping selected part by 90 degrees");
+    Check(LayoutGroupCommands.Rotate(draftTurning,0,new[]{1},15,false,
+              out _,out var turnUndo15,allowDraft:true) &&
+          Math.Abs(draftTurningSheet.Placements[1].RotationDegrees-105)<1e-7,
+        "draft mode allows a second 15-degree turn without clearing overlap");
+    Check(LayoutSafety.InspectIssues(draftTurning,0).Conflicting.SetEquals(new[]{0,1}),
+        "both conflicting contours remain orange after draft rotation");
+    LayoutGroupCommands.Restore(draftTurning,0,turnUndo15);
+    LayoutGroupCommands.Restore(draftTurning,0,turnUndo90);
+    Check(draftTurningSheet.Placements[1]==turnStart,
+        "Undo restores each intermediate draft angle and exact placement");
+    Check(LayoutGroupCommands.Align(draftTurning,0,new[]{0,1},0,
+        LayoutAlignment.CenterX,out _,out var draftAlignUndo,allowDraft:true),
+        "draft alignment allows existing overlap without enforcing export safety");
+    LayoutGroupCommands.Restore(draftTurning,0,draftAlignUndo);
+    Check(LayoutGroupCommands.Rotate(draftTurning,0,new[]{0,1},90,true,
+        out _,out var draftGroupUndo,allowDraft:true) &&
+        draftTurningSheet.Placements[0].RotationDegrees==90 &&
+        draftTurningSheet.Placements[1].RotationDegrees==90,
+        "draft group rotation turns both intersecting parts together");
+    LayoutGroupCommands.Restore(draftTurning,0,draftGroupUndo);
+    Check(draftTurningSheet.Placements[1]==turnStart &&
+          draftTurningSheet.Placements[0].RotationDegrees==0,
+        "group Undo atomically restores conflicting placement");
+    // The export guard must not inherit allowDraft.
+    try
+    {
+        DxfSheetWriter.Export(draftTurning,0,Path.Combine(dir,"invalid-rotated.dxf"));
+        throw new Exception("Draft layout was exported after unrestricted rotation");
+    }
+    catch(InvalidDataException)
+    {
+        Check(true,"production DXF still rejects unresolved draft intersections");
+    }
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -550,7 +603,22 @@ if(args.Length>0)
                 $"{diagnostic.ConflictingPairs} pairs, "+
                 $"{diagnostic.Conflicting.Count} colored parts, "+
                 $"{watch.Elapsed.TotalMilliseconds:0} ms");
-            current.Sheets[0].Placements.RemoveAt(index);
+            // Real imported contours, not synthetic rectangles: ensure the
+            // selected part can turn freely on an already intersecting sheet.
+            var oldPlacement=current.Sheets[0].Placements[index];
+            if(!LayoutGroupCommands.Rotate(current,0,new[]{index},90,false,
+                out var reason90,out var rollback90,allowDraft:true))
+                throw new Exception("90-degree real DXF draft rotation failed: "+reason90);
+            if(!LayoutGroupCommands.Rotate(current,0,new[]{index},15,false,
+                out var reason15,out var rollback15,allowDraft:true))
+                throw new Exception("15-degree real DXF draft rotation failed: "+reason15);
+            if(Math.Abs(current.Sheets[0].Placements[index].RotationDegrees-PlacementGeometry.Normalize(oldPlacement.RotationDegrees+105))>1e-7)
+                throw new Exception("Real DXF rotation lost its target angle");
+            LayoutGroupCommands.Restore(current,0,rollback15);
+            LayoutGroupCommands.Restore(current,0,rollback90);
+            if(current.Sheets[0].Placements[index]!=oldPlacement)
+                throw new Exception("Real DXF draft rotation Undo lost original placement");
+            Console.WriteLine("43-source real CUT: overlapping 90° + 15° rotation and two-step Undo PASS");            current.Sheets[0].Placements.RemoveAt(index);
             if(!LayoutSafety.ValidateAll(current,out var restoredReason))
                 throw new Exception("Diagnostic mutated original project: "+restoredReason);
         }

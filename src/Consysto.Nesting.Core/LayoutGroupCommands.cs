@@ -76,7 +76,7 @@ public static class LayoutGroupCommands
             double tx=p.OriginX-oldBounds.MinX-cx,ty=p.OriginY-oldBounds.MinY-cy;
             double nx=cx+tx*cos-ty*sin,ny=cy+tx*sin+ty*cos;
             return p with {OriginX=nx+nextBounds.MinX,OriginY=ny+nextBounds.MinY,RotationDegrees=nextAngle};
-        },out reason,out previous);
+        },out reason,out previous,allowDraft);
     }
     /// <summary>Reflect selected parts in the sheet's vertical axis through
     /// the shared group center (or each individual part center). Only call when
@@ -128,7 +128,7 @@ public static class LayoutGroupCommands
                 _=>0
             };
             return p with{OriginX=p.OriginX+dx,OriginY=p.OriginY+dy};
-        },out reason,out previous);
+        },out reason,out previous,allowDraft);
     }
 
     public static bool Distribute(NestingResult result,int sheetIndex,IEnumerable<int> indices,
@@ -156,7 +156,7 @@ public static class LayoutGroupCommands
             var b=PlacementGeometry.PlacedCutBounds(p);
             double delta=positions[index]-(horizontal?b.MinX:b.MinY);
             return horizontal ? p with{OriginX=p.OriginX+delta} : p with{OriginY=p.OriginY+delta};
-        },out reason,out previous);
+        },out reason,out previous,allowDraft);
     }
 }
 
