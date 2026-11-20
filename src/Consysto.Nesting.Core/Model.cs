@@ -4,7 +4,7 @@ namespace Consysto.Nesting.Core;
 
 /// <summary>A deliberately narrow vendor-independent exchange model. All values in mm.</summary>
 public sealed record PartDefinition(string SourcePath, string Name, DxfDrawing Geometry,
-    Bounds2D Bounds, int Quantity = 1, string Material = "Не указан", double ThicknessMm = 0);
+    Bounds2D Bounds, int Quantity = 1, string Material = "Не указан", double ThicknessMm = 0, bool AllowAutoMirror = false);
 
 public readonly record struct Bounds2D(double MinX, double MinY, double MaxX, double MaxY)
 {

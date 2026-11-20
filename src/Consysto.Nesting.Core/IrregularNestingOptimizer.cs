@@ -29,7 +29,7 @@ public static class IrregularNestingOptimizer
         IEnumerable<PartDefinition> parts,NestingOptions options,
         IrregularNestingSettings? settings=null,
         Action<IrregularNestingProgress>? report=null,
-        CancellationToken cancellationToken=default)
+        CancellationToken cancellationToken=default,NestingResult? seedLayout=null)
     {
         settings??=new();
         if(settings.Trials is <1 or >30 || settings.RotationStepDegrees is <1 or >180 ||
@@ -48,16 +48,17 @@ public static class IrregularNestingOptimizer
         var stopwatch=Stopwatch.StartNew();
         var angles=Enumerable.Range(0,360/settings.RotationStepDegrees)
             .Select(i=>(double)(i*settings.RotationStepDegrees)).ToArray();
-        var shapes=new Dictionary<(PartDefinition part,double angle),NestingShape>();
+        var shapes=new Dictionary<(PartDefinition part,double angle,bool mirrored),NestingShape>();
         foreach(var part in sources)
         foreach(var angle in angles)
+        foreach(bool reflected in part.AllowAutoMirror?new[]{false,true}:new[]{false})
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var shape=NestingPolygonGeometry.Build(part,angle);
-            shapes[(part,angle)]=shape;
+            var shape=NestingPolygonGeometry.Build(part,angle,reflected);
+            shapes[(part,angle,reflected)]=shape;
         }
         var instances=sources.SelectMany(p=>Enumerable.Range(1,p.Quantity)
-            .Select(i=>new Instance(p,i,shapes[(p,0)].MaterialAreaMm2))).ToArray();
+            .Select(i=>new Instance(p,i,shapes[(p,0,false)].MaterialAreaMm2))).ToArray();
         double totalArea=instances.Sum(i=>i.Area);
         NestingResult? fallback=null;
         try
@@ -80,19 +81,42 @@ public static class IrregularNestingOptimizer
                 fallback=maxRects;
         }
         catch(InvalidOperationException){ /* Leave NFP to handle concave packing. */ }
-        NestingResult? best=fallback;
+        // An existing user-edited valid layout is a valuable incumbent:
+        // optimization must not discard a manually discovered compact packing.
+        if(seedLayout!=null && seedLayout.Options==options &&
+           seedLayout.TotalCount==count && LayoutSafety.ValidateAll(seedLayout,out _) &&
+           (fallback==null||Score(seedLayout)<Score(fallback)))
+            fallback=seedLayout;        NestingResult? best=fallback;
         double bestScore=best==null?double.PositiveInfinity:Score(best);
-        if(best?.Sheets.Count==1 && settings.TimeLimitSeconds<=30)
+        int globalAttempts=0;
+        // Global order/rotation search is useful both to improve a one-sheet
+        // seed and to rescue a multi-sheet incumbent before expensive NFP.
+        if(best!=null && count>=6 && settings.TimeLimitSeconds>=10)
         {
-            report?.Invoke(new IrregularNestingProgress(1,settings.Trials,1,
+            var budget=TimeSpan.FromSeconds(
+                Math.Min(28,Math.Max(2,settings.TimeLimitSeconds*.35)));
+            var global=GlobalNestingSearch.Refine(sources,options,best,budget,
+                p=>report?.Invoke(new IrregularNestingProgress(p.Evaluated,0,
+                    p.Sheets,totalArea/(Math.Max(1,p.Sheets)*
+                    options.SheetWidthMm*options.SheetHeightMm)*100,
+                    $"GA и перестройка групп: {p.Evaluated} вариантов, "+
+                    $"чистый остаток {p.LargestRemnantMm2/1e6:0.###} м²")),
+                cancellationToken);
+            if(Score(global.Layout)+1e-6<Score(best))
+                best=global.Layout;
+            globalAttempts=global.Evaluated;
+        }
+        if(best?.Sheets.Count==1)
+        {
+            report?.Invoke(new IrregularNestingProgress(globalAttempts+1,0,1,
                 Math.Round(totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,2),
-                "One-sheet layout found and validated by MaxRects"));
+                "Найден и проверен один лист"));
             return new IrregularNestingOutcome(best,totalArea,
                 totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,
-                1,shelfBaseline==null||Score(best)<Score(shelfBaseline),
+                globalAttempts+1,shelfBaseline==null||Score(best)+1e-6<Score(shelfBaseline),
                 shelfBaseline!=null&&ReferenceEquals(best,shelfBaseline));
-        }        int attempt=0;
-        for(int trial=0;trial<settings.Trials;trial++)
+        }
+        int attempt=globalAttempts;        for(int trial=0;trial<settings.Trials;trial++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if(stopwatch.Elapsed.TotalSeconds>=settings.TimeLimitSeconds&&attempt>0)break;
@@ -136,21 +160,10 @@ public static class IrregularNestingOptimizer
         };
     }
 
-    private static double Score(NestingResult result)
-    {
-        double waste=0;
-        foreach(var sheet in result.Sheets)
-        {
-            if(sheet.Placements.Count==0)continue;
-            double maxX=sheet.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
-            double maxY=sheet.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxY);
-            waste+=maxX*maxY;
-        }
-        // Sheet count dominates compactness, so future variable-sheet optimization is safe.
-        return result.Sheets.Count*1e12+waste;
-    }
+    private static double Score(NestingResult result)=>NestingQuality.Score(result);
+
     private static NestingResult? TryLayout(
-        Instance[] sequence,Dictionary<(PartDefinition part,double angle),NestingShape> shapes,
+        Instance[] sequence,Dictionary<(PartDefinition part,double angle,bool mirrored),NestingShape> shapes,
         double[] angles,NestingOptions options,IrregularNestingSettings settings,
         Stopwatch stopwatch,CancellationToken token)
     {
@@ -173,8 +186,9 @@ public static class IrregularNestingOptimizer
                 var existing=placed[sheetIndex];
                 var candidates=new List<(NestingPlacement placement,NestingShape shape,double score)>();
                 foreach(double angle in angles)
+                foreach(bool reflected in item.Part.AllowAutoMirror?new[]{false,true}:new[]{false})
                 {
-                    var shape=shapes[(item.Part,angle)];
+                    var shape=shapes[(item.Part,angle,reflected)];
                     if(shape.Bounds.Width>options.SheetWidthMm-2*options.MarginMm+1e-7||
                        shape.Bounds.Height>options.SheetHeightMm-2*options.MarginMm+1e-7)
                         continue;
@@ -186,7 +200,7 @@ public static class IrregularNestingOptimizer
                            x+shape.Bounds.Width>options.SheetWidthMm-options.MarginMm+1e-7||
                            y+shape.Bounds.Height>options.SheetHeightMm-options.MarginMm+1e-7)
                             continue;
-                        var candidate=new NestingPlacement(item.Part,item.InstanceIndex,x,y,sheetIndex,angle);
+                        var candidate=new NestingPlacement(item.Part,item.InstanceIndex,x,y,sheetIndex,angle,reflected);
                         double maxX=Math.Max(x+shape.Bounds.Width,
                             existing.Count==0?options.MarginMm:existing.Max(p=>
                                 p.Placement.OriginX+p.Shape.Bounds.Width));
@@ -201,7 +215,7 @@ public static class IrregularNestingOptimizer
                 // expensive independent LayoutSafety verifications on obvious collisions.
                 foreach(var c in candidates.OrderBy(x=>x.score)
                     .ThenBy(x=>x.placement.RotationDegrees)
-                    .Take(settings.MaxCandidatesPerPlacement*angles.Length*8))
+                    .Take(settings.MaxCandidatesPerPlacement*angles.Length*8*(item.Part.AllowAutoMirror?2:1)))
                 {
                     token.ThrowIfCancellationRequested();
                     if(!FitsByPolygons(c.placement,c.shape,existing,options))continue;

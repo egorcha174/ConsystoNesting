@@ -159,3 +159,16 @@ example are in build/demo-v015. More advanced GA/ALNS repair and
 automatic mirroring are not yet included.
 
 See docs/RELEASE-v0.1.5.md.
+
+## Consysto Nesting 0.1.6: global search
+
+The nesting core now combines deterministic MaxRects, order-preserving
+genetic permutation search and large-neighborhood destroy/reinsert repair
+of the part sequence. The independent geometry validator remains the
+final gate. User-edited valid layouts are protected as optimization
+incumbents. Objective: fewest sheets, then biggest useful rectangular
+stock-edge remnant (at least 100 mm width), then compactness.
+
+Part-level opt-in to mirrored irregular NFP proposals is stored with
+each original .cnest source. Unauthorized parts remain unmirrored; no
+default automatic reflection. See docs/RELEASE-v0.1.6.md.

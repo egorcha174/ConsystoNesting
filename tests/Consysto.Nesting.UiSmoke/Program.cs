@@ -70,6 +70,20 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(async()=>
         var layout=(NestingResult?)type.GetField("result",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form);
         if(layout==null || layout.TotalCount!=1 || layout.Sheets.Count!=1)
             throw new Exception("Imported part not placed by UI Calculate workflow");
+        var mirrorPermission=(CheckBox)type.GetField("autoMirrorCheckbox",
+            BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
+        ((ListBox)type.GetField("items",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!).SelectedIndex=0;
+        mirrorPermission.Checked=true;
+        var selectedSource=((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Single();
+if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
+           !ReferenceEquals(layout.Sheets[0].Placements[0].Part,selectedSource))
+            throw new Exception("Permission toggle lost/failed to bind placed part");
+        mirrorPermission.Checked=false;
+        selectedSource=((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Single();
+        if(selectedSource.AllowAutoMirror||layout.TotalCount!=1||
+           !ReferenceEquals(layout.Sheets[0].Placements[0].Part,selectedSource))
+            throw new Exception("Disabled mirror permission did not persist in layout");
+        Console.WriteLine("PASS: per-part mirror opt-in changes metadata without losing placement");
         var view=(Control)type.GetField("preview",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
         using var bitmap=new System.Drawing.Bitmap(Math.Max(1,view.Width),Math.Max(1,view.Height));
         view.DrawToBitmap(bitmap,new System.Drawing.Rectangle(0,0,bitmap.Width,bitmap.Height));

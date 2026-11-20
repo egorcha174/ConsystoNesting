@@ -1,4 +1,4 @@
-﻿using Clipper2Lib;
+using Clipper2Lib;
 using Consysto.FlatPattern.Geometry;
 
 namespace Consysto.Nesting.Core;
@@ -11,6 +11,7 @@ public sealed class NestingShape
 {
     public required PartDefinition Part {get;init;}
     public required double Angle {get;init;}
+    public bool Mirrored {get;init;}
     public required Bounds2D Bounds {get;init;}
     public required Paths64 Paths {get;init;}
     public required double MaterialAreaMm2 {get;init;}
@@ -25,14 +26,14 @@ public static class NestingPolygonGeometry
     private const int MaxVertices=16000;
     private sealed record Segment(DxfElement Element,NestPoint Start,NestPoint End);
 
-    public static NestingShape Build(PartDefinition part,double degrees)
+    public static NestingShape Build(PartDefinition part,double degrees,bool mirrored=false)
     {
-        var bounds=PlacementGeometry.RotatedCutBounds(part,degrees);
+        var bounds=PlacementGeometry.RotatedCutBounds(part,degrees,mirrored);
         var segments=new List<Segment>();
         var closed=new List<List<NestPoint>>();
         foreach(var entity in part.Geometry.Elements.Where(e=>e.Layer=="CUT"))
         {
-            var e=PlacementGeometry.Rotate(entity,degrees);
+            var e=PlacementGeometry.Transform(entity,degrees,mirrored);
             if(e.Kind==ElementKind.Circle){closed.Add(SampleCircle(e));continue;}
             var a=e.Kind==ElementKind.Line?new NestPoint(e.X,e.Y):At(e,e.StartDegrees);
             var b=e.Kind==ElementKind.Line?new NestPoint(e.X2,e.Y2):At(e,e.StartDegrees+e.SweepDegrees);
@@ -92,7 +93,7 @@ public static class NestingPolygonGeometry
         if(area<1e-7)throw new InvalidDataException("Нулевая площадь детали.");
         var vertices=paths.SelectMany(path=>path.Select(p=>new NestPoint(p.X/Scale,p.Y/Scale))).ToArray();
         if(vertices.Length>MaxVertices)throw new InvalidDataException("Слишком много вершин.");
-        return new NestingShape{Part=part,Angle=degrees,Bounds=bounds,Paths=paths,
+        return new NestingShape{Part=part,Angle=degrees,Mirrored=mirrored,Bounds=bounds,Paths=paths,
             Vertices=vertices,MaterialAreaMm2=area};
     }
     private static NestPoint At(DxfElement e,double degrees)

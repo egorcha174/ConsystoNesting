@@ -102,16 +102,75 @@ public static class FastRectanglePacker
             var layout=new NestingResult{Options=options};
             layout.Sheets.AddRange(spaces.Select(s=>s.Sheet));
             if(!LayoutSafety.ValidateAll(layout,out _))continue;
-            double footprint=layout.Sheets.Sum(sh=>
-                sh.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX)*
-                sh.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxY));
-            double score=layout.Sheets.Count*1e12+footprint;
+            double score=NestingQuality.Score(layout);
             if(score<bestScore){best=layout;bestScore=score;}
-            if(best?.Sheets.Count==1 && run>25)break;
+            // Keep exploring: a feasible one-sheet result can still leave a poor remnant.
         }
         return best??throw new InvalidOperationException("Safe MaxRects layout not found.");
     }
 
+    /// <summary>A single deterministic packing trial. Gene order and chosen
+    /// right-angle orientation are inherited from the global search. Infeasible
+    /// orientations are allowed to spill onto a new sheet, never to overlap.</summary>
+    internal readonly record struct Gene(PartDefinition Part,int Instance,bool Rotate);
+
+    internal static NestingResult? PackGenes(IReadOnlyList<Gene> genes,
+        NestingOptions options,int policy,int maxSheets,CancellationToken cancellationToken)
+    {
+        if(genes.Count==0||maxSheets<1)return null;
+        double usableW=options.SheetWidthMm-2*options.MarginMm+options.GapMm;
+        double usableH=options.SheetHeightMm-2*options.MarginMm+options.GapMm;
+        if(usableW<=0||usableH<=0)return null;
+        var sheets=new List<Space>();
+        var measure=new Dictionary<(PartDefinition, bool),Bounds2D>();
+        foreach(var gene in genes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var key=(gene.Part,gene.Rotate);
+            if(!measure.TryGetValue(key,out var bounds))
+            {
+                bounds=PlacementGeometry.RotatedCutBounds(gene.Part,gene.Rotate?90:0);
+                measure.Add(key,bounds);
+            }
+            double width=bounds.Width+options.GapMm,height=bounds.Height+options.GapMm;
+            bool placed=false;
+            for(int i=0;i<=sheets.Count && i<maxSheets;i++)
+            {
+                if(i==sheets.Count)sheets.Add(new Space(i,usableW,usableH));
+                var sp=sheets[i];
+                Fit? best=null;
+                foreach(var free in sp.Free)
+                {
+                    if(width>free.W+1e-7||height>free.H+1e-7)continue;
+                    double dx=free.W-width,dy=free.H-height;
+                    double score=(policy%5) switch
+                    {
+                        0=>Math.Min(dx,dy)*10000+Math.Max(dx,dy),
+                        1=>dx*dy,
+                        2=>free.Y*100000+free.X,
+                        3=>Math.Max(free.X+width,free.Y+height)*10000+dx*dy,
+                        _=>Math.Max(dx,dy)*100+free.Y*10+free.X
+                    };
+                    if(best==null||score<best.Value.Score)
+                        best=new Fit(new R(free.X,free.Y,width,height),
+                            gene.Rotate?90:0,score);
+                }
+                if(best is { } fit)
+                {
+                    sp.Sheet.Placements.Add(new NestingPlacement(gene.Part,gene.Instance,
+                        fit.Reserved.X+options.MarginMm,fit.Reserved.Y+options.MarginMm,
+                        i,fit.Angle));
+                    Split(sp.Free,fit.Reserved);
+                    placed=true;break;
+                }
+                if(sp.Sheet.Placements.Count==0)sheets.RemoveAt(i);
+            }
+            if(!placed)return null;
+        }
+        var layout=new NestingResult{Options=options};
+        layout.Sheets.AddRange(sheets.Select(x=>x.Sheet));
+        return layout;
+    }
     private static bool Overlap(R a,R b)=>
         a.X<b.Right-1e-8&&b.X<a.Right-1e-8&&
         a.Y<b.Top-1e-8&&b.Y<a.Top-1e-8;

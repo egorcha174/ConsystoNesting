@@ -20,7 +20,7 @@ public static class NestingProjectStore
         Converters={new JsonStringEnumConverter()}
     };
     private sealed record Source(string RelativePath,string Sha256,int Quantity,
-        string Material,double ThicknessMm,Dictionary<string,LayerOperation> LayerMap);
+        string Material,double ThicknessMm,Dictionary<string,LayerOperation> LayerMap,bool AllowAutoMirror=false);
     private sealed record Placement(int SourceIndex,int Instance,double X,double Y,double Angle,bool Mirrored=false);
     private sealed record Sheet(int Index,List<Placement> Placements);
     private sealed record Document(int Version,NestingOptions Options,
@@ -44,7 +44,7 @@ public static class NestingProjectStore
             entries.Add(new Source(
                 Path.GetRelativePath(folder,p.SourcePath),
                 Hash(p.SourcePath),p.Quantity,p.Material,p.ThicknessMm,
-                new Dictionary<string,LayerOperation>(layerMaps[i],StringComparer.OrdinalIgnoreCase)));
+                new Dictionary<string,LayerOperation>(layerMaps[i],StringComparer.OrdinalIgnoreCase),p.AllowAutoMirror));
         }
         var placements=new List<Sheet>();
         foreach(var sheet in layout.Sheets)
@@ -105,7 +105,7 @@ public static class NestingProjectStore
                 throw new InvalidDataException("Файл изменился после сохранения проекта: "+Path.GetFileName(source));
             var mapping=new Dictionary<string,LayerOperation>(entry.LayerMap,StringComparer.OrdinalIgnoreCase);
             var part=DxfLayerMapping.Build(DxfLayerMapping.Inspect(source),entry.Quantity,mapping);
-            parts.Add(part with{Material=entry.Material,ThicknessMm=entry.ThicknessMm});
+            parts.Add(part with{Material=entry.Material,ThicknessMm=entry.ThicknessMm,AllowAutoMirror=entry.AllowAutoMirror});
             maps.Add(mapping);
         }
         var result=new NestingResult{Options=d.Options};

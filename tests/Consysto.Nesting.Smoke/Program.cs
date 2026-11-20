@@ -362,6 +362,74 @@ try
             MaxCandidatesPerPlacement:160,TimeLimitSeconds:15));
     Check(LayoutSafety.ValidateAll(angle15.Layout,out _),
         "fine 15-degree rotation search returns safe placement");
+    // Global ordering and large-neighborhood reconstruction must preserve a
+    // complete valid stock layout even if a mutation cannot improve it.
+    var globalParts=new[]{nestingL,nestingBlock};
+    var globalInitial=FastRectanglePacker.Pack(globalParts,tightSheet,attempts:15);
+    var startQuality=NestingQuality.Measure(globalInitial);
+    var globalRefined=GlobalNestingSearch.Refine(globalParts,tightSheet,globalInitial,
+        TimeSpan.FromMilliseconds(350),seed:93421);
+    Check(globalRefined.Layout.TotalCount==2 &&
+          LayoutSafety.ValidateAll(globalRefined.Layout,out _),
+        "global search preserves all quantities and independent clearance checks");
+    Check(globalRefined.Quality.Objective<=startQuality.Objective+1e-6,
+        "global GA/large-neighborhood search never degrades a valid starting layout");
+    Check(globalRefined.Evaluated>0,
+        "global search actually evaluates multiple permutations");
+    using(var canceledGlobal=new CancellationTokenSource())
+    {
+        canceledGlobal.Cancel();
+        try
+        {
+            GlobalNestingSearch.Refine(globalParts,tightSheet,globalInitial,
+                TimeSpan.FromSeconds(1),cancellationToken:canceledGlobal.Token);
+            throw new Exception("Canceled genetic search continued");
+        }
+        catch(OperationCanceledException)
+        {Check(true,"global search respects cancellation before evaluation");}
+    }
+    var instant=GlobalNestingSearch.Refine(globalParts,tightSheet,globalInitial,TimeSpan.Zero);
+    Check(instant.Evaluated==0 && ReferenceEquals(instant.Layout,globalInitial),
+        "zero search budget safely leaves the incumbent untouched");
+    var copiedA=Polygon("copy-A",new[]{(0d,0d),(25d,0d),(25d,30d),(0d,30d)});
+    var copiedB=copiedA with {Quantity=1};
+    Check(!ReferenceEquals(copiedA,copiedB) && copiedA==copiedB,
+        "duplicated source records can be equal by value but distinct by identity");
+    var clonedSources=new[]{copiedA,copiedB};
+    var cloneSheet=new NestingOptions(110,95,5,4);
+    var cloneSeed=FastRectanglePacker.Pack(clonedSources,cloneSheet,attempts:16);
+    var cloneRefined=GlobalNestingSearch.Refine(clonedSources,cloneSheet,cloneSeed,
+        TimeSpan.FromMilliseconds(200),seed:15110);
+    Check(cloneRefined.Layout.TotalCount==2 &&
+          cloneRefined.Layout.Sheets.SelectMany(sh=>sh.Placements)
+              .Count(pl=>ReferenceEquals(pl.Part,copiedA))==1 &&
+          cloneRefined.Layout.Sheets.SelectMany(sh=>sh.Placements)
+              .Count(pl=>ReferenceEquals(pl.Part,copiedB))==1,
+        "global GA preserves separate copied instances even with identical source records");
+    Check(LayoutSafety.ValidateAll(cloneRefined.Layout,out _),
+        "GA copied instances obey exact sheet and collision validation");
+    var safeMirrorPart=halfCirclePart with{AllowAutoMirror=true};
+    var originalPoly=NestingPolygonGeometry.Build(safeMirrorPart,31,false);
+    var mirroredPoly=NestingPolygonGeometry.Build(safeMirrorPart,31,true);
+    Check(mirroredPoly.Mirrored &&
+          Math.Abs(mirroredPoly.MaterialAreaMm2-originalPoly.MaterialAreaMm2)<0.001,
+        "optional mirrored NFP polygon preserves physical material area");
+    var flaggedInput=Path.Combine(dir,"mirror-permission-source.dxf");
+    File.WriteAllText(flaggedInput,string.Join("\r\n",pairs.SelectMany(x=>new[]{x.Item1.ToString(),x.Item2}))+"\r\n");
+    var flaggedPersisted=DxfImport.Read(flaggedInput,1) with{AllowAutoMirror=true};
+    var flaggedLayout=new NestingResult{Options=new NestingOptions(260,260,8,10)};
+    var flaggedSheet=new NestingSheet{Index=0};flaggedLayout.Sheets.Add(flaggedSheet);
+    flaggedSheet.Placements.Add(new NestingPlacement(flaggedPersisted,1,100,100,0,31,true));
+    var flaggedProject=Path.Combine(dir,"mirror-permission.cnest");
+    NestingProjectStore.Save(flaggedProject,new[]{flaggedPersisted},
+        new[]{new Dictionary<string,LayerOperation>{{"CUT",LayerOperation.Cut}}},
+        flaggedLayout);
+    var flaggedLoaded=NestingProjectStore.Load(flaggedProject);
+    Check(flaggedLoaded.Parts[0].AllowAutoMirror &&
+          flaggedLoaded.Layout.Sheets[0].Placements[0].Mirrored,
+        "per-part mirror permissions and existing reflection survive project roundtrip");
+    Check(irregular.Layout.Sheets.SelectMany(sh=>sh.Placements).All(pl=>!pl.Mirrored),
+        "unapproved parts never mirror during automatic optimization");
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -370,7 +438,17 @@ if(args.Length>0)
     var folder=args[0];
     int valid=0,invalid=0;
     var accepted=new List<PartDefinition>();
-    if(File.Exists(folder))
+    if(File.Exists(folder) && Path.GetExtension(folder).Equals(".cnest",
+        StringComparison.OrdinalIgnoreCase))
+    {
+        var project=NestingProjectStore.Load(folder);
+        if(!LayoutSafety.ValidateAll(project.Layout,out var issue))
+            throw new Exception("Old project invalid: "+issue);
+        Console.WriteLine($"CNEST compatibility: {project.Parts.Count} sources, "+
+            $"{project.Layout.TotalCount} placements, {project.Layout.Sheets.Count} sheets, "+
+            $"mirror permissions {project.Parts.Count(p=>p.AllowAutoMirror)}");
+        return;
+    }    if(File.Exists(folder))
     {
         var info=DxfLayerMapping.Inspect(folder);
         Console.WriteLine($"SOURCE {Path.GetFileName(folder)}: "+string.Join(", ",info.Layers.Select(x=>$"{x.Name} ({x.ElementCount}): {x.Suggested}")));
@@ -414,19 +492,38 @@ if(args.Length>0)
         Console.WriteLine($"NFP benchmark: {improved.Layout.Sheets.Count} sheets, material {improved.MaterialAreaMm2:0.0} mm², utilization {improved.UtilizationPercent:0.00}%, attempts={improved.Attempts}, elapsed={sw.Elapsed.TotalSeconds:0.00}s, improvement={improved.ImprovedOverShelf}");
         if(!LayoutSafety.ValidateAll(improved.Layout,out var reason))throw new Exception("NFP validation failed: "+reason);
         Console.WriteLine("NFP spans: "+string.Join("; ",improved.Layout.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
+        var bestLayout=improved.Layout;
+        if(args.Length>=5)
+        {
+            var before=NestingQuality.Measure(improved.Layout);
+            var budget=TimeSpan.FromSeconds(double.Parse(args[4],
+                System.Globalization.CultureInfo.InvariantCulture));
+            var result=GlobalNestingSearch.Refine(accepted,sheetOptions,improved.Layout,
+                budget);
+            var after=result.Quality;
+            bestLayout=result.Layout;
+            Console.WriteLine($"GA-ALNS: {result.Layout.Sheets.Count} sheets, " +
+                $"evaluated={result.Evaluated}, improvements={result.Improvements}, "+
+                $"largest rectangular edge offcut {before.LargestCleanEdgeRemnantMm2/1e6:0.000} -> "+
+                $"{after.LargestCleanEdgeRemnantMm2/1e6:0.000} m², " +
+                $"objective {before.Objective:0} -> {after.Objective:0}");
+            if(!LayoutSafety.ValidateAll(result.Layout,out var error)) throw new Exception("Unsafe GA result: "+error);
+            if(after.Sheets>before.Sheets || after.Objective>before.Objective+0.001)
+                throw new Exception("Global search produced worse/unsafe layout: "+error);
+        }
         if(args.Length>=4)
         {
             Directory.CreateDirectory(args[3]);
             string basePath=Path.Combine(args[3],"Platinum43_"+DateTime.Now.ToString("yyyyMMdd_HHmmss"));
-            if(improved.Layout.Sheets.Count!=1)throw new Exception("Demo one-sheet layout was not found");
-            DxfSheetWriter.Export(improved.Layout,0,basePath+".dxf");
+            if(bestLayout.Sheets.Count!=1)throw new Exception("Demo one-sheet layout was not found");
+            DxfSheetWriter.Export(bestLayout,0,basePath+".dxf");
             var maps=accepted.Select(part=>
             {
                 var ins=DxfLayerMapping.Inspect(part.SourcePath);
                 return ins.Layers.ToDictionary(l=>l.Name,l=>l.Name=="0"?
                     LayerOperation.Cut:l.Suggested,StringComparer.OrdinalIgnoreCase);
             }).ToArray();
-            NestingProjectStore.Save(basePath+".cnest",accepted,maps,improved.Layout);
+            NestingProjectStore.Save(basePath+".cnest",accepted,maps,bestLayout);
             var restored=NestingProjectStore.Load(basePath+".cnest");
             if(restored.Layout.TotalCount!=accepted.Sum(p=>p.Quantity) ||
                !LayoutSafety.ValidateAll(restored.Layout,out _))

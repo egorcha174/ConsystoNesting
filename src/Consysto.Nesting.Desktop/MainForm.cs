@@ -19,6 +19,8 @@ internal sealed class MainForm:Form
     readonly ComboBox angleSelector=new(){Width=77,DropDownStyle=ComboBoxStyle.DropDownList};
     readonly ComboBox effortSelector=new(){Width=110,DropDownStyle=ComboBoxStyle.DropDownList};
     readonly List<Control> busyControls=new();
+    readonly CheckBox autoMirrorCheckbox=new(){Text="Зеркало разрешено для этой детали в авторасчёте",AutoSize=true,Enabled=false};
+    bool syncingPartControls;
     CancellationTokenSource? activeOptimization;
     NestingResult? result;
     int currentSheet;
@@ -30,7 +32,7 @@ internal sealed class MainForm:Form
     }
     public MainForm()
     {
-        Text="Consysto Nesting 0.1.5 — свободная раскладка";Size=new Size(1250,800);MinimumSize=new Size(920,600);
+        Text="Consysto Nesting 0.1.6 — глобальная оптимизация";Size=new Size(1250,800);MinimumSize=new Size(920,600);
         Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(240,245,248);KeyPreview=true;
         KeyDown+=MainFormKeyDown;
         FormClosing+=(_,_)=>activeOptimization?.Cancel();
@@ -54,7 +56,7 @@ internal sealed class MainForm:Form
             }
         };
         var left=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,Padding=new Padding(0,0,12,0)};
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute,45));left.RowStyles.Add(new RowStyle(SizeType.Percent,55));left.RowStyles.Add(new RowStyle(SizeType.Absolute,40));left.RowStyles.Add(new RowStyle(SizeType.Absolute,110));left.RowStyles.Add(new RowStyle(SizeType.Percent,45));split.Panel1.Controls.Add(left);
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute,45));left.RowStyles.Add(new RowStyle(SizeType.Percent,55));left.RowStyles.Add(new RowStyle(SizeType.Absolute,68));left.RowStyles.Add(new RowStyle(SizeType.Absolute,110));left.RowStyles.Add(new RowStyle(SizeType.Percent,45));split.Panel1.Controls.Add(left);
         var commands=new FlowLayoutPanel{Dock=DockStyle.Fill};commands.Controls.Add(Button("Добавить DXF",ImportDialog));
         commands.Controls.Add(Button("Слои...",EditLayers));
         var projectMenu=new ContextMenuStrip();
@@ -68,10 +70,57 @@ internal sealed class MainForm:Form
         commands.Controls.Add(projectButton);
         left.Controls.Add(commands,0,0);
         left.Controls.Add(items,0,1);
-        var countRow=new FlowLayoutPanel{Dock=DockStyle.Fill};countRow.Controls.Add(new Label{Text="Количество выбранной детали:",AutoSize=true,Margin=new Padding(1,8,6,0)});countRow.Controls.Add(qty);left.Controls.Add(countRow,0,2);
-        qty.ValueChanged+=(_,_)=>{if(items.SelectedIndex<0)return;int i=items.SelectedIndex;parts[i]=parts[i] with {Quantity=(int)qty.Value};result=null;UpdateList(i);UpdateView();};
-        items.SelectedIndexChanged+=(_,_)=>{if(items.SelectedIndex>=0)qty.Value=Math.Clamp(parts[items.SelectedIndex].Quantity,1,10000);};
-        var paramsPanel=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true};
+        var countRow=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true};
+        countRow.Controls.Add(new Label{Text="Количество выбранной детали:",
+            AutoSize=true,Margin=new Padding(1,8,6,0)});
+        countRow.Controls.Add(qty);
+        countRow.SetFlowBreak(qty,true);
+        countRow.Controls.Add(autoMirrorCheckbox);
+        left.Controls.Add(countRow,0,2);
+        var mirrorTip=new ToolTip();
+        mirrorTip.SetToolTip(autoMirrorCheckbox,
+            "Разрешает программе зеркалировать только эту деталь. "+
+            "Проверьте лицевую сторону, гибку, маркировку и направление проката.");
+        qty.ValueChanged+=(_,_)=>
+        {
+            if(syncingPartControls||items.SelectedIndex<0)return;
+            int i=items.SelectedIndex;
+            parts[i]=parts[i] with {Quantity=(int)qty.Value};
+            result=null;preview.ClearHistory();UpdateList(i);UpdateView();
+        };
+        items.SelectedIndexChanged+=(_,_)=>
+        {
+            if(items.SelectedIndex<0)return;
+            syncingPartControls=true;
+            try
+            {
+                var part=parts[items.SelectedIndex];
+                qty.Value=Math.Clamp(part.Quantity,1,10000);
+                autoMirrorCheckbox.Checked=part.AllowAutoMirror;
+            }
+            finally{syncingPartControls=false;}
+        };
+        autoMirrorCheckbox.CheckedChanged+=(_,_)=>
+        {
+            if(syncingPartControls||items.SelectedIndex<0)return;
+            int index=items.SelectedIndex;
+            var old=parts[index];
+            if(old.AllowAutoMirror==autoMirrorCheckbox.Checked)return;
+            var updated=old with {AllowAutoMirror=autoMirrorCheckbox.Checked};
+            parts[index]=updated;
+            if(result!=null)
+            {
+                foreach(var sheet in result.Sheets)
+                for(int j=0;j<sheet.Placements.Count;j++)
+                    if(ReferenceEquals(sheet.Placements[j].Part,old))
+                        sheet.Placements[j]=sheet.Placements[j] with{Part=updated};
+                preview.ClearHistory();UpdateView();
+            }
+            UpdateList(index);
+            status.Text=updated.AllowAutoMirror?
+                "Для выбранной детали разрешён зеркальный вариант при оптимизации.":
+                "Зеркальный вариант для выбранной детали запрещён.";
+        };        var paramsPanel=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true};
         void Field(string label,NumericUpDown box){var p=new FlowLayoutPanel{FlowDirection=FlowDirection.TopDown,Width=100,Height=77};p.Controls.Add(new Label{Text=label,AutoSize=true,Font=new Font("Segoe UI",9)});p.Controls.Add(box);paramsPanel.Controls.Add(p);}
         Field("Лист X, мм",width);Field("Лист Y, мм",height);Field("Зазор, мм",gap);Field("Отступ, мм",margin);left.Controls.Add(paramsPanel,0,3);
         foreach(var n in new[]{width,height,gap,margin})n.ValueChanged+=(_,_)=>{if(result!=null){result=null;preview.ClearHistory();UpdateView();status.Text="Параметры листа изменены — пересчитайте раскладку.";}};
@@ -184,7 +233,7 @@ internal sealed class MainForm:Form
             AutoSize=true,Margin=new Padding(10,11,0,0),Font=new Font("Segoe UI",9)
         });
         right.Controls.Add(nav,0,4);
-        busyControls.AddRange(new Control[]{commands,items,qty,width,height,gap,margin,angleSelector,effortSelector,preview,edit,nav});
+        busyControls.AddRange(new Control[]{commands,items,qty,autoMirrorCheckbox,width,height,gap,margin,angleSelector,effortSelector,preview,edit,nav});
         busyControls.AddRange(actions.Controls.Cast<Control>());
         busyControls.AddRange(optimizerBar.Controls.Cast<Control>().Where(c=>c!=stopButton));
         status.Text="При импорте назначьте слои: рез / гравировка / линии гиба / игнорировать. Слой 0 требует решения.";page.Controls.Add(status,0,2);
@@ -285,18 +334,7 @@ internal sealed class MainForm:Form
         items.Items.Clear();foreach(var p in parts)items.Items.Add($"{p.Name}   ·   {p.Bounds.Width:0.#} × {p.Bounds.Height:0.#} мм   ·   {p.Quantity} шт.");
         if(selected>=0&&selected<parts.Count)items.SelectedIndex=selected;
     }
-    private static double Compactness(NestingResult layout)
-    {
-        double score=layout.Sheets.Count*1e12;
-        foreach(var sheet in layout.Sheets)
-        {
-            if(sheet.Placements.Count==0)continue;
-            double x=sheet.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
-            double y=sheet.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxY);
-            score+=x*y;
-        }
-        return score;
-    }
+    private static double Compactness(NestingResult layout)=>NestingQuality.Score(layout);
 
     private static string OccupiedFootprint(NestingResult layout)
     {
@@ -372,7 +410,7 @@ internal sealed class MainForm:Form
             var outcome=await Task.Run(()=>IrregularNestingOptimizer.Optimize(
                 parts.ToArray(),sheetOptions,settings,p=>
                     ((IProgress<IrregularNestingProgress>)progress).Report(p),
-                cancel.Token),cancel.Token);
+                cancel.Token,current),cancel.Token);
             if(IsDisposed)return;
             bool currentSafe=current!=null && current.TotalCount==parts.Sum(p=>p.Quantity) &&
                 LayoutSafety.ValidateAll(current,out _);
@@ -388,7 +426,8 @@ internal sealed class MainForm:Form
                 $"Нестинг: {outcome.Layout.Sheets.Count} лист(ов), "+
                 $"использование {outcome.UtilizationPercent:0.##}%, "+
                 $"попыток {outcome.Attempts}, время {stopwatch.Elapsed.TotalSeconds:0.#} с. "+
-                $"Занято: {OccupiedFootprint(outcome.Layout)}. Можно редактировать раскладку вручную.":
+                $"Занято: {OccupiedFootprint(outcome.Layout)}. "+
+                $"Наибольший краевой прямоугольный остаток: {NestingQuality.Measure(outcome.Layout).LargestCleanEdgeRemnantMm2/1e6:0.###} м².":
                 $"Поиск завершён за {stopwatch.Elapsed.TotalSeconds:0.#} с. "+
                 "Текущая раскладка не хуже найденной; она сохранена без изменений.";
         }
