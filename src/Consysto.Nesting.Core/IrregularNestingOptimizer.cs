@@ -1,4 +1,4 @@
-﻿using Clipper2Lib;
+using Clipper2Lib;
 using System.Diagnostics;
 
 namespace Consysto.Nesting.Core;
@@ -67,9 +67,31 @@ public static class IrregularNestingOptimizer
         }
         catch(InvalidOperationException){ /* Rotated parts may still fit the sheet. */ }
 
+        var shelfBaseline=fallback;
+        // A fast multi-start MaxRects seed explores global orders and rotations
+        // before NFP. It may solve feasible one-sheet jobs that the greedy NFP
+        // prematurely split over several sheets.
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var maxRects=FastRectanglePacker.Pack(sources,options,120);
+            if(LayoutSafety.ValidateAll(maxRects,out _) &&
+               (fallback==null||Score(maxRects)+1e-6<Score(fallback)))
+                fallback=maxRects;
+        }
+        catch(InvalidOperationException){ /* Leave NFP to handle concave packing. */ }
         NestingResult? best=fallback;
         double bestScore=best==null?double.PositiveInfinity:Score(best);
-        int attempt=0;
+        if(best?.Sheets.Count==1 && settings.TimeLimitSeconds<=30)
+        {
+            report?.Invoke(new IrregularNestingProgress(1,settings.Trials,1,
+                Math.Round(totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,2),
+                "One-sheet layout found and validated by MaxRects"));
+            return new IrregularNestingOutcome(best,totalArea,
+                totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,
+                1,shelfBaseline==null||Score(best)<Score(shelfBaseline),
+                shelfBaseline!=null&&ReferenceEquals(best,shelfBaseline));
+        }        int attempt=0;
         for(int trial=0;trial<settings.Trials;trial++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -95,10 +117,10 @@ public static class IrregularNestingOptimizer
             "Не найдена безопасная раскладка. Возможны слишком большие детали или ограничения углов.");
         if(!LayoutSafety.ValidateAll(best,out var invalid))
             throw new InvalidDataException("Результат оптимизатора отклонён независимой проверкой: "+invalid);
-        bool improved=fallback==null||Score(best)+1e-6<Score(fallback);
+        bool improved=shelfBaseline==null||Score(best)+1e-6<Score(shelfBaseline);
         return new IrregularNestingOutcome(best,totalArea,
             totalArea/(best.Sheets.Count*options.SheetWidthMm*options.SheetHeightMm)*100,
-            attempt,improved,fallback!=null&&ReferenceEquals(best,fallback));
+            attempt,improved,shelfBaseline!=null&&ReferenceEquals(best,shelfBaseline));
     }
 
     private static IEnumerable<Instance> Order(Instance[] instances,int trial)

@@ -246,7 +246,57 @@ try
         "project reopens exact manual coordinates and arbitrary rotation");
     Check(LayoutSafety.ValidateAll(loadedProject.Layout,out _),
         "loaded project stays safely exportable");
-    File.AppendAllText(path,"changed\n");
+    // Draft layout is intentionally invalid yet can roundtrip as a project.
+    var draftPart=DxfImport.Read(path,2);
+    var draftLayout=new NestingResult{Options=new NestingOptions(250,160,8,5)};
+    var draftSheet=new NestingSheet{Index=0};draftLayout.Sheets.Add(draftSheet);
+    draftSheet.Placements.Add(new NestingPlacement(draftPart,1,5,5,0));
+    draftSheet.Placements.Add(new NestingPlacement(draftPart,2,30,5,0));
+    Check(!LayoutSafety.ValidateAll(draftLayout,out _),
+        "overlapping temporary placements classified as invalid drafts");
+    var draftPath=Path.Combine(dir,"overlapping-draft.cnest");
+    NestingProjectStore.Save(draftPath,new[]{draftPart},
+        new[]{new Dictionary<string,LayerOperation>{{"CUT",LayerOperation.Cut}}},
+        draftLayout,allowDraft:true);
+    var draftReload=NestingProjectStore.Load(draftPath);
+    Check(draftReload.Layout.TotalCount==2 &&
+        !LayoutSafety.ValidateAll(draftReload.Layout,out _),
+        "overlapping draft saved and reopened with exact placement count");
+    try{NestingProjectStore.Save(Path.Combine(dir,"unsafe-fail.cnest"),new[]{draftPart},
+        new[]{new Dictionary<string,LayerOperation>{{"CUT",LayerOperation.Cut}}},draftLayout);
+        throw new Exception("Unsafe production project was accepted");}
+    catch(InvalidDataException){Check(true,"production project save rejects invalid geometry");}
+    var unsafeOutput=Path.Combine(dir,"unsafe-cut.dxf");
+    try{DxfSheetWriter.Export(draftLayout,0,unsafeOutput);throw new Exception("Unsafe DXF exported");}
+    catch(InvalidDataException){Check(!File.Exists(unsafeOutput),"draft overlap cannot be exported as production DXF");}
+    var mirroredDraft=new NestingResult{Options=new NestingOptions(250,160,8,5)};
+    var mirrorSheet=new NestingSheet{Index=0};mirroredDraft.Sheets.Add(mirrorSheet);
+    var asymmetric=Polygon("uneven",new[]{(0d,0d),(90d,0d),(90d,20d),
+        (30d,20d),(30d,55d),(0d,55d)});
+    mirrorSheet.Placements.Add(new NestingPlacement(asymmetric,1,55,40,0,18));
+    Check(LayoutGroupCommands.Mirror(mirroredDraft,0,new[]{0},false,out _,out var mirrorUndo),
+        "single selected part can be mirrored with center preserved");
+    Check(mirrorSheet.Placements[0].Mirrored,"reflection flag retained in placement");
+    var beforeMirror=PlacementGeometry.OnSheet(mirrorUndo[0].Before).ToArray();
+    var mirroredNow=PlacementGeometry.OnSheet(mirrorSheet.Placements[0]).ToArray();
+    Check(mirroredNow.Length==beforeMirror.Length,"mirror preserves number of exact primitives");
+    Check(LayoutGroupCommands.Mirror(mirroredDraft,0,new[]{0},false,out _,out _),
+        "second reflection is reversible");
+    var afterDouble=PlacementGeometry.OnSheet(mirrorSheet.Placements[0]).ToArray();
+    Check(afterDouble.Zip(beforeMirror).All(p=>Math.Abs(p.First.X-p.Second.X)<1e-6 &&
+        Math.Abs(p.First.Y-p.Second.Y)<1e-6),
+        "two reflections restore original sheet coordinates");
+    var arcMirrorPlacement=new NestingPlacement(halfCirclePart,1,75,75,0,27,true);
+    var mirroredArc=PlacementGeometry.OnSheet(arcMirrorPlacement).Single(e=>e.Kind==ElementKind.Arc);
+    Check(mirroredArc.SweepDegrees==-180 && mirroredArc.Radius==50,
+        "mirroring reverses ARC winding without changing exact radius");
+    var arcMirrorLayout=new NestingResult{Options=new NestingOptions(240,240,8,5)};
+    var arcMirrorSheet=new NestingSheet{Index=0};arcMirrorLayout.Sheets.Add(arcMirrorSheet);
+    arcMirrorSheet.Placements.Add(arcMirrorPlacement);
+    var arcMirrorDxf=Path.Combine(dir,"mirrored-arc.dxf");
+    DxfSheetWriter.Export(arcMirrorLayout,0,arcMirrorDxf);
+    Check(DxfContourValidator.Validate(DxfParser.Read(arcMirrorDxf)).CanExport,
+        "mirrored analytic arc DXF passes roundtrip contour verification");    File.AppendAllText(path,"changed\n");
     try{NestingProjectStore.Load(persistedPath);throw new Exception("source mutation accepted");}
     catch(InvalidDataException){Check(true,"project rejects silently changed source DXF");}
     // Real irregular nesting must beat rectangular shelves on an L-shaped cutout.
@@ -332,17 +382,31 @@ if(args.Length>0)
         finally {if(File.Exists(target))File.Delete(target);}
         return;
     }
-    foreach(var file in Directory.EnumerateFiles(folder,"part_*.dxf").Order())
+    var candidates=Directory.EnumerateFiles(folder,"part_*.dxf").ToArray();
+    if(candidates.Length==0)candidates=Directory.EnumerateFiles(folder,"*.dxf").ToArray();
+    foreach(var file in candidates.Order())
     {
-        try {var part=DxfImport.Read(file);accepted.Add(part);valid++;Console.WriteLine($"READY {Path.GetFileName(file)} {part.Bounds.Width:0.#}x{part.Bounds.Height:0.#}");}
+        try
+        {
+            var info=DxfLayerMapping.Inspect(file);
+            // Benchmark-only explicit mapping; never change application's default.
+            var map=info.Layers.ToDictionary(x=>x.Name,
+                x=>x.Name=="0"?LayerOperation.Cut:x.Suggested,StringComparer.OrdinalIgnoreCase);
+            var part=DxfLayerMapping.Build(info,1,map);
+            accepted.Add(part);valid++;
+            Console.WriteLine($"READY {Path.GetFileName(file)} {part.Bounds.Width:0.#}x{part.Bounds.Height:0.#}");
+        }
         catch(Exception ex){invalid++;Console.WriteLine($"BLOCKED {Path.GetFileName(file)}: {ex.Message}");}
     }
     Console.WriteLine($"Real sample DXF: {valid} accepted / {invalid} blocked");
+    Console.WriteLine($"Total bounding rectangles: {accepted.Sum(p=>p.Bounds.Width*p.Bounds.Height):0} mm²");
     if(accepted.Count>0)
     {
         var sheetOptions=new NestingOptions(args.Length>=3?double.Parse(args[1]):3000,args.Length>=3?double.Parse(args[2]):1500,8,10);
         var nest=ShelfNesting.Place(accepted,sheetOptions);
         Console.WriteLine($"Placed {nest.TotalCount} parts on {nest.Sheets.Count} sheets");
+        var fr=FastRectanglePacker.Pack(accepted,sheetOptions,120);
+        Console.WriteLine($"MaxRects: {fr.Sheets.Count} sheets; bounds "+string.Join("; ",fr.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
         Console.WriteLine("SHELF spans: "+string.Join("; ",nest.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
         var sw=System.Diagnostics.Stopwatch.StartNew();
         var improved=IrregularNestingOptimizer.Optimize(accepted,sheetOptions,
@@ -350,8 +414,28 @@ if(args.Length>0)
         Console.WriteLine($"NFP benchmark: {improved.Layout.Sheets.Count} sheets, material {improved.MaterialAreaMm2:0.0} mm², utilization {improved.UtilizationPercent:0.00}%, attempts={improved.Attempts}, elapsed={sw.Elapsed.TotalSeconds:0.00}s, improvement={improved.ImprovedOverShelf}");
         if(!LayoutSafety.ValidateAll(improved.Layout,out var reason))throw new Exception("NFP validation failed: "+reason);
         Console.WriteLine("NFP spans: "+string.Join("; ",improved.Layout.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
+        if(args.Length>=4)
+        {
+            Directory.CreateDirectory(args[3]);
+            string basePath=Path.Combine(args[3],"Platinum43_"+DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+            if(improved.Layout.Sheets.Count!=1)throw new Exception("Demo one-sheet layout was not found");
+            DxfSheetWriter.Export(improved.Layout,0,basePath+".dxf");
+            var maps=accepted.Select(part=>
+            {
+                var ins=DxfLayerMapping.Inspect(part.SourcePath);
+                return ins.Layers.ToDictionary(l=>l.Name,l=>l.Name=="0"?
+                    LayerOperation.Cut:l.Suggested,StringComparer.OrdinalIgnoreCase);
+            }).ToArray();
+            NestingProjectStore.Save(basePath+".cnest",accepted,maps,improved.Layout);
+            var restored=NestingProjectStore.Load(basePath+".cnest");
+            if(restored.Layout.TotalCount!=accepted.Sum(p=>p.Quantity) ||
+               !LayoutSafety.ValidateAll(restored.Layout,out _))
+                throw new Exception("Saved one-sheet project did not reopen correctly");
+            Console.WriteLine("DEMO DXF: "+basePath+".dxf");
+            Console.WriteLine("DEMO CNEST: "+basePath+".cnest");
+        }
         string target=Path.Combine(Path.GetTempPath(),"nest-check-"+Guid.NewGuid().ToString("N")+".dxf");
-        try{DxfSheetWriter.Export(nest,0,target);Console.WriteLine($"First sheet roundtrip validated: {new FileInfo(target).Length} bytes");}
+        try{DxfSheetWriter.Export(improved.Layout,0,target);Console.WriteLine($"Optimized sheet DXF roundtrip validated: {new FileInfo(target).Length} bytes");}
         finally{if(File.Exists(target))File.Delete(target);}
     }
 }

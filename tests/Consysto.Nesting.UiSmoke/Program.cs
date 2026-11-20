@@ -119,9 +119,52 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(async()=>
         bool intermediateValid=(bool)editorType.GetProperty("CurrentValid")!.GetValue(view)!;
         if(intermediateValid)throw new Exception("Outside-sheet drag was accepted");
         up.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,1,mx-50,my,0)});
+        if(Math.Abs(layout.Sheets[0].Placements[0].OriginX-selected.OriginX)<1e-8 ||
+           LayoutSafety.ValidateAll(layout,out _))
+            throw new Exception("Invalid draft position was not retained");
+        undo.Invoke(view,null);
         if(Math.Abs(layout.Sheets[0].Placements[0].OriginX-selected.OriginX)>1e-8)
-            throw new Exception("Rejected mouse drag did not roll back");
-        Console.WriteLine("PASS: invalid drag rejected and rolled back on release");
+            throw new Exception("Undo did not restore original position");
+        Console.WriteLine("PASS: invalid drag retained as draft and restored by Undo");
+        // Copy produces an explicit new instance; Undo restores the source count.
+        var originalSources=(ICollection)type.GetField("parts",
+            BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
+        int initialSources=originalSources.Count;
+        editorType.GetMethod("CopySelection")!.Invoke(view,null);
+        bool pasted=(bool)editorType.GetMethod("PasteSelection")!.Invoke(view,null)!;
+        if(!pasted||layout.TotalCount!=2||originalSources.Count!=initialSources+1)
+            throw new Exception("Duplicate paste did not increase source quantity");
+        if((bool)type.GetMethod("CanExport",BindingFlags.NonPublic|BindingFlags.Instance)!
+            .Invoke(form,null)!)
+            throw new Exception("Overlapping copy did not block manufacturing export");
+        undo.Invoke(view,null);
+        if(layout.TotalCount!=1||originalSources.Count!=initialSources)
+            throw new Exception("Undo did not restore copied quantity");
+        Console.WriteLine("PASS: Ctrl+C/V duplicate increases instance count and is undoable");
+        editorType.GetMethod("CutSelection")!.Invoke(view,null);
+        if(layout.TotalCount!=0||!(bool)editorType.GetProperty("HasPendingCut")!.GetValue(view)!)
+            throw new Exception("Cut did not hold source part in clipboard");
+        int targetSheet=(int)editorType.GetMethod("CreateSheet")!.Invoke(view,null)!;
+        if(targetSheet!=1)throw new Exception("New sheet index is wrong");
+        pasted=(bool)editorType.GetMethod("PasteSelection")!.Invoke(view,null)!;
+        if(!pasted||layout.TotalCount!=1||layout.Sheets[1].Placements.Count!=1||
+           originalSources.Count!=initialSources)
+            throw new Exception("Cross-sheet cut/paste violated quantity invariants");
+        Console.WriteLine("PASS: Ctrl+X/V moves a part across sheets without changing quantity");
+        bool flipped=(bool)editorType.GetMethod("MirrorSelected")!.Invoke(view,null)!;
+        if(!flipped||!layout.Sheets[1].Placements[0].Mirrored)
+            throw new Exception("Mirroring selected part failed");
+        undo.Invoke(view,null);
+        if(layout.Sheets[1].Placements[0].Mirrored)
+            throw new Exception("Mirroring undo failed");
+        Console.WriteLine("PASS: mirror and undo on a cross-sheet selection");
+        undo.Invoke(view,null); // Paste
+        undo.Invoke(view,null); // New sheet
+        undo.Invoke(view,null); // Cut
+        if(layout.TotalCount!=1||layout.Sheets.Count!=1||
+           originalSources.Count!=initialSources)
+            throw new Exception("Cross-sheet undo chain failed");
+        Console.WriteLine("PASS: multi-step Undo restores sheet count and exact instance tally");
         // Three part interactive CAD selection scenario on the same live WinForms canvas.
         Consysto.FlatPattern.Geometry.DxfDrawing RectGeometry(double w,double h)
         {

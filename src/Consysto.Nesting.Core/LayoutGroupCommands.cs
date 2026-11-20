@@ -1,4 +1,4 @@
-﻿namespace Consysto.Nesting.Core;
+namespace Consysto.Nesting.Core;
 
 public enum LayoutAlignment { Left, Right, Top, Bottom, CenterX, CenterY }
 public enum LayoutDistribution { Horizontal, Vertical }
@@ -23,7 +23,7 @@ public static class LayoutGroupCommands
 
     public static bool TryTransform(NestingResult result,int sheetIndex,IEnumerable<int> indices,
         Func<int,NestingPlacement,NestingPlacement> transform,out string reason,
-        out IReadOnlyList<PlacementSnapshot> previous)
+        out IReadOnlyList<PlacementSnapshot> previous,bool allowDraft=false)
     {
         previous=Array.Empty<PlacementSnapshot>();reason="";
         var snap=Snapshot(result,sheetIndex,indices);
@@ -32,7 +32,7 @@ public static class LayoutGroupCommands
         try
         {
             foreach(var entry in snap)placements[entry.Index]=transform(entry.Index,entry.Before);
-            if(!LayoutSafety.Validate(result,sheetIndex,out reason))
+            if(!allowDraft && !LayoutSafety.Validate(result,sheetIndex,out reason))
             {Restore(result,sheetIndex,snap);return false;}
             previous=snap;
             return true;
@@ -46,15 +46,15 @@ public static class LayoutGroupCommands
     }
 
     public static bool Translate(NestingResult result,int sheetIndex,IEnumerable<int> indices,
-        double deltaX,double deltaY,out string reason,out IReadOnlyList<PlacementSnapshot> previous)
+        double deltaX,double deltaY,out string reason,out IReadOnlyList<PlacementSnapshot> previous,bool allowDraft=false)
     {
         if(!double.IsFinite(deltaX)||!double.IsFinite(deltaY))throw new ArgumentOutOfRangeException(nameof(deltaX));
         return TryTransform(result,sheetIndex,indices,(_,p)=>p with
-        {OriginX=p.OriginX+deltaX,OriginY=p.OriginY+deltaY},out reason,out previous);
+        {OriginX=p.OriginX+deltaX,OriginY=p.OriginY+deltaY},out reason,out previous,allowDraft);
     }
 
     public static bool Rotate(NestingResult result,int sheetIndex,IEnumerable<int> indices,double angle,
-        bool aroundCommonCenter,out string reason,out IReadOnlyList<PlacementSnapshot> previous)
+        bool aroundCommonCenter,out string reason,out IReadOnlyList<PlacementSnapshot> previous,bool allowDraft=false)
     {
         if(!double.IsFinite(angle))throw new ArgumentOutOfRangeException(nameof(angle));
         var snap=Snapshot(result,sheetIndex,indices);
@@ -69,17 +69,40 @@ public static class LayoutGroupCommands
         return TryTransform(result,sheetIndex,snap.Select(x=>x.Index),(_,p)=>
         {
             if(!aroundCommonCenter)return PlacementGeometry.RotateAroundCenter(p,angle);
-            var oldBounds=PlacementGeometry.RotatedCutBounds(p.Part,p.RotationDegrees);
+            var oldBounds=PlacementGeometry.RotatedCutBounds(p.Part,p.RotationDegrees,p.Mirrored);
             var nextAngle=PlacementGeometry.Normalize(p.RotationDegrees+angle);
-            var nextBounds=PlacementGeometry.RotatedCutBounds(p.Part,nextAngle);
+            var nextBounds=PlacementGeometry.RotatedCutBounds(p.Part,nextAngle,p.Mirrored);
             double rad=angle*Math.PI/180,cos=Math.Cos(rad),sin=Math.Sin(rad);
             double tx=p.OriginX-oldBounds.MinX-cx,ty=p.OriginY-oldBounds.MinY-cy;
             double nx=cx+tx*cos-ty*sin,ny=cy+tx*sin+ty*cos;
             return p with {OriginX=nx+nextBounds.MinX,OriginY=ny+nextBounds.MinY,RotationDegrees=nextAngle};
         },out reason,out previous);
     }
+    /// <summary>Reflect selected parts in the sheet's vertical axis through
+    /// the shared group center (or each individual part center). Only call when
+    /// the operator explicitly confirms mirroring is technologically allowed.</summary>
+    public static bool Mirror(NestingResult result,int sheetIndex,IEnumerable<int> indices,
+        bool sharedAxis,out string reason,out IReadOnlyList<PlacementSnapshot> previous,
+        bool allowDraft=false)
+    {
+        var snap=Snapshot(result,sheetIndex,indices);
+        if(snap.Count==0){reason="No selected parts.";previous=Array.Empty<PlacementSnapshot>();return false;}
+        var envelopes=snap.Select(x=>PlacementGeometry.PlacedCutBounds(x.Before)).ToArray();
+        double axis=(envelopes.Min(x=>x.MinX)+envelopes.Max(x=>x.MaxX))/2;
+        return TryTransform(result,sheetIndex,snap.Select(x=>x.Index),(_,part)=>
+        {
+            var b=PlacementGeometry.PlacedCutBounds(part);
+            double cx=(b.MinX+b.MaxX)/2;
+            double cy=(b.MinY+b.MaxY)/2;
+            double targetX=sharedAxis?2*axis-cx:cx;
+            double angle=PlacementGeometry.Normalize(-part.RotationDegrees);
+            var next=part with {RotationDegrees=angle,Mirrored=!part.Mirrored};
+            var nb=PlacementGeometry.RotatedCutBounds(next.Part,angle,next.Mirrored);
+            return next with {OriginX=targetX-nb.Width/2,OriginY=cy-nb.Height/2};
+        },out reason,out previous,allowDraft);
+    }
     public static bool Align(NestingResult result,int sheetIndex,IEnumerable<int> indices,int anchorIndex,
-        LayoutAlignment alignment,out string reason,out IReadOnlyList<PlacementSnapshot> previous)
+        LayoutAlignment alignment,out string reason,out IReadOnlyList<PlacementSnapshot> previous,bool allowDraft=false)
     {
         var snap=Snapshot(result,sheetIndex,indices);
         if(snap.Count<2){reason="Выберите не менее двух деталей.";previous=Array.Empty<PlacementSnapshot>();return false;}
@@ -109,7 +132,7 @@ public static class LayoutGroupCommands
     }
 
     public static bool Distribute(NestingResult result,int sheetIndex,IEnumerable<int> indices,
-        LayoutDistribution axis,out string reason,out IReadOnlyList<PlacementSnapshot> previous)
+        LayoutDistribution axis,out string reason,out IReadOnlyList<PlacementSnapshot> previous,bool allowDraft=false)
     {
         var snap=Snapshot(result,sheetIndex,indices);
         if(snap.Count<3){reason="Для распределения выберите не менее трёх деталей.";previous=Array.Empty<PlacementSnapshot>();return false;}

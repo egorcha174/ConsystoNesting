@@ -1,4 +1,4 @@
-﻿using Consysto.FlatPattern.Geometry;
+using Consysto.FlatPattern.Geometry;
 
 namespace Consysto.Nesting.Core;
 
@@ -78,6 +78,45 @@ public static class LayoutSafety
         reason="";return true;
     }
 
+    /// <summary>Identify all invalid parts for draft highlighting. An invalid
+    /// draft remains editable, but will never be exported as a valid DXF.</summary>
+    public static HashSet<int> FindInvalidPlacements(NestingResult result,int sheetIndex)
+    {
+        var invalid=new HashSet<int>();
+        var source=result.Sheets.Single(x=>x.Index==sheetIndex).Placements;
+        var options=result.Options;
+        var bounds=new Bounds2D[source.Count];
+        for(int i=0;i<source.Count;i++)
+        {
+            try
+            {
+                var p=source[i];
+                bounds[i]=PlacementGeometry.PlacedCutBounds(p);
+                var b=bounds[i];
+                if(!double.IsFinite(p.OriginX)||!double.IsFinite(p.OriginY)||
+                   b.MinX<options.MarginMm-Tiny||b.MinY<options.MarginMm-Tiny||
+                   b.MaxX>options.SheetWidthMm-options.MarginMm+Tiny||
+                   b.MaxY>options.SheetHeightMm-options.MarginMm+Tiny)
+                    invalid.Add(i);
+            }
+            catch{invalid.Add(i);}
+        }
+        for(int i=0;i<source.Count;i++)
+        for(int j=i+1;j<source.Count;j++)
+        {
+            var a=bounds[i];var b=bounds[j];
+            double clearance=Math.Max(options.GapMm,ClearanceGuardMm);
+            if(a.MaxX+clearance<=b.MinX+Tiny||b.MaxX+clearance<=a.MinX+Tiny||
+               a.MaxY+clearance<=b.MinY+Tiny||b.MaxY+clearance<=a.MinY+Tiny)continue;
+            var probe=new NestingResult{Options=options};
+            var sh=new NestingSheet{Index=sheetIndex};
+            sh.Placements.Add(source[i]);sh.Placements.Add(source[j]);
+            probe.Sheets.Add(sh);
+            if(!Validate(probe,sheetIndex,out _))
+            {invalid.Add(i);invalid.Add(j);}
+        }
+        return invalid;
+    }
     private static Shape Outline(NestingPlacement p)
     {
         var edges=new List<Edge>();

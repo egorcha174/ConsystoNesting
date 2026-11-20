@@ -142,3 +142,20 @@ but not a production-certified CAM engine. Kerf compensation,
 grain directions, material grouping, automatic cut ordering, reusable stock
 inventory, and further large-scale reliability work are outstanding.
 Always validate output in target CAM before cutting.
+
+## Consysto Nesting v0.1.5
+
+Added draft-friendly free placement (temporary overlap remains editable),
+red errors and export lock, undoable group mirroring with explicit operator
+opt-in, copy/cut/paste between sheets with quantity accounting, adding
+sheets, and reversible cross-sheet moves. CNEST can reopen invalid drafts
+but production DXF export still requires a completely valid layout.
+
+The optimizer first tries 120 fast MaxRects global ordering/rotation
+variants. For the real 43-file April 2026 Platinum door set it finds
+one 3000 x 1500 mm sheet (gap 8 mm, margin 10 mm), whereas both the
+old shelf and old NFP required two sheets. Real DXF and editable CNEST
+example are in build/demo-v015. More advanced GA/ALNS repair and
+automatic mirroring are not yet included.
+
+See docs/RELEASE-v0.1.5.md.

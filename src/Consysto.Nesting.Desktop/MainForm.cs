@@ -30,12 +30,18 @@ internal sealed class MainForm:Form
     }
     public MainForm()
     {
-        Text="Consysto Nesting 0.1.4 — геометрический нестинг";Size=new Size(1250,800);MinimumSize=new Size(920,600);
+        Text="Consysto Nesting 0.1.5 — свободная раскладка";Size=new Size(1250,800);MinimumSize=new Size(920,600);
         Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(240,245,248);KeyPreview=true;
         KeyDown+=MainFormKeyDown;
         FormClosing+=(_,_)=>activeOptimization?.Cancel();
         preview.Notify=message=>status.Text=message;
-        preview.Changed=()=>{currentSheet=preview.Sheet;export.Enabled=result!=null&&preview.CurrentValid;};
+        preview.SourceParts=parts;preview.SourceMappings=layerMaps;
+        preview.Changed=()=>
+        {
+            currentSheet=preview.Sheet;
+            if(items.Items.Count!=parts.Count)UpdateList();
+            export.Enabled=CanExport();
+        };
         var page=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,Padding=new Padding(15)};
         page.RowStyles.Add(new RowStyle(SizeType.Absolute,75));page.RowStyles.Add(new RowStyle(SizeType.Percent,100));page.RowStyles.Add(new RowStyle(SizeType.Absolute,35));Controls.Add(page);
         page.Controls.Add(new Label{Text="CONSYSTO   /   NESTING\nDXF · автономный раскрой · обнаружение CAD",Dock=DockStyle.Fill,Font=new Font("Segoe UI Semibold",17),ForeColor=Color.FromArgb(35,67,90)},0,0);
@@ -101,10 +107,32 @@ internal sealed class MainForm:Form
         actions.Controls.Add(Button("15° ↷",()=>preview.RotateSelected(-15)));
         actions.Controls.Add(Button("90° ↷",()=>preview.RotateSelected(-90)));
         actions.Controls.Add(Button("Каждую 90°",()=>preview.RotateSelected(-90,true)));
+        var mirrorAllowed=new CheckBox
+        {
+            Text="Зеркало разрешено",AutoSize=true,
+            Margin=new Padding(8,10,5,0),
+            Checked=false
+        };
+        actions.Controls.Add(mirrorAllowed);
+        actions.Controls.Add(Button("Отразить ↔",()=>
+        {
+            if(!mirrorAllowed.Checked)
+            {
+                MessageBox.Show(this,
+                    "Зеркалирование меняет деталь. Оно допустимо только при подтверждении "+
+                    "лицевой стороны, гибки, гравировки, покрытия и направления проката.",
+                    "Технологическое ограничение",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                return;
+            }
+            preview.MirrorSelected();
+        }));
         export.Click+=(_,_)=>Export();actions.Controls.Add(export);
         right.Controls.Add(actions,0,1);
         var edit=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};
         edit.Controls.Add(Button("Выбрать всё",()=>preview.SelectAll()));
+        edit.Controls.Add(Button("Копировать",()=>preview.CopySelection()));
+        edit.Controls.Add(Button("Вырезать",()=>preview.CutSelection()));
+        edit.Controls.Add(Button("Вставить",()=>preview.PasteSelection()));
         var alignment=new ContextMenuStrip();
         foreach(var pair in new[]{
             ("Левые края",LayoutAlignment.Left),("Правые края",LayoutAlignment.Right),
@@ -131,6 +159,26 @@ internal sealed class MainForm:Form
         var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};
         nav.Controls.Add(Button("◀",()=>{currentSheet=Math.Max(0,currentSheet-1);UpdateView();}));
         nav.Controls.Add(Button("▶",()=>{currentSheet=Math.Min((result?.Sheets.Count??1)-1,currentSheet+1);UpdateView();}));
+        nav.Controls.Add(Button("+ Лист",()=>
+        {
+            if(result!=null)preview.CreateSheet();
+        }));
+        var transferButton=Button("На лист ▾",()=>{});
+        transferButton.Click+=(_,_)=>
+        {
+            if(result==null||preview.SelectionCount==0)
+            {status.Text="Выберите заготовки для переноса.";return;}
+            var menu=new ContextMenuStrip();
+            menu.Closed+=(_,_)=>menu.Dispose();
+            for(int i=0;i<result.Sheets.Count;i++)
+            {
+                int target=i;
+                if(target==currentSheet)continue;
+                menu.Items.Add($"Лист {target+1}",null,(_,_)=>preview.TransferSelectionToSheet(target));
+            }
+            menu.Show(transferButton,0,transferButton.Height);
+        };
+        nav.Controls.Add(transferButton);
         nav.Controls.Add(new Label{
             Text="Рамка → внутри · рамка ← пересечение · Ctrl+щелчок — добавить · Ctrl+Z — отмена",
             AutoSize=true,Margin=new Padding(10,11,0,0),Font=new Font("Segoe UI",9)
@@ -143,11 +191,24 @@ internal sealed class MainForm:Form
         AllowDrop=true;DragEnter+=(_,e)=>e.Effect=e.Data?.GetDataPresent(DataFormats.FileDrop)==true?DragDropEffects.Copy:DragDropEffects.None;
         DragDrop+=(_,e)=>{if(e.Data?.GetData(DataFormats.FileDrop) is string[] files)ImportFiles(files);};
     }
+    private bool CanExport()
+    {
+        return result!=null && !preview.HasPendingCut &&
+            result.TotalCount==parts.Sum(p=>p.Quantity) &&
+            result.Sheets.Any(sh=>sh.Placements.Count>0) &&
+            LayoutSafety.ValidateAll(result,out _);
+    }
     private void MainFormKeyDown(object? sender,KeyEventArgs e)
     {
         if(e.Control&&e.KeyCode==Keys.Z && result!=null && !qty.ContainsFocus &&
            !width.ContainsFocus && !height.ContainsFocus && !gap.ContainsFocus && !margin.ContainsFocus)
         {preview.Undo();e.Handled=true;e.SuppressKeyPress=true;return;}
+        if(e.Control&&e.KeyCode==Keys.C && preview.SelectionCount>0)
+        {preview.CopySelection();e.Handled=true;e.SuppressKeyPress=true;return;}
+        if(e.Control&&e.KeyCode==Keys.X && preview.SelectionCount>0)
+        {preview.CutSelection();e.Handled=true;e.SuppressKeyPress=true;return;}
+        if(e.Control&&e.KeyCode==Keys.V && result!=null)
+        {preview.PasteSelection();e.Handled=true;e.SuppressKeyPress=true;return;}
         if(!preview.ContainsFocus)return;
         if(e.Control&&e.KeyCode==Keys.A){preview.SelectAll();e.Handled=true;e.SuppressKeyPress=true;return;}
         if(e.KeyCode is Keys.Q or Keys.E)
@@ -313,7 +374,9 @@ internal sealed class MainForm:Form
                     ((IProgress<IrregularNestingProgress>)progress).Report(p),
                 cancel.Token),cancel.Token);
             if(IsDisposed)return;
-            bool better=current==null||Compactness(outcome.Layout)+1e-6<Compactness(current);
+            bool currentSafe=current!=null && current.TotalCount==parts.Sum(p=>p.Quantity) &&
+                LayoutSafety.ValidateAll(current,out _);
+            bool better=!currentSafe||Compactness(outcome.Layout)+1e-6<Compactness(current!);
             if(better)
             {
                 result=outcome.Layout;
@@ -353,7 +416,7 @@ internal sealed class MainForm:Form
         }
         catch(Exception ex){result=null;preview.ClearHistory();UpdateView();MessageBox.Show(this,ex.Message,"Не удалось разместить",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     }
-    void UpdateView(){preview.Data=result;preview.Sheet=currentSheet;preview.ResetSelection();preview.Invalidate();export.Enabled=result!=null&&LayoutSafety.ValidateAll(result,out _);}
+    void UpdateView(){preview.Data=result;preview.Sheet=currentSheet;preview.ResetSelection();preview.Revalidate();preview.Invalidate();export.Enabled=CanExport();}
     void SavePreview()
     {
         if(result==null)return;
@@ -384,8 +447,8 @@ internal sealed class MainForm:Form
         if(dialog.ShowDialog(this)!=DialogResult.OK)return;
         try
         {
-            NestingProjectStore.Save(dialog.FileName,parts,layerMaps,result);
-            status.Text="Проект сохранён: "+dialog.FileName;
+            NestingProjectStore.Save(dialog.FileName,parts,layerMaps,result,allowDraft:true);
+            status.Text=(CanExport()?"Сохранён проект: ":"Сохранён ЧЕРНОВИК с пересечениями: ")+dialog.FileName;
         }
         catch(Exception ex){MessageBox.Show(this,ex.Message,"Не удалось сохранить проект",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     }

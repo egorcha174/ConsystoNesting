@@ -1,4 +1,4 @@
-﻿using Consysto.FlatPattern.Geometry;
+using Consysto.FlatPattern.Geometry;
 
 namespace Consysto.Nesting.Core;
 
@@ -15,7 +15,7 @@ public readonly record struct Bounds2D(double MinX, double MinY, double MaxX, do
 public sealed record NestingOptions(double SheetWidthMm, double SheetHeightMm,
     double GapMm, double MarginMm);
 public sealed record NestingPlacement(PartDefinition Part, int Instance,
-    double OriginX, double OriginY, int SheetIndex, double RotationDegrees = 0);
+    double OriginX, double OriginY, int SheetIndex, double RotationDegrees = 0, bool Mirrored = false);
 public sealed class NestingSheet
 {
     public int Index { get; init; }

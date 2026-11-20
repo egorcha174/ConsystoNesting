@@ -1,4 +1,4 @@
-﻿using Consysto.FlatPattern.Geometry;
+using Consysto.FlatPattern.Geometry;
 
 namespace Consysto.Nesting.Core;
 
@@ -25,16 +25,27 @@ public static class PlacementGeometry
         return e with { X=x,Y=y };
     }
 
-    public static Bounds2D RotatedCutBounds(PartDefinition part,double angle) =>
-        GeometryBounds.Of(part.Geometry.Elements.Where(e=>e.Layer=="CUT").Select(e=>Rotate(e,angle)));
+    public static DxfElement Mirror(DxfElement e) => e.Kind switch
+    {
+        ElementKind.Line => e with { X=-e.X, X2=-e.X2 },
+        ElementKind.Arc => e with { X=-e.X, StartDegrees=Normalize(180-e.StartDegrees), SweepDegrees=-e.SweepDegrees },
+        ElementKind.Circle => e with { X=-e.X },
+        _ => throw new InvalidDataException("Unsupported geometry for reflection")
+    };
+
+    public static DxfElement Transform(DxfElement e,double angle,bool mirror) =>
+        Rotate(mirror ? Mirror(e) : e, angle);
+
+    public static Bounds2D RotatedCutBounds(PartDefinition part,double angle,bool mirrored=false) =>
+        GeometryBounds.Of(part.Geometry.Elements.Where(e=>e.Layer=="CUT").Select(e=>Transform(e,angle,mirrored)));
 
     public static IEnumerable<DxfElement> OnSheet(NestingPlacement placement)
     {
-        var cutBounds=RotatedCutBounds(placement.Part,placement.RotationDegrees);
+        var cutBounds=RotatedCutBounds(placement.Part,placement.RotationDegrees,placement.Mirrored);
         double dx=placement.OriginX-cutBounds.MinX,dy=placement.OriginY-cutBounds.MinY;
         foreach(var element in placement.Part.Geometry.Elements)
         {
-            var e=Rotate(element,placement.RotationDegrees);
+            var e=Transform(element,placement.RotationDegrees,placement.Mirrored);
             yield return e with { X=e.X+dx, Y=e.Y+dy,
                 X2=e.Kind==ElementKind.Line?e.X2+dx:e.X2,
                 Y2=e.Kind==ElementKind.Line?e.Y2+dy:e.Y2 };
@@ -43,7 +54,7 @@ public static class PlacementGeometry
 
     public static Bounds2D PlacedCutBounds(NestingPlacement placement)
     {
-        var bounds=RotatedCutBounds(placement.Part,placement.RotationDegrees);
+        var bounds=RotatedCutBounds(placement.Part,placement.RotationDegrees,placement.Mirrored);
         return new Bounds2D(placement.OriginX,placement.OriginY,
             placement.OriginX+bounds.Width,placement.OriginY+bounds.Height);
     }
@@ -53,7 +64,7 @@ public static class PlacementGeometry
         var previous=PlacedCutBounds(p);
         double x=previous.MinX+previous.Width/2,y=previous.MinY+previous.Height/2;
         var angle=Normalize(p.RotationDegrees+degrees);
-        var bounds=RotatedCutBounds(p.Part,angle);
+        var bounds=RotatedCutBounds(p.Part,angle,p.Mirrored);
         return p with {OriginX=x-bounds.Width/2,OriginY=y-bounds.Height/2,RotationDegrees=angle};
     }
 }
