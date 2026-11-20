@@ -90,6 +90,35 @@ public static class IrregularNestingOptimizer
         NestingResult? best=fallback;
         double bestScore=best==null?double.PositiveInfinity:Score(best);
         int attempt=0;
+        // Exact-contour improvement must run before the one-sheet early
+        // return. Otherwise MaxRects dominates and internal cutouts stay empty.
+        if(best?.Sheets.Count==1 && count>=2 &&
+           settings.TimeLimitSeconds>=10)
+        {
+            double available=settings.TimeLimitSeconds-stopwatch.Elapsed.TotalSeconds;
+            double pocketSeconds=Math.Min(12,Math.Max(1.5,available*.21));
+            if(available>pocketSeconds+.5)
+            {
+                var pockets=ContourPocketRefiner.Refine(best,
+                    TimeSpan.FromSeconds(pocketSeconds),
+                    rotationStep:90,
+                    message=>report?.Invoke(new IrregularNestingProgress(
+                        0,0,1,totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,
+                        "Контурные вложения: "+message)),
+                    cancellationToken);
+                if(Score(pockets.Layout)+1e-6<bestScore)
+                {
+                    best=pockets.Layout;
+                    bestScore=Score(best);
+                    report?.Invoke(new IrregularNestingProgress(
+                        pockets.Evaluations,0,1,totalArea/
+                        (options.SheetWidthMm*options.SheetHeightMm)*100,
+                        $"Вложений в отверстия: {pockets.InsideHoles}, "+
+                        $"перемещений: {pockets.Moves}; "+
+                        $"полезный остаток {NestingQuality.Measure(best).LargestCleanEdgeRemnantMm2/1e6:0.###} м²"));
+                }
+            }
+        }
         if(best!=null && count>=6 && settings.TimeLimitSeconds>=10)
         {
             // Use a bounded fraction for GA, and keep an independent budget
@@ -116,8 +145,10 @@ public static class IrregularNestingOptimizer
             }
             double remaining=Math.Max(0,settings.TimeLimitSeconds-
                 stopwatch.Elapsed.TotalSeconds);
-            double alnsSeconds=Math.Min(30,remaining*
-                (best?.Sheets.Count==1?.9:.63));
+            double pocketReserve=Math.Min(9,Math.Max(1.6,remaining*.26));
+            double alnsSeconds=Math.Min(30,
+                Math.Max(0,remaining-pocketReserve)*
+                (best?.Sheets.Count==1?.95:.72));
             if(alnsSeconds>.2 && best!=null)
             {
                 var alns=AdaptiveAlnsSearch.Refine(sources,options,best,
@@ -136,6 +167,30 @@ public static class IrregularNestingOptimizer
                 }
             }
         }
+        // Recheck holes after GA/ALNS: sequence changes can unlock more
+        // contour-compatible placements even if a pocket pass already ran.
+        if(best?.Sheets.Count==1 && count>=2 &&
+           settings.TimeLimitSeconds>=10)
+        {
+            double remaining=settings.TimeLimitSeconds-stopwatch.Elapsed.TotalSeconds;
+            if(remaining>1.5)
+            {
+                var pockets=ContourPocketRefiner.Refine(best,
+                    TimeSpan.FromSeconds(Math.Min(9,remaining*.91)),
+                    rotationStep:90,
+                    message=>report?.Invoke(new IrregularNestingProgress(
+                        0,0,1,totalArea/
+                        (options.SheetWidthMm*options.SheetHeightMm)*100,
+                        "Повторное контурное переуплотнение: "+message)),
+                    cancellationToken);
+                attempt+=pockets.Evaluations;
+                if(Score(pockets.Layout)+1e-6<bestScore)
+                {
+                    best=pockets.Layout;
+                    bestScore=Score(best);
+                }
+            }
+        }
         if(best?.Sheets.Count==1)
         {
             report?.Invoke(new IrregularNestingProgress(attempt,0,1,
@@ -145,7 +200,8 @@ public static class IrregularNestingOptimizer
                 totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,
                 attempt,shelfBaseline==null||Score(best)+1e-6<Score(shelfBaseline),
                 shelfBaseline!=null&&ReferenceEquals(best,shelfBaseline));
-        }        for(int trial=0;trial<settings.Trials;trial++)
+        }
+        for(int trial=0;trial<settings.Trials;trial++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if(stopwatch.Elapsed.TotalSeconds>=settings.TimeLimitSeconds&&attempt>0)break;

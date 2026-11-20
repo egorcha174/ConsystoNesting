@@ -572,6 +572,65 @@ try
     {
         Check(true,"production DXF still rejects unresolved draft intersections");
     }
+    // Real irregular nesting: a rectangle that is nominally too close
+    // to a large frame according to bounding boxes can safely be placed
+    // inside its true internal CUT opening.
+    var openFrame=Polygon("frame-opening",
+        new[]{(0d,0d),(420d,0d),(420d,250d),(0d,250d)},
+        new[]{(30d,30d),(390d,30d),(390d,220d),(30d,220d)});
+    var pocketBar=Polygon("pocket-bar",
+        new[]{(0d,0d),(250d,0d),(250d,70d),(0d,70d)});
+    var frameLayout=new NestingResult{Options=new NestingOptions(900,320,8,10)};
+    var frameSheet=new NestingSheet{Index=0};
+    frameLayout.Sheets.Add(frameSheet);
+    frameSheet.Placements.Add(new NestingPlacement(openFrame,1,10,10,0));
+    frameSheet.Placements.Add(new NestingPlacement(pocketBar,1,580,10,0));
+    Check(LayoutSafety.ValidateAll(frameLayout,out _),
+        "baseline frame with a separate external part is valid");
+    var filled=ContourPocketRefiner.Refine(frameLayout,
+        TimeSpan.FromSeconds(1),90);
+    var nested=filled.Layout.Sheets[0].Placements[1];
+    Check(filled.InsideHoles>0 && nested.OriginX<200 &&
+          nested.OriginY>=40+8,
+        "contour pocket search places the smaller part inside the exact frame opening");
+    Check(filled.AfterScore<filled.BeforeScore &&
+          LayoutSafety.ValidateAll(filled.Layout,out _),
+        "true hole-in-hole nesting increases reusable edge stock with full clearance");
+    Check(frameLayout.Sheets[0].Placements[1].OriginX==580 &&
+          filled.Layout.TotalCount==2,
+        "pocket refinement does not modify source project or part quantities");
+    var frameOutput=Path.Combine(dir,"frame-with-nested-bar.dxf");
+    DxfSheetWriter.Export(filled.Layout,0,frameOutput);
+    Check(DxfContourValidator.Validate(DxfParser.Read(frameOutput)).CanExport,
+        "DXF roundtrip retains exact CUT geometry with a nested inner part");
+
+    var throughMain=IrregularNestingOptimizer.Optimize(
+        new[]{openFrame,pocketBar},frameLayout.Options,
+        new IrregularNestingSettings(Trials:2,RotationStepDegrees:90,
+            MaxCandidatesPerPlacement:160,TimeLimitSeconds:15),
+        seedLayout:frameLayout);
+    Check(throughMain.Layout.Sheets.Count==1 &&
+          NestingQuality.Score(throughMain.Layout)<NestingQuality.Score(frameLayout),
+        "main Optimize command now performs pocket nesting after the first feasible sheet");
+    Check(LayoutSafety.ValidateAll(throughMain.Layout,out _),
+        "integrated pocket pass remains independently geometry-safe");
+    var openC=Polygon("C-shaped",
+        new[]{(0d,0d),(310d,0d),(310d,35d),(40d,35d),
+               (40d,215d),(310d,215d),(310d,250d),(0d,250d)});
+    var freeTab=Polygon("C-inner-tab",
+        new[]{(0d,0d),(100d,0d),(100d,60d),(0d,60d)});
+    var cLayout=new NestingResult{Options=new NestingOptions(700,320,8,10)};
+    var cSheet=new NestingSheet{Index=0};
+    cLayout.Sheets.Add(cSheet);
+    cSheet.Placements.Add(new NestingPlacement(openC,1,10,10,0));
+    cSheet.Placements.Add(new NestingPlacement(freeTab,1,520,10,0));
+    Check(LayoutSafety.ValidateAll(cLayout,out _),
+        "C-shaped part and remote tab begin as separate valid placements");
+    var interlocked=ContourPocketRefiner.Refine(cLayout,
+        TimeSpan.FromSeconds(2),90);
+    Check(interlocked.Moves>0 && interlocked.Layout.Sheets[0].Placements[1].OriginX<260 &&
+          LayoutSafety.ValidateAll(interlocked.Layout,out _),
+        "contour search interlocks a tab in the open C-shaped recess without intersection");
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -586,7 +645,55 @@ if(args.Length>0)
         var project=NestingProjectStore.Load(folder);
         if(!LayoutSafety.ValidateAll(project.Layout,out var issue))
             throw new Exception("Old project invalid: "+issue);
-        if(args.Length>=2&&args[1].Equals("issues",
+        if(args.Length>=2 && args[1].Equals("pocket",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            var startScore=NestingQuality.Measure(project.Layout);
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var refiner=ContourPocketRefiner.Refine(project.Layout,
+                TimeSpan.FromSeconds(args.Length>=3?double.Parse(args[2],
+                    System.Globalization.CultureInfo.InvariantCulture):8),
+                report:null);
+            Console.WriteLine($"POCKET: {refiner.Moves} moves; "+
+                $"{refiner.InsideHoles} actual-hole placements; "+
+                $"{refiner.Evaluations} candidate validations; "+
+                $"offcut {startScore.LargestCleanEdgeRemnantMm2/1e6:0.000}"+
+                $" -> {NestingQuality.Measure(refiner.Layout).LargestCleanEdgeRemnantMm2/1e6:0.000} m²; "+
+                $"score {refiner.BeforeScore:0} -> {refiner.AfterScore:0}; elapsed {watch.ElapsedMilliseconds} ms");
+            for(int i=0;i<project.Layout.Sheets[0].Placements.Count;i++)
+            {
+                var old=project.Layout.Sheets[0].Placements[i];
+                var newOne=refiner.Layout.Sheets[0].Placements[i];
+                if(old!=newOne)
+                    Console.WriteLine($"NESTED #{i:00} {old.Part.Name}: "+
+                        $"({old.OriginX:0},{old.OriginY:0}) -> "+
+                        $"({newOne.OriginX:0},{newOne.OriginY:0}) "+
+                        $"θ={newOne.RotationDegrees:0}");
+            }
+        }
+        else if(args.Length>=2 && args[1].Equals("holes",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            foreach(var (placement,index) in project.Layout.Sheets[0].Placements
+                .Select((p,i)=>(p,i)))
+            {
+                var shape=NestingPolygonGeometry.Build(placement.Part,placement.RotationDegrees,
+                    placement.Mirrored);
+                var b=PlacementGeometry.PlacedCutBounds(placement);
+                var rings=shape.Paths.Select(r=>
+                {
+                    var xs=r.Select(x=>x.X).ToArray();
+                    var ys=r.Select(x=>x.Y).ToArray();
+                    double rw=(xs.Max()-xs.Min())/1000d;
+                    double rh=(ys.Max()-ys.Min())/1000d;
+                    return $"{rw:0}x{rh:0}({Math.Sign(Clipper2Lib.Clipper.Area(r))})";
+                }).ToArray();
+                Console.WriteLine($"#{index:00} {placement.Part.Name} ({b.Width:0}x{b.Height:0}) "+
+                    $" at {b.MinX:0},{b.MinY:0} θ={placement.RotationDegrees:0}, "+
+                    $"rings={string.Join(",",rings)}");
+            }
+        }
+        else if(args.Length>=2&&args[1].Equals("issues",
             StringComparison.OrdinalIgnoreCase))
         {
             var current=project.Layout;
@@ -684,10 +791,11 @@ if(args.Length>0)
         Console.WriteLine("SHELF spans: "+string.Join("; ",nest.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
         var sw=System.Diagnostics.Stopwatch.StartNew();
         var improved=IrregularNestingOptimizer.Optimize(accepted,sheetOptions,
-            new IrregularNestingSettings(Trials:3,RotationStepDegrees:90,MaxCandidatesPerPlacement:180,TimeLimitSeconds:20));
+            new IrregularNestingSettings(Trials:3,RotationStepDegrees:90,MaxCandidatesPerPlacement:180,TimeLimitSeconds:args.Length>=6?int.Parse(args[5]):20));
         Console.WriteLine($"NFP benchmark: {improved.Layout.Sheets.Count} sheets, material {improved.MaterialAreaMm2:0.0} mm², utilization {improved.UtilizationPercent:0.00}%, attempts={improved.Attempts}, elapsed={sw.Elapsed.TotalSeconds:0.00}s, improvement={improved.ImprovedOverShelf}");
         if(!LayoutSafety.ValidateAll(improved.Layout,out var reason))throw new Exception("NFP validation failed: "+reason);
         Console.WriteLine("NFP spans: "+string.Join("; ",improved.Layout.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
+        Console.WriteLine($"NFP largest clean edge stock: {NestingQuality.Measure(improved.Layout).LargestCleanEdgeRemnantMm2/1e6:0.000} m²");
         var bestLayout=improved.Layout;
         if(args.Length>=5)
         {

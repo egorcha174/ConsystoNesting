@@ -196,3 +196,12 @@ The manual draft rotation, alignment and distribution operations now
 forward the allowDraft permission to their common geometry transform.
 Exact overlap diagnostics, Undo and DXF export protection remain.
 See docs/RELEASE-v0.1.8.md.
+
+## Consysto Nesting v0.1.9 — actual in-hole/in-recess nesting
+
+After the fast MaxRects seed, the optimizer now tries placing
+smaller parts inside real CUT-defined holes of larger parts and
+interlocking pieces within open concave recesses. A second contour
+refinement follows GA/ALNS. Original analytic DXF entities remain
+unchanged; all nested proposals must pass exact gap/boundary
+validation. See docs/RELEASE-v0.1.9.md.

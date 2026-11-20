@@ -32,7 +32,7 @@ internal sealed class MainForm:Form
     }
     public MainForm()
     {
-        Text="Consysto Nesting 0.1.8 — свободный поворот";Size=new Size(1250,800);MinimumSize=new Size(920,600);
+        Text="Consysto Nesting 0.1.9 — контурные вложения";Size=new Size(1250,800);MinimumSize=new Size(920,600);
         Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(240,245,248);KeyPreview=true;
         KeyDown+=MainFormKeyDown;
         FormClosing+=(_,_)=>activeOptimization?.Cancel();
@@ -397,7 +397,7 @@ internal sealed class MainForm:Form
         activeOptimization=cancel;
         var stopwatch=System.Diagnostics.Stopwatch.StartNew();
         SetOptimizationBusy(true);
-        status.Text="Подготовка контуров. Далее: GA, адаптивный ALNS и NFP при необходимости...";
+        status.Text="Подготовка контуров. Далее: вложение в вырезы, GA/ALNS и переуплотнение...";
         var progress=new Progress<IrregularNestingProgress>(p=>
         {
             if(!IsDisposed && ReferenceEquals(activeOptimization,cancel))
