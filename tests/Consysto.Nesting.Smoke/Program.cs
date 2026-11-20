@@ -165,6 +165,90 @@ try
     Check(LayoutSafety.ValidateAll(annulusResult,out _),"small rectangle can nest safely inside a circular hole");
     annulusSheet.Placements[1]=annulusSheet.Placements[1] with {OriginX=70};
     Check(!LayoutSafety.ValidateAll(annulusResult,out _),"rectangle crossing circular hole edge is rejected");
+    // Multi-selection and atomic group operations.
+    var g0=Polygon("g0",new[]{(0d,0d),(60d,0d),(60d,40d),(0d,40d)});
+    var g1=Polygon("g1",new[]{(0d,0d),(40d,0d),(40d,40d),(0d,40d)});
+    var g2=Polygon("g2",new[]{(0d,0d),(50d,0d),(50d,40d),(0d,40d)});
+    var groups=new NestingResult{Options=new NestingOptions(600,400,10,10)};
+    var groupSheet=new NestingSheet{Index=0};groups.Sheets.Add(groupSheet);
+    groupSheet.Placements.Add(new NestingPlacement(g0,1,100,100,0));
+    groupSheet.Placements.Add(new NestingPlacement(g1,1,240,115,0));
+    groupSheet.Placements.Add(new NestingPlacement(g2,1,430,125,0));
+    Check(LayoutSafety.ValidateAll(groups,out _),"three initial parts valid");
+    Check(LayoutSelection.Window(groupSheet.Placements[0],new Bounds2D(90,90,170,150)),
+        "left-to-right window contains whole part");
+    Check(!LayoutSelection.Window(groupSheet.Placements[0],new Bounds2D(145,110,180,130)) &&
+          LayoutSelection.Crosses(groupSheet.Placements[0],new Bounds2D(145,110,180,130)),
+        "right-to-left crossing selects partially caught part");
+    Check(LayoutSelection.Hit(groupSheet.Placements[0],110,110,0.1) &&
+          !LayoutSelection.Hit(groupSheet.Placements[0],190,140,0.1),
+        "clicking actual material selects only target");
+    Check(!LayoutSelection.Hit(hs.Placements[0],50,50,0.1),
+        "clicking hole does not select outer part");
+    var groupBefore=groupSheet.Placements.ToArray();
+    Check(LayoutGroupCommands.Translate(groups,0,new[]{0,1},0,35,out _,out var shiftUndo),
+        "group translate commits two parts together");
+    Check(Math.Abs(groupSheet.Placements[0].OriginY-135)<1e-8 &&
+          Math.Abs(groupSheet.Placements[1].OriginY-150)<1e-8 &&
+          groupSheet.Placements[2].OriginY==125,"unselected third part unchanged");
+    LayoutGroupCommands.Restore(groups,0,shiftUndo);
+    Check(groupSheet.Placements.SequenceEqual(groupBefore),"one undo restores entire translated group");
+    Check(!LayoutGroupCommands.Translate(groups,0,new[]{0,1},-150,0,out _,out _),
+        "group move outside sheet rejected");
+    Check(groupSheet.Placements.SequenceEqual(groupBefore),"rejected group move is atomic");
+    Check(LayoutGroupCommands.Align(groups,0,new[]{0,1},0,LayoutAlignment.Bottom,out _,out var alignUndo),
+        "alignment uses first member as an anchor");
+    Check(Math.Abs(groupSheet.Placements[1].OriginY-100)<1e-8,"bottom edges match anchor");
+    LayoutGroupCommands.Restore(groups,0,alignUndo);
+    Check(!LayoutGroupCommands.Align(groups,0,new[]{0,1},0,LayoutAlignment.Left,out _,out _),
+        "alignment that overlaps parts is rejected");
+    Check(groupSheet.Placements.SequenceEqual(groupBefore),"failed alignment leaves every part unchanged");
+    Check(LayoutGroupCommands.Distribute(groups,0,new[]{0,1,2},LayoutDistribution.Horizontal,out _,out var distributeUndo),
+        "distribute three parts with equal edge-to-edge spacing");
+    var g01=PlacementGeometry.PlacedCutBounds(groupSheet.Placements[0]);
+    var g11=PlacementGeometry.PlacedCutBounds(groupSheet.Placements[1]);
+    var g21=PlacementGeometry.PlacedCutBounds(groupSheet.Placements[2]);
+    Check(Math.Abs((g11.MinX-g01.MaxX)-(g21.MinX-g11.MaxX))<1e-8,
+        "horizontal distribution gives exactly equal intervals");
+    LayoutGroupCommands.Restore(groups,0,distributeUndo);
+    Check(!LayoutGroupCommands.Distribute(groups,0,new[]{0,1},LayoutDistribution.Vertical,out _,out _),
+        "distribution requires at least three objects");
+    // Rotating group around its collective center: non-selected parts unaffected.
+    Check(LayoutGroupCommands.Rotate(groups,0,new[]{0,1},90,true,out _,out var rotateUndo),
+        "multiple selected parts rotate around shared center");
+    Check(groupSheet.Placements[0].RotationDegrees==90&&groupSheet.Placements[1].RotationDegrees==90 &&
+          groupSheet.Placements[2].RotationDegrees==0,"rotated members retain correct independent angles");
+    Check(LayoutSafety.ValidateAll(groups,out _),"group rotation preserves nesting safety");
+    var groupExportPath=Path.Combine(dir,"group-rotated.dxf");
+    DxfSheetWriter.Export(groups,0,groupExportPath);
+    var groupOutput=DxfParser.Read(groupExportPath);
+    Check(groupOutput.Elements.Count==12 && DxfContourValidator.Validate(groupOutput).CanExport,
+        "group-rotated drawing exports with all precise cutting contours");
+    Check(!LayoutSelection.Crosses(annulusSheet.Placements[0],new Bounds2D(50,50,60,60)),
+        "crossing selection inside a real circular hole does not select its containing part");
+    LayoutGroupCommands.Restore(groups,0,rotateUndo);
+    Check(groupSheet.Placements.SequenceEqual(groupBefore),"group rotation undo restores original placements");
+    var persistedPart=DxfImport.Read(path,1);
+    var persisted=new NestingResult{Options=new NestingOptions(350,300,8,12)};
+    var persistedSheet=new NestingSheet{Index=0};
+    persisted.Sheets.Add(persistedSheet);
+    persistedSheet.Placements.Add(new NestingPlacement(persistedPart,1,120,115,0,37));
+    var persistedPath=Path.Combine(dir,"manual-layout.cnest");
+    NestingProjectStore.Save(persistedPath,new[]{persistedPart},
+        new[]{new Dictionary<string,LayerOperation>{{"CUT",LayerOperation.Cut}}},persisted);
+    var loadedProject=NestingProjectStore.Load(persistedPath);
+    var restored=loadedProject.Layout.Sheets[0].Placements.Single();
+    Check(loadedProject.Parts.Count==1&&loadedProject.LayerMaps.Count==1,
+        "project stores sources and their layer operations");
+    Check(Math.Abs(restored.OriginX-120)<1e-8 &&
+          Math.Abs(restored.OriginY-115)<1e-8 &&
+          Math.Abs(restored.RotationDegrees-37)<1e-8,
+        "project reopens exact manual coordinates and arbitrary rotation");
+    Check(LayoutSafety.ValidateAll(loadedProject.Layout,out _),
+        "loaded project stays safely exportable");
+    File.AppendAllText(path,"changed\n");
+    try{NestingProjectStore.Load(persistedPath);throw new Exception("source mutation accepted");}
+    catch(InvalidDataException){Check(true,"project rejects silently changed source DXF");}
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -200,6 +284,9 @@ if(args.Length>0)
         finally{if(File.Exists(target))File.Delete(target);}
     }
 }
+
+
+
 
 
 

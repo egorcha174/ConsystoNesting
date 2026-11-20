@@ -72,3 +72,19 @@ Interactive placements work **on the DXF layout canvas** and are exported into r
 **Important:** This is still a technical preview, not a CAM-certified production tool. Material/thickness/grain grouping, tool compensation, cut order, and engraving placement relative to complex hole boundaries are not yet production-validated. Use the output only after a separate CAM check.
 
 The standalone build is published in `build/preview-0.1.2/`; the older 0.1.1 instance was not stopped or overwritten while it remained running.
+
+## Multiple selection and alignment v0.1.3 (2026-11-20)
+
+- Drag a frame **left to right** across empty sheet space: only parts *fully enclosed* by the rectangle are selected (blue, solid-line frame).
+- Drag a frame **right to left** across empty sheet space: parts *touched by* the rectangle are selected (green, dashed frame). The crossing test uses real CUT contours, including holes, not only bounding boxes.
+- Ctrl-click / Shift-click a part to add/remove it from the selection. Ctrl+A selects all parts on the current sheet. Clicking blank space clears selection unless Ctrl/Shift is held.
+- Drag any selected part to **move the whole selected group**. Mouse wheel rotates the whole group around its overall center by 15 degrees (Shift: 1 degree). Toolbar "Каждую 90°" rotates all selected objects individually around their own centers. Q/E, arrows, Shift fine-moves, Ctrl+Z work on the selected group.
+- **Выровнять ▾** aligns chosen left/right/top/bottom/center X/center Y to the *last selected (active) part*, which remains stationary. **Интервалы ▾** distributes three or more objects with equal edge-to-edge gaps along X/Y.
+- Commands are atomic: any overlap, insufficient requested gap or exceeding sheet margin rejects and fully restores the group. Drag previews are red when invalid; releasing the mouse rolls them back.
+- **Вписать лист** resets pan/zoom; **К выделенному** zooms to the selected group.
+- **Проект ▾** opens/saves .cnest project files: part paths relative to project, SHA256 of source DXFs, layer assignments, material/thickness metadata, sheet settings, every placement and angle. Opening revalidates sources and fails if a DXF changed. Does not embed source DXF bytes.
+- DXF export retains exact line, arc and circle source geometry after transformations; geometry is checked before writing. PNG snapshots remain available.
+
+This remains a technical preview, not CAM-certified nesting. Automatic irregular-polygon optimization, grain, material/thickness grouping, machine kerf, cut order and advanced collision cases require further development. User-arranged results must still be inspected in the target CAM application.
+
+v0.1.3 preview is published separately to build/preview-0.1.3, keeping 0.1.2 unchanged.

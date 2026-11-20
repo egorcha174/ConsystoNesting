@@ -82,7 +82,8 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(()=>
         });
         var (sc,ox,oy)=projection();
         var selected=layout.Sheets[0].Placements[0];
-        double cx=selected.OriginX+selected.Part.Bounds.Width/2,cy=selected.OriginY+selected.Part.Bounds.Height/2;
+        var edge=PlacementGeometry.OnSheet(selected).First(x=>x.Layer=="CUT"&&x.Kind==Consysto.FlatPattern.Geometry.ElementKind.Line);
+        double cx=(edge.X+edge.X2)/2,cy=(edge.Y+edge.Y2)/2;
         int mx=(int)Math.Round(ox+cx*sc),my=(int)Math.Round(oy+(layout.Options.SheetHeightMm-cy)*sc);
         var down=editorType.GetMethod("OnMouseDown",BindingFlags.NonPublic|BindingFlags.Instance)!;
         var move=editorType.GetMethod("OnMouseMove",BindingFlags.NonPublic|BindingFlags.Instance)!;
@@ -121,6 +122,85 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(()=>
         if(Math.Abs(layout.Sheets[0].Placements[0].OriginX-selected.OriginX)>1e-8)
             throw new Exception("Rejected mouse drag did not roll back");
         Console.WriteLine("PASS: invalid drag rejected and rolled back on release");
+        // Three part interactive CAD selection scenario on the same live WinForms canvas.
+        Consysto.FlatPattern.Geometry.DxfDrawing RectGeometry(double w,double h)
+        {
+            var d=new Consysto.FlatPattern.Geometry.DxfDrawing();
+            var coords=new[]{(0d,0d,w,0d),(w,0d,w,h),(w,h,0d,h),(0d,h,0d,0d)};
+            foreach(var (x1,y1,x2,y2) in coords)
+                d.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(
+                    Consysto.FlatPattern.Geometry.ElementKind.Line,"CUT",x1,y1,x2,y2));
+            return d;
+        }
+        var multi=layout.Sheets[0].Placements;
+        multi.Clear();
+        for(int i=0;i<3;i++)
+        {
+            var drawing=RectGeometry(220,130);
+            var part=new PartDefinition("test://rect-"+i,"rect-"+i,drawing,new Bounds2D(0,0,220,130));
+            multi.Add(new NestingPlacement(part,1,new[]{200d,850,1500}[i],new[]{100d,200,100}[i],0));
+        }
+        editorType.GetMethod("ClearHistory")!.Invoke(view,null);
+        void Mouse(string type,int x,int y)
+        {
+            var m=editorType.GetMethod(type,BindingFlags.NonPublic|BindingFlags.Instance)!;
+            m.Invoke(view,new object[]{new MouseEventArgs(MouseButtons.Left,1,x,y,0)});
+        }
+        (int x,int y) Screen(double x,double y)=>(
+            (int)Math.Round(ox+x*sc),
+            (int)Math.Round(oy+(layout.Options.SheetHeightMm-y)*sc));
+        var boxStart=Screen(160,390);
+        var boxEnd=Screen(1120,60);
+        Mouse("OnMouseDown",boxStart.x,boxStart.y);
+        Mouse("OnMouseMove",boxEnd.x,boxEnd.y);
+        Mouse("OnMouseUp",boxEnd.x,boxEnd.y);
+        var selection=(IReadOnlyList<int>)editorType.GetProperty("SelectedIndices")!.GetValue(view)!;
+        if(!selection.SequenceEqual(new[]{0,1}))throw new Exception("LTR framing failed: "+string.Join(",",selection));
+        Console.WriteLine("PASS: left-to-right frame selected only two fully enclosed parts");
+        var first=multi[0];var second=multi[1];var third=multi[2];
+        var dragFrom=Screen(270,160);
+        var dragTo=Screen(390,220);
+        Mouse("OnMouseDown",dragFrom.x,dragFrom.y);
+        Mouse("OnMouseMove",dragTo.x,dragTo.y);
+        Mouse("OnMouseUp",dragTo.x,dragTo.y);
+        if(multi[0].OriginX<=first.OriginX+90||multi[1].OriginX<=second.OriginX+90||
+           multi[2]!=third)throw new Exception("Group drag failed");
+        Console.WriteLine("PASS: one mouse drag moves both selected parts, leaves third untouched");
+        bool groupTurn=(bool)editorType.GetMethod("RotateSelected")!.Invoke(view,new object[]{15d,false})!;
+        if(!groupTurn||multi[0].RotationDegrees!=15||multi[1].RotationDegrees!=15||
+           multi[2].RotationDegrees!=0)throw new Exception("Group rotate failed");
+        undo.Invoke(view,null);
+        undo.Invoke(view,null);
+        if(multi[0]!=first||multi[1]!=second||multi[2]!=third)throw new Exception("Group undo failed");
+        Console.WriteLine("PASS: group rotation about shared center, atomic two-step undo");
+        bool aligned=(bool)editorType.GetMethod("AlignSelected")!.Invoke(view,
+            new object[]{LayoutAlignment.Top})!;
+        if(!aligned || Math.Abs(PlacementGeometry.PlacedCutBounds(multi[0]).MaxY -
+            PlacementGeometry.PlacedCutBounds(multi[1]).MaxY)>1e-6)
+            throw new Exception("Top align failed");
+        undo.Invoke(view,null);
+        Console.WriteLine("PASS: align two selected parts against active reference");
+        editorType.GetMethod("SelectAll")!.Invoke(view,null);
+        bool distributed=(bool)editorType.GetMethod("DistributeSelected")!.Invoke(view,
+            new object[]{LayoutDistribution.Horizontal})!;
+        if(!distributed)throw new Exception("Horizontal distribution failed");
+        var b0=PlacementGeometry.PlacedCutBounds(multi[0]);
+        var b1=PlacementGeometry.PlacedCutBounds(multi[1]);
+        var b2=PlacementGeometry.PlacedCutBounds(multi[2]);
+        if(Math.Abs((b1.MinX-b0.MaxX)-(b2.MinX-b1.MaxX))>1e-6)
+            throw new Exception("Equal spacing failed");
+        undo.Invoke(view,null);
+        editorType.GetMethod("ResetSelection")!.Invoke(view,null);
+        var crossingStart=Screen(520,380);
+        var crossingEnd=Screen(395,170);
+        Mouse("OnMouseDown",crossingStart.x,crossingStart.y);
+        Mouse("OnMouseMove",crossingEnd.x,crossingEnd.y);
+        Mouse("OnMouseUp",crossingEnd.x,crossingEnd.y);
+        selection=(IReadOnlyList<int>)editorType.GetProperty("SelectedIndices")!.GetValue(view)!;
+        if(!selection.SequenceEqual(new[]{0}))throw new Exception("RTL crossing failed: "+string.Join(",",selection));
+        editorType.GetMethod("FitSelection")!.Invoke(view,null);
+        editorType.GetMethod("FitSheet")!.Invoke(view,null);
+        Console.WriteLine("PASS: right-to-left crossing selects touched part, fit-view works");
         Console.WriteLine("PASS: Ctrl+Z engine restores both rotation and movement");
         Console.WriteLine("PASS: Calculation produced one sheet and preview painted");
         Console.WriteLine("PASS: MainForm displayed layer mapping dialog, layer 0 set to Cut, file imported");
@@ -137,6 +217,8 @@ Console.WriteLine("UI workflow smoke test PASS");
 
 }
 }
+
+
 
 
 
