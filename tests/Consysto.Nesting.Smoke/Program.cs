@@ -430,6 +430,95 @@ try
         "per-part mirror permissions and existing reflection survive project roundtrip");
     Check(irregular.Layout.Sheets.SelectMany(sh=>sh.Placements).All(pl=>!pl.Mirrored),
         "unapproved parts never mirror during automatic optimization");
+    // Permanent contour conflict highlighting: BOTH participants and only
+    // those participants must be marked after mouse release or deselection.
+    var colorLayout=new NestingResult{Options=new NestingOptions(240,170,8,5)};
+    var colorSheet=new NestingSheet{Index=0};colorLayout.Sheets.Add(colorSheet);
+    colorSheet.Placements.Add(new NestingPlacement(g1,1,20,20,0));
+    colorSheet.Placements.Add(new NestingPlacement(g2,1,55,20,0));
+    colorSheet.Placements.Add(new NestingPlacement(g0,1,150,95,0));
+    var colorIssue=LayoutSafety.InspectIssues(colorLayout,0);
+    Check(colorIssue.Conflicting.SetEquals(new[]{0,1}) && colorIssue.ConflictingPairs==1,
+        "contour collision marks both conflicting parts but not distant third part");
+    colorSheet.Placements[1]=colorSheet.Placements[1] with{OriginX=65};
+    colorIssue=LayoutSafety.InspectIssues(colorLayout,0);
+    Check(colorIssue.Conflicting.SetEquals(new[]{0,1}),
+        "near-but-not-overlapping outlines both turn orange when gap is too small");
+    colorSheet.Placements[1]=colorSheet.Placements[1] with{OriginX=68};
+    colorIssue=LayoutSafety.InspectIssues(colorLayout,0);
+    Check(colorIssue.Conflicting.Count==0 &&
+          LayoutSafety.ValidateAll(colorLayout,out _),
+        "exact required 8 mm gap is not falsely orange-highlighted");
+    colorSheet.Placements[1]=colorSheet.Placements[1] with{OriginX=76};
+    colorIssue=LayoutSafety.InspectIssues(colorLayout,0);
+    Check(colorIssue.Conflicting.Count==0 && colorIssue.Unverifiable.Count==0,
+        "all conflict highlights clear after restoring the minimum clearance");
+    colorSheet.Placements[0]=colorSheet.Placements[0] with{OriginX=-1};
+    colorIssue=LayoutSafety.InspectIssues(colorLayout,0);
+    Check(colorIssue.OutsideSheet.SetEquals(new[]{0}) &&
+          colorIssue.Conflicting.Count==0,
+        "out-of-sheet problem does not create fake two-part intersection");
+    var holeIssue=LayoutSafety.InspectIssues(annulusResult,0);
+    Check(holeIssue.Conflicting.Count==2,
+        "real overlap around circular cutout classifies both parts");
+    annulusSheet.Placements[1]=annulusSheet.Placements[1] with{OriginX=45};
+    Check(LayoutSafety.InspectIssues(annulusResult,0).Conflicting.Count==0,
+        "valid nesting INSIDE a circular hole is not highlighted as an overlap");
+
+    var alnsSeed=FastRectanglePacker.Pack(
+        new[]{nestingL,nestingBlock,g0,g1,g2},
+        new NestingOptions(450,280,8,5),attempts:25);
+    var alnsInput=new[]{nestingL,nestingBlock,g0,g1,g2};
+    var initialQuality=NestingQuality.Measure(alnsSeed);
+    var adaptive=AdaptiveAlnsSearch.Refine(alnsInput,alnsSeed.Options,alnsSeed,
+        TimeSpan.FromMilliseconds(600),randomSeed:89123,adaptationSegment:3);
+    Check(adaptive.Iterations>2 && adaptive.DestroyOperators.Sum(o=>o.Used)>2,
+        "ALNS executes multiple destroy operations on actual placements");
+    Check(adaptive.RepairOperators.Sum(o=>o.Used)==adaptive.Iterations,
+        "ALNS accounts for every selected repair operator");
+    Check(adaptive.DestroyOperators.Any(o=>Math.Abs(o.Weight-1)>1e-6) &&
+          adaptive.RepairOperators.Any(o=>Math.Abs(o.Weight-1)>1e-6),
+        "ALNS adapts destroy AND repair selection weights from observed outcomes");
+    Check(adaptive.Layout.TotalCount==alnsSeed.TotalCount &&
+          LayoutSafety.ValidateAll(adaptive.Layout,out _),
+        "ALNS preserves every part and returns a verified geometry");
+    Check(adaptive.Quality.Objective<=initialQuality.Objective+1e-6,
+        "adaptive search cannot replace the protected best with a worse layout");
+    using(var stopAlns=new CancellationTokenSource())
+    {
+        stopAlns.Cancel();
+        try
+        {
+            AdaptiveAlnsSearch.Refine(alnsInput,alnsSeed.Options,alnsSeed,
+                TimeSpan.FromSeconds(2),cancellationToken:stopAlns.Token);
+            throw new Exception("Cancelled ALNS kept running");
+        }
+        catch(OperationCanceledException){Check(true,"ALNS cancellation is enforced");}
+    }
+    Check(AdaptiveAlnsSearch.AnnealingAccept(100,110,1000,.5) &&
+          !AdaptiveAlnsSearch.AnnealingAccept(100,110,.01,.5),
+        "Metropolis acceptance allows temporary worsening at high temperature only");
+    Check(AdaptiveAlnsSearch.AnnealingAccept(100,90,.001,.999),
+        "improving configurations are always accepted by the annealing gate");
+
+    var sparseStock=new NestingOptions(700,340,8,10);
+    var sparse=new NestingResult{Options=sparseStock};
+    var sparseSheet=new NestingSheet{Index=0};sparse.Sheets.Add(sparseSheet);
+    sparseSheet.Placements.Add(new NestingPlacement(g0,1,220,30,0));
+    sparseSheet.Placements.Add(new NestingPlacement(g1,1,380,35,0));
+    sparseSheet.Placements.Add(new NestingPlacement(g2,1,540,40,0));
+    Check(LayoutSafety.ValidateAll(sparse,out _),
+        "deliberately inefficient starting placement remains geometrically safe");
+    var sparseBefore=NestingQuality.Measure(sparse);
+    var sparseBest=AdaptiveAlnsSearch.Refine(new[]{g0,g1,g2},
+        sparseStock,sparse,TimeSpan.FromMilliseconds(1000),
+        randomSeed:21333,adaptationSegment:4);
+    Check(sparseBest.Improvements>0 &&
+          sparseBest.Quality.Objective<sparseBefore.Objective,
+        "adaptive destroy/repair improves a deliberately sparse valid layout");
+    Check(LayoutSafety.ValidateAll(sparseBest.Layout,out _) &&
+          sparseBest.Layout.TotalCount==3,
+        "improved ALNS layout keeps every component on an independently safe sheet");
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -444,7 +533,46 @@ if(args.Length>0)
         var project=NestingProjectStore.Load(folder);
         if(!LayoutSafety.ValidateAll(project.Layout,out var issue))
             throw new Exception("Old project invalid: "+issue);
-        Console.WriteLine($"CNEST compatibility: {project.Parts.Count} sources, "+
+        if(args.Length>=2&&args[1].Equals("issues",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            var current=project.Layout;
+            var first=current.Sheets[0].Placements[0];
+            int index=current.Sheets[0].Placements.Count;
+            current.Sheets[0].Placements.Add(first with{Instance=999});
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var diagnostic=LayoutSafety.InspectIssues(current,0);
+            if(!diagnostic.Conflicting.Contains(0) ||
+               !diagnostic.Conflicting.Contains(index) ||
+               diagnostic.ConflictingPairs==0)
+                throw new Exception("Duplicate real contour not diagnosed.");
+            Console.WriteLine($"Real 43-DXF conflict inspector: "+
+                $"{diagnostic.ConflictingPairs} pairs, "+
+                $"{diagnostic.Conflicting.Count} colored parts, "+
+                $"{watch.Elapsed.TotalMilliseconds:0} ms");
+            current.Sheets[0].Placements.RemoveAt(index);
+            if(!LayoutSafety.ValidateAll(current,out var restoredReason))
+                throw new Exception("Diagnostic mutated original project: "+restoredReason);
+        }
+        else if(args.Length>=2)
+        {
+            double seconds=double.Parse(args[1],
+                System.Globalization.CultureInfo.InvariantCulture);
+            var result=AdaptiveAlnsSearch.Refine(project.Parts,project.Layout.Options,
+                project.Layout,TimeSpan.FromSeconds(seconds),
+                randomSeed:45147,adaptationSegment:12);
+            if(!LayoutSafety.ValidateAll(result.Layout,out var failure) ||
+               result.Layout.TotalCount!=project.Layout.TotalCount)
+                throw new Exception("ALNS project compatibility invalid: "+failure);
+            Console.WriteLine($"ALNS standalone: iterations={result.Iterations} "+
+                $"improvements={result.Improvements} accepted-worse={result.AcceptedWorse} "+
+                $"offcut {NestingQuality.Measure(project.Layout).LargestCleanEdgeRemnantMm2/1e6:0.###}"+
+                $" -> {result.Quality.LargestCleanEdgeRemnantMm2/1e6:0.###} m²");
+            Console.WriteLine("Destroy usage: "+
+                string.Join("; ",result.DestroyOperators.Select(o=>$"{o.Name}={o.Used}({o.Weight:0.00})")));
+            Console.WriteLine("Repair usage: "+
+                string.Join("; ",result.RepairOperators.Select(o=>$"{o.Name}={o.Used}({o.Weight:0.00})")));
+        }        Console.WriteLine($"CNEST compatibility: {project.Parts.Count} sources, "+
             $"{project.Layout.TotalCount} placements, {project.Layout.Sheets.Count} sheets, "+
             $"mirror permissions {project.Parts.Count(p=>p.AllowAutoMirror)}");
         return;
@@ -511,7 +639,33 @@ if(args.Length>0)
             if(after.Sheets>before.Sheets || after.Objective>before.Objective+0.001)
                 throw new Exception("Global search produced worse/unsafe layout: "+error);
         }
-        if(args.Length>=4)
+        if(args.Length>=5)
+        {
+            var alnsSeconds=double.Parse(args[4],
+                System.Globalization.CultureInfo.InvariantCulture);
+            var start=NestingQuality.Measure(bestLayout);
+            var alns=AdaptiveAlnsSearch.Refine(accepted,sheetOptions,bestLayout,
+                TimeSpan.FromSeconds(alnsSeconds),randomSeed:14571,
+                adaptationSegment:20);
+            if(!LayoutSafety.ValidateAll(alns.Layout,out var diag) ||
+               alns.Layout.TotalCount!=accepted.Sum(p=>p.Quantity))
+                throw new Exception("Adaptive ALNS produced unsafe/incomplete geometry: "+diag);
+            if(alns.Quality.Objective>start.Objective+.001)
+                throw new Exception("Adaptive ALNS discarded the valid incumbent.");
+            if(alns.Quality.Objective<start.Objective)
+                bestLayout=alns.Layout;
+            Console.WriteLine($"ADAPTIVE ALNS: iterations={alns.Iterations}, "+
+                $"accepted-worse={alns.AcceptedWorse}, improvements={alns.Improvements}, "+
+                $"sheets={alns.Layout.Sheets.Count}, "+
+                $"largest offcut {start.LargestCleanEdgeRemnantMm2/1e6:0.000} -> "+
+                $"{alns.Quality.LargestCleanEdgeRemnantMm2/1e6:0.000} m²");
+            Console.WriteLine("Adaptive destroy weights: "+
+                string.Join("; ",alns.DestroyOperators.Select(o=>
+                    $"{o.Name}:{o.Weight:0.##} ({o.Used})")));
+            Console.WriteLine("Adaptive repair weights: "+
+                string.Join("; ",alns.RepairOperators.Select(o=>
+                    $"{o.Name}:{o.Weight:0.##} ({o.Used})")));
+        }        if(args.Length>=4)
         {
             Directory.CreateDirectory(args[3]);
             string basePath=Path.Combine(args[3],"Platinum43_"+DateTime.Now.ToString("yyyyMMdd_HHmmss"));

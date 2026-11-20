@@ -32,7 +32,7 @@ internal sealed class MainForm:Form
     }
     public MainForm()
     {
-        Text="Consysto Nesting 0.1.6 — глобальная оптимизация";Size=new Size(1250,800);MinimumSize=new Size(920,600);
+        Text="Consysto Nesting 0.1.7 — адаптивный ALNS";Size=new Size(1250,800);MinimumSize=new Size(920,600);
         Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(240,245,248);KeyPreview=true;
         KeyDown+=MainFormKeyDown;
         FormClosing+=(_,_)=>activeOptimization?.Cancel();
@@ -397,11 +397,11 @@ internal sealed class MainForm:Form
         activeOptimization=cancel;
         var stopwatch=System.Diagnostics.Stopwatch.StartNew();
         SetOptimizationBusy(true);
-        status.Text="Поиск по реальным контурам: подготовка полигонов и NFP...";
+        status.Text="Подготовка контуров. Далее: GA, адаптивный ALNS и NFP при необходимости...";
         var progress=new Progress<IrregularNestingProgress>(p=>
         {
             if(!IsDisposed && ReferenceEquals(activeOptimization,cancel))
-                status.Text=$"Нестинг: {p.Trial}/{p.Trials} попыток, "+
+                status.Text=$"Нестинг: {p.Message} · "+
                     $"{p.Sheets} лист(ов), использование {p.UtilizationPercent:0.##}%. "+
                     "«Стоп» — прервать.";
         });

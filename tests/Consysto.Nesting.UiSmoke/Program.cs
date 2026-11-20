@@ -258,6 +258,72 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         editorType.GetMethod("FitSelection")!.Invoke(view,null);
         editorType.GetMethod("FitSheet")!.Invoke(view,null);
         Console.WriteLine("PASS: right-to-left crossing selects touched part, fit-view works");
+        // Real mouse sequence from user's three screenshots:
+        // drag overlapping, release, deselect. Both contours must remain
+        // conflict-colored without any selected bounding-box overlay.
+        editorType.GetMethod("ResetSelection")!.Invoke(view,null);
+        var collisionFrom=Screen(270,160);
+        var collisionTo=Screen(900,160);
+        Mouse("OnMouseDown",collisionFrom.x,collisionFrom.y);
+        Mouse("OnMouseMove",collisionTo.x,collisionTo.y);
+        using(var liveDrag=new Bitmap(view.Width,view.Height))
+        {
+            view.DrawToBitmap(liveDrag,new Rectangle(0,0,liveDrag.Width,liveDrag.Height));
+            int liveRed=0;
+            for(int py=40;py<liveDrag.Height-10;py++)
+            for(int px=30;px<liveDrag.Width-10;px++)
+            {
+                var pix=liveDrag.GetPixel(px,py);
+                if(pix.R>170 && pix.G<85 && pix.B<105)liveRed++;
+            }
+            var clearInterior=Screen(915,175);
+            var inside=liveDrag.GetPixel(clearInterior.x,clearInterior.y);
+            if(liveRed<25||inside.G<110||inside.B<110)
+                throw new Exception($"Dragging must color only CUT contour red, no fill: "+
+                    $"redPixels={liveRed}, interior={inside}");
+        }
+        Console.WriteLine("PASS: dragged part has red CUT contour without translucent fill");
+        Mouse("OnMouseUp",collisionTo.x,collisionTo.y);
+        var conflicting=(IReadOnlyCollection<int>)editorType.GetProperty("ConflictIndices")!
+            .GetValue(view)!;
+        if(!conflicting.Order().SequenceEqual(new[]{0,1}))
+            throw new Exception("Conflict highlight did not mark both overlap participants: "+
+                string.Join(",",conflicting));
+        if((bool)editorType.GetProperty("CurrentValid")!.GetValue(view)!)
+            throw new Exception("Overlapping draft incorrectly marked valid");
+        if((bool)type.GetMethod("CanExport",BindingFlags.NonPublic|BindingFlags.Instance)!
+            .Invoke(form,null)!)
+            throw new Exception("Export stayed active for crossed contours");
+        Console.WriteLine("PASS: both actual CUT outlines remain classified orange after mouse release");
+        editorType.GetMethod("ResetSelection")!.Invoke(view,null);
+        selection=(IReadOnlyList<int>)editorType.GetProperty("SelectedIndices")!.GetValue(view)!;
+        conflicting=(IReadOnlyCollection<int>)editorType.GetProperty("ConflictIndices")!
+            .GetValue(view)!;
+        if(selection.Count!=0||!conflicting.Order().SequenceEqual(new[]{0,1}))
+            throw new Exception("Orange collision highlights vanished on deselection");
+        using(var painted=new Bitmap(view.Width,view.Height))
+        {
+            view.DrawToBitmap(painted,new Rectangle(0,0,painted.Width,painted.Height));
+            int orangeCount=0,redCount=0;
+            for(int py=40;py<painted.Height-10;py++)
+            for(int px=30;px<painted.Width-10;px++)
+            {
+                var pixel=painted.GetPixel(px,py);
+                if(pixel.R>207 && pixel.G>75 && pixel.G<181 && pixel.B<90)
+                    orangeCount++;
+                if(pixel.R>175 && pixel.G<80 && pixel.B<100)
+                    redCount++;
+            }
+            if(orangeCount<12||redCount>5)
+                throw new Exception($"Expected persistent orange contours without red fill: orange={orangeCount}, red={redCount}");
+        }
+        Console.WriteLine("PASS: rendered preview has orange conflict outlines without red area fill");
+        undo.Invoke(view,null);
+        conflicting=(IReadOnlyCollection<int>)editorType.GetProperty("ConflictIndices")!
+            .GetValue(view)!;
+        if(conflicting.Count!=0 || !LayoutSafety.ValidateAll(layout,out _))
+            throw new Exception("Undo failed to clear both orange conflict contours");
+        Console.WriteLine("PASS: undo restores clean geometry and clears conflict colors");
         type.GetField("result",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(form,null);
         var optimize=(Task)type.GetMethod("OptimizeAsync",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,null)!;
         await optimize;

@@ -78,45 +78,109 @@ public static class LayoutSafety
         reason="";return true;
     }
 
-    /// <summary>Identify all invalid parts for draft highlighting. An invalid
-    /// draft remains editable, but will never be exported as a valid DXF.</summary>
-    public static HashSet<int> FindInvalidPlacements(NestingResult result,int sheetIndex)
+    /// <summary>
+    /// Inspect the ENTIRE sheet rather than returning after the first failed pair.
+    /// A shared outline cache ensures that only actual CUT boundaries participate
+    /// in conflict classification; bounding rectangles are only an early reject.
+    /// This method is diagnostic only: Validate is still authoritative for export.
+    /// </summary>
+    public sealed record IssueReport(
+        IReadOnlySet<int> Conflicting,
+        IReadOnlySet<int> OutsideSheet,
+        IReadOnlySet<int> Unverifiable,
+        int ConflictingPairs)
     {
-        var invalid=new HashSet<int>();
-        var source=result.Sheets.Single(x=>x.Index==sheetIndex).Placements;
+        public bool HasIssues=>Conflicting.Count>0||OutsideSheet.Count>0||Unverifiable.Count>0;
+        public HashSet<int> AllParts()
+        {
+            var result=new HashSet<int>(Conflicting);
+            result.UnionWith(OutsideSheet);
+            result.UnionWith(Unverifiable);
+            return result;
+        }
+    }
+
+    public static IssueReport InspectIssues(NestingResult result,int sheetIndex)
+    {
+        var conflicts=new HashSet<int>();
+        var outside=new HashSet<int>();
+        var unverifiable=new HashSet<int>();
+        int pairs=0;
+        var sheet=result.Sheets.Single(x=>x.Index==sheetIndex);
+        var placements=sheet.Placements;
         var options=result.Options;
-        var bounds=new Bounds2D[source.Count];
-        for(int i=0;i<source.Count;i++)
+        var bounds=new Bounds2D[placements.Count];
+        var usable=new bool[placements.Count];
+        var cache=new Dictionary<int,Shape>();
+        for(int i=0;i<placements.Count;i++)
         {
             try
             {
-                var p=source[i];
-                bounds[i]=PlacementGeometry.PlacedCutBounds(p);
-                var b=bounds[i];
-                if(!double.IsFinite(p.OriginX)||!double.IsFinite(p.OriginY)||
+                var part=placements[i];
+                var b=PlacementGeometry.PlacedCutBounds(part);
+                bounds[i]=b;usable[i]=true;
+                if(part.SheetIndex!=sheetIndex ||
+                   !double.IsFinite(part.OriginX)||!double.IsFinite(part.OriginY)||
+                   !double.IsFinite(part.RotationDegrees)||
                    b.MinX<options.MarginMm-Tiny||b.MinY<options.MarginMm-Tiny||
                    b.MaxX>options.SheetWidthMm-options.MarginMm+Tiny||
                    b.MaxY>options.SheetHeightMm-options.MarginMm+Tiny)
-                    invalid.Add(i);
+                    outside.Add(i);
             }
-            catch{invalid.Add(i);}
+            catch(Exception ex) when(ex is InvalidDataException or ArgumentException or
+                OverflowException or InvalidOperationException)
+            {
+                unverifiable.Add(i);
+            }
         }
-        for(int i=0;i<source.Count;i++)
-        for(int j=i+1;j<source.Count;j++)
+        for(int i=0;i<placements.Count;i++)
         {
-            var a=bounds[i];var b=bounds[j];
-            double clearance=Math.Max(options.GapMm,ClearanceGuardMm);
-            if(a.MaxX+clearance<=b.MinX+Tiny||b.MaxX+clearance<=a.MinX+Tiny||
-               a.MaxY+clearance<=b.MinY+Tiny||b.MaxY+clearance<=a.MinY+Tiny)continue;
-            var probe=new NestingResult{Options=options};
-            var sh=new NestingSheet{Index=sheetIndex};
-            sh.Placements.Add(source[i]);sh.Placements.Add(source[j]);
-            probe.Sheets.Add(sh);
-            if(!Validate(probe,sheetIndex,out _))
-            {invalid.Add(i);invalid.Add(j);}
+            if(!usable[i])continue;
+            for(int j=i+1;j<placements.Count;j++)
+            {
+                if(!usable[j])continue;
+                var a=bounds[i];var b=bounds[j];
+                // Keep broad-phase behavior identical to the authoritative
+                // Validate() routine. In particular, a requested 8.00 mm gap
+                // is SAFE; do not turn all adjacent parts orange because the
+                // sampling guard is 0.03 mm.
+                double safeEnvelopeGap=Math.Max(options.GapMm,ClearanceGuardMm);
+                if(a.MaxX+safeEnvelopeGap<=b.MinX+Tiny ||
+                   b.MaxX+safeEnvelopeGap<=a.MinX+Tiny ||
+                   a.MaxY+safeEnvelopeGap<=b.MinY+Tiny ||
+                   b.MaxY+safeEnvelopeGap<=a.MinY+Tiny)
+                    continue;
+                double clearance=options.GapMm+ClearanceGuardMm;
+                if(a.MaxX+clearance<b.MinX||b.MaxX+clearance<a.MinX||
+                   a.MaxY+clearance<b.MinY||b.MaxY+clearance<a.MinY)
+                    continue;
+                try
+                {
+                    if(!cache.TryGetValue(i,out var first))
+                        cache[i]=first=Outline(placements[i]);
+                    if(!cache.TryGetValue(j,out var second))
+                        cache[j]=second=Outline(placements[j]);
+                    if((long)first.Edges.Count*second.Edges.Count>500000)
+                    {
+                        unverifiable.Add(i);unverifiable.Add(j);continue;
+                    }
+                    if(ShapesConflict(first,second,clearance))
+                    {
+                        conflicts.Add(i);conflicts.Add(j);pairs++;
+                    }
+                }
+                catch(Exception ex) when(ex is InvalidDataException or ArgumentException or
+                    OverflowException or InvalidOperationException)
+                {
+                    unverifiable.Add(i);unverifiable.Add(j);
+                }
+            }
         }
-        return invalid;
+        return new IssueReport(conflicts,outside,unverifiable,pairs);
     }
+
+    public static HashSet<int> FindInvalidPlacements(NestingResult result,int sheetIndex)=>
+        InspectIssues(result,sheetIndex).AllParts();
     private static Shape Outline(NestingPlacement p)
     {
         var edges=new List<Edge>();

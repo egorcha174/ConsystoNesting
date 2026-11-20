@@ -172,3 +172,18 @@ stock-edge remnant (at least 100 mm width), then compactness.
 Part-level opt-in to mirrored irregular NFP proposals is stored with
 each original .cnest source. Unauthorized parts remain unmirrored; no
 default automatic reflection. See docs/RELEASE-v0.1.6.md.
+
+## Consysto Nesting 0.1.7 — ALNS and conflict visuals
+
+- Active drag: red CUT contour, never a filled error rectangle.
+- Released overlap: both or all involved CUT contours stay orange
+  when the selection is cleared; they revert when the error is fixed.
+- Independent per-sheet issue inspection uses the same required-gap
+  broad phase as export validation, eliminating false orange warnings
+  for parts exactly 8 mm apart.
+- The optimizer now performs true fixed-layout partial repair with
+  adaptive operator selection: six destroy methods, five repair
+  methods, simulated-annealing acceptance of temporary worse valid
+  states, and a protected global best. Full rebuilds and the existing
+  genetic/NFP search remain available.
+- See docs/RELEASE-v0.1.7.md for behavior, tests and limitations.

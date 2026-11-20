@@ -86,37 +86,66 @@ public static class IrregularNestingOptimizer
         if(seedLayout!=null && seedLayout.Options==options &&
            seedLayout.TotalCount==count && LayoutSafety.ValidateAll(seedLayout,out _) &&
            (fallback==null||Score(seedLayout)<Score(fallback)))
-            fallback=seedLayout;        NestingResult? best=fallback;
+            fallback=seedLayout;
+        NestingResult? best=fallback;
         double bestScore=best==null?double.PositiveInfinity:Score(best);
-        int globalAttempts=0;
-        // Global order/rotation search is useful both to improve a one-sheet
-        // seed and to rescue a multi-sheet incumbent before expensive NFP.
+        int attempt=0;
         if(best!=null && count>=6 && settings.TimeLimitSeconds>=10)
         {
-            var budget=TimeSpan.FromSeconds(
-                Math.Min(28,Math.Max(2,settings.TimeLimitSeconds*.35)));
-            var global=GlobalNestingSearch.Refine(sources,options,best,budget,
-                p=>report?.Invoke(new IrregularNestingProgress(p.Evaluated,0,
-                    p.Sheets,totalArea/(Math.Max(1,p.Sheets)*
-                    options.SheetWidthMm*options.SheetHeightMm)*100,
-                    $"GA и перестройка групп: {p.Evaluated} вариантов, "+
-                    $"чистый остаток {p.LargestRemnantMm2/1e6:0.###} м²")),
-                cancellationToken);
-            if(Score(global.Layout)+1e-6<Score(best))
-                best=global.Layout;
-            globalAttempts=global.Evaluated;
+            // Use a bounded fraction for GA, and keep an independent budget
+            // for genuinely adaptive, partially frozen-layout ALNS.
+            double gaSeconds=Math.Min(16,Math.Max(2,
+                (settings.TimeLimitSeconds-stopwatch.Elapsed.TotalSeconds)*.28));
+            if(gaSeconds>1 && stopwatch.Elapsed.TotalSeconds+gaSeconds<
+               settings.TimeLimitSeconds)
+            {
+                var global=GlobalNestingSearch.Refine(sources,options,best,
+                    TimeSpan.FromSeconds(gaSeconds),
+                    p=>report?.Invoke(new IrregularNestingProgress(p.Evaluated,0,
+                        p.Sheets,totalArea/(Math.Max(1,p.Sheets)*
+                            options.SheetWidthMm*options.SheetHeightMm)*100,
+                        $"GA: {p.Evaluated} перестановок, "+
+                        $"остаток {p.LargestRemnantMm2/1e6:0.###} м²")),
+                    cancellationToken);
+                attempt+=global.Evaluated;
+                if(Score(global.Layout)+1e-6<bestScore)
+                {
+                    best=global.Layout;
+                    bestScore=Score(global.Layout);
+                }
+            }
+            double remaining=Math.Max(0,settings.TimeLimitSeconds-
+                stopwatch.Elapsed.TotalSeconds);
+            double alnsSeconds=Math.Min(30,remaining*
+                (best?.Sheets.Count==1?.9:.63));
+            if(alnsSeconds>.2 && best!=null)
+            {
+                var alns=AdaptiveAlnsSearch.Refine(sources,options,best,
+                    TimeSpan.FromSeconds(alnsSeconds),
+                    p=>report?.Invoke(new IrregularNestingProgress(p.Iterations,0,
+                        p.Sheets,totalArea/(Math.Max(1,p.Sheets)*
+                            options.SheetWidthMm*options.SheetHeightMm)*100,
+                        $"ALNS: {p.Iterations} перестроек, улучшений {p.Improvements}, "+
+                        $"остаток {p.LargestCleanRemnantMm2/1e6:0.###} м²")),
+                    cancellationToken);
+                attempt+=alns.Iterations;
+                if(Score(alns.Layout)+1e-6<bestScore)
+                {
+                    best=alns.Layout;
+                    bestScore=Score(alns.Layout);
+                }
+            }
         }
         if(best?.Sheets.Count==1)
         {
-            report?.Invoke(new IrregularNestingProgress(globalAttempts+1,0,1,
+            report?.Invoke(new IrregularNestingProgress(attempt,0,1,
                 Math.Round(totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,2),
-                "Найден и проверен один лист"));
+                "Проверенная однолистовая раскладка готова"));
             return new IrregularNestingOutcome(best,totalArea,
                 totalArea/(options.SheetWidthMm*options.SheetHeightMm)*100,
-                globalAttempts+1,shelfBaseline==null||Score(best)+1e-6<Score(shelfBaseline),
+                attempt,shelfBaseline==null||Score(best)+1e-6<Score(shelfBaseline),
                 shelfBaseline!=null&&ReferenceEquals(best,shelfBaseline));
-        }
-        int attempt=globalAttempts;        for(int trial=0;trial<settings.Trials;trial++)
+        }        for(int trial=0;trial<settings.Trials;trial++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if(stopwatch.Elapsed.TotalSeconds>=settings.TimeLimitSeconds&&attempt>0)break;

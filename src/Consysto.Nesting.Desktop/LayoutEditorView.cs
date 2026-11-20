@@ -67,12 +67,30 @@ internal sealed class LayoutEditorView:Panel
         Revalidate();
         Changed?.Invoke();Invalidate();
     }
+    public IReadOnlyCollection<int> ProblemIndices=>invalidParts.ToArray();
+    public IReadOnlyCollection<int> ConflictIndices=>conflictParts.ToArray();
+    private HashSet<int> conflictParts=new();
+
     public void Revalidate()
     {
-        CurrentValid=Data==null || (Sheet>=0&&Sheet<Data.Sheets.Count &&
-            LayoutSafety.Validate(Data,Sheet,out _));
-    }
-    private IReadOnlyList<PlacementSnapshot>? dragOriginal;
+        if(Data==null||Sheet<0||Sheet>=Data.Sheets.Count)
+        {
+            CurrentValid=Data==null;
+            invalidParts.Clear();conflictParts.Clear();
+            return;
+        }
+        CurrentValid=LayoutSafety.Validate(Data,Sheet,out _);
+        if(CurrentValid)
+        {
+            invalidParts.Clear();conflictParts.Clear();
+        }
+        else
+        {
+            var issues=LayoutSafety.InspectIssues(Data,Sheet);
+            conflictParts=new HashSet<int>(issues.Conflicting);
+            invalidParts=issues.AllParts();
+        }
+    }    private IReadOnlyList<PlacementSnapshot>? dragOriginal;
     private bool dragging,boxing,panning,addSelection;
     private Point dragStart,frameEnd,panStart;
     private double zoom=1,panX,panY;
@@ -407,7 +425,8 @@ internal sealed class LayoutEditorView:Panel
                 Notify?.Invoke(CurrentValid?
                     $"Перемещено деталей: {dragOriginal.Count}. Ctrl+Z — отмена.":
                     "Черновое пересечение оставлено: исправьте его до экспорта DXF.");
-            }            dragOriginal=null;dragSnapshot=null;Revalidate();Changed?.Invoke();Invalidate();
+            }
+            dragOriginal=null;dragSnapshot=null;Revalidate();Changed?.Invoke();Invalidate();
         }
     }
 
@@ -455,14 +474,10 @@ internal sealed class LayoutEditorView:Panel
             sheet.X,sheet.Y,sheet.Width,sheet.Height);
         var placements=Data.Sheets[Sheet].Placements;
         using var normalPen=new Pen(Color.FromArgb(30,87,120),1.35f);
-        using var selectedPen=new Pen(Color.FromArgb(0,110,192),2.2f);
-        using var invalidPen=new Pen(Color.FromArgb(207,44,56),2.5f);
-        using var engravePen=new Pen(Color.FromArgb(172,68,129),1.2f);
-        using var selectedFill=new SolidBrush(Color.FromArgb(35,20,126,207));
-        using var invalidFill=new SolidBrush(Color.FromArgb(50,217,59,59));
-        using var bboxPen=new Pen(Color.FromArgb(31,116,175),.8f)
-            {DashStyle=DashStyle.Dash};
-        for(int i=0;i<placements.Count;i++)
+        using var selectedPen=new Pen(Color.FromArgb(122,55,201),2.2f);
+        using var draggingPen=new Pen(Color.FromArgb(220,41,50),2.7f);
+        using var conflictPen=new Pen(Color.FromArgb(238,137,21),2.45f);
+        using var engravePen=new Pen(Color.FromArgb(172,68,129),1.2f);        for(int i=0;i<placements.Count;i++)
         {
             var placement=placements[i];
             var b=PlacementGeometry.PlacedCutBounds(placement);
@@ -471,17 +486,19 @@ internal sealed class LayoutEditorView:Panel
                 (float)(x0+b.MaxX*scale),
                 (float)(y0+(o.SheetHeightMm-b.MinY)*scale));
             bool chosen=selected.Contains(i);
-            bool bad=invalidParts.Contains(i)||(!CurrentValid&&dragging&&chosen);
-            if(chosen)
-            {
-                g.FillRectangle(bad?invalidFill:selectedFill,rect);
-                g.DrawRectangle(bad?invalidPen:bboxPen,rect.X,rect.Y,rect.Width,rect.Height);
-            }
-            foreach(var edge in PlacementGeometry.OnSheet(placement).Where(x=>x.Layer is "CUT" or "ENGRAVE"))
+            bool activeDrag=dragging&&chosen;
+            bool problem=invalidParts.Contains(i);
+            // Color priority: actively dragged CUT contour = red;
+            // any unresolved conflict or boundary violation = orange,
+            // even if the user clicked empty space and deselected everything.
+            // There is deliberately NO semi-transparent fill or bounding box.
+            foreach(var edge in PlacementGeometry.OnSheet(placement)
+                .Where(x=>x.Layer is "CUT" or "ENGRAVE"))
             {
                 var pen=edge.Layer=="ENGRAVE"?engravePen:
-                    bad?invalidPen:chosen?selectedPen:normalPen;
-                if(edge.Kind==ElementKind.Line)
+                    activeDrag?draggingPen:
+                    problem?conflictPen:
+                    chosen?selectedPen:normalPen;                if(edge.Kind==ElementKind.Line)
                 {
                     g.DrawLine(pen,Point(edge.X,edge.Y),Point(edge.X2,edge.Y2));
                     continue;
@@ -504,7 +521,7 @@ internal sealed class LayoutEditorView:Panel
                 TextRenderer.DrawText(g,label,Font,
                     new Rectangle((int)rect.Left,(int)Math.Max(27,rect.Top-23),
                         Math.Max(90,(int)rect.Width),23),
-                    bad?Color.Firebrick:Color.FromArgb(11,82,140),
+                    activeDrag?Color.Firebrick:problem?Color.DarkOrange:Color.FromArgb(80,42,145),
                     TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine);
             }
         }
