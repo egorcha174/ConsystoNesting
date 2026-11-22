@@ -21,7 +21,7 @@ public static class NestingProjectStore
     };
     private sealed record Source(string RelativePath,string Sha256,int Quantity,
         string Material,double ThicknessMm,Dictionary<string,LayerOperation> LayerMap,bool AllowAutoMirror=false);
-    private sealed record Placement(int SourceIndex,int Instance,double X,double Y,double Angle,bool Mirrored=false);
+    private sealed record Placement(int SourceIndex,int Instance,double X,double Y,double Angle,bool Mirrored=false,Guid? Id=null);
     private sealed record Sheet(int Index,List<Placement> Placements);
     private sealed record Document(int Version,NestingOptions Options,
         List<Source> Sources,List<Sheet> Sheets,bool Draft=false);
@@ -55,7 +55,7 @@ public static class NestingProjectStore
                 int index=-1;
                 for(int i=0;i<parts.Count;i++)if(ReferenceEquals(parts[i],p.Part)){index=i;break;}
                 if(index<0)throw new InvalidDataException("Раскладка содержит неизвестную деталь.");
-                list.Add(new Placement(index,p.Instance,p.OriginX,p.OriginY,p.RotationDegrees,p.Mirrored));
+                list.Add(new Placement(index,p.Instance,p.OriginX,p.OriginY,p.RotationDegrees,p.Mirrored,p.Id));
             }
             placements.Add(new Sheet(sheet.Index,list));
         }
@@ -110,6 +110,7 @@ public static class NestingProjectStore
         }
         var result=new NestingResult{Options=d.Options};
         int total=0;
+        var ids=new HashSet<Guid>();
         for(int i=0;i<d.Sheets.Count;i++)
         {
             var saved=d.Sheets[i];
@@ -126,8 +127,11 @@ public static class NestingProjectStore
                    !double.IsFinite(entry.Angle)||Math.Abs(entry.X)>1e8||
                    Math.Abs(entry.Y)>1e8)
                     throw new InvalidDataException("Недопустимые координаты в проекте.");
+                var id=entry.Id is { } savedId&&savedId!=Guid.Empty?savedId:Guid.NewGuid();
+                if(!ids.Add(id))
+                    throw new InvalidDataException("Повторяющийся идентификатор размещения в проекте.");
                 sheet.Placements.Add(new NestingPlacement(parts[entry.SourceIndex],entry.Instance,
-                    entry.X,entry.Y,i,entry.Angle,entry.Mirrored));
+                    entry.X,entry.Y,i,entry.Angle,entry.Mirrored){Id=id});
             }
             result.Sheets.Add(sheet);
         }

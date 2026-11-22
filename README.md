@@ -216,3 +216,30 @@ new repair stage can shift an entire frame and insert a previously
 blocking part into its opening. Strict geometry validation and
 per-part mirror permissions remain mandatory. See
 docs/RELEASE-v0.1.10.md for tests and current limits.
+
+## 0.1.11 (work in progress) — command layer and read-only MCP bridge
+
+The editable layout now has a single owner, `LayoutSession` in
+`Consysto.Nesting.Core`: domain commands, stable placement ids, a
+deterministic `RevisionId` and an operation journal with quality
+metrics before and after each finished action. The desktop canvas
+delegates every move, rotation, mirror, alignment, distribution,
+sheet transfer, cut/paste and undo to it; the optimizer records
+accepted and rejected attempts.
+
+A separate `Consysto.Nesting.Mcp` process exposes the live layout to
+an MCP client over a per-user named pipe: `get_session`,
+`get_geometry`, `get_conflicts`, `get_history`, `evaluate_layout`.
+It is strictly read-only and never drives the user interface;
+`get_conflicts` distinguishes real material overlap from a gap below
+the requested clearance.
+
+Experiments run on a private copy inside the window: `experiment_create`,
+`experiment_move/rotate/mirror/set_placement`, `experiment_evaluate`,
+`experiment_discard`, then `propose_experiment` with the revision the
+experiment was computed on. While a proposal waits, the canvas is
+locked in review mode and shows a yellow bar; the layout changes only
+when the operator presses «Применить». The apply is refused as stale if
+the operator edited the layout after the proposal arrived. There is no
+bridge operation to apply a proposal — only the window can. See
+docs/MCP-BRIDGE.md.

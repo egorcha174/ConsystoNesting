@@ -181,6 +181,109 @@ public static class LayoutSafety
 
     public static HashSet<int> FindInvalidPlacements(NestingResult result,int sheetIndex)=>
         InspectIssues(result,sheetIndex).AllParts();
+
+    /// <summary>One machine-readable conflict for MCP and diagnostics. Kind is
+    /// overlap, gap, outside, unverifiable or options. IndexB is -1 for
+    /// single-placement issues.</summary>
+    public sealed record LayoutConflict(string Kind,int SheetIndex,int IndexA,int IndexB,
+        string? PartA,string? PartB,string Reason);
+
+    /// <summary>Pair-level conflict report. Unlike InspectIssues this keeps the
+    /// distinction between actual material overlap and a gap below the
+    /// requested clearance, and returns every conflicting pair.</summary>
+    public static IReadOnlyList<LayoutConflict> InspectDetails(NestingResult result)
+    {
+        var conflicts=new List<LayoutConflict>();
+        var options=result.Options;
+        if(!double.IsFinite(options.SheetWidthMm)||!double.IsFinite(options.SheetHeightMm)||
+           options.SheetWidthMm<=0||options.SheetHeightMm<=0||!double.IsFinite(options.MarginMm)||
+           !double.IsFinite(options.GapMm)||options.MarginMm<0||options.GapMm<0)
+        {
+            conflicts.Add(new LayoutConflict("options",-1,-1,-1,null,null,
+                "Недопустимые параметры листа."));
+            return conflicts;
+        }
+        foreach(var sheet in result.Sheets)
+        {
+            var placements=sheet.Placements;
+            var bounds=new Bounds2D[placements.Count];
+            var usable=new bool[placements.Count];
+            var cache=new Dictionary<int,Shape>();
+            for(int i=0;i<placements.Count;i++)
+            {
+                var p=placements[i];
+                try
+                {
+                    var b=PlacementGeometry.PlacedCutBounds(p);
+                    bounds[i]=b;usable[i]=true;
+                    if(p.SheetIndex!=sheet.Index||!double.IsFinite(p.OriginX)||
+                       !double.IsFinite(p.OriginY)||!double.IsFinite(p.RotationDegrees)||
+                       b.MinX<options.MarginMm-Tiny||b.MinY<options.MarginMm-Tiny||
+                       b.MaxX>options.SheetWidthMm-options.MarginMm+Tiny||
+                       b.MaxY>options.SheetHeightMm-options.MarginMm+Tiny)
+                        conflicts.Add(new LayoutConflict("outside",sheet.Index,i,-1,
+                            p.Part.Name,null,"Деталь выходит за полезную площадь листа."));
+                }
+                catch(Exception ex) when(ex is InvalidDataException or ArgumentException or
+                    OverflowException or InvalidOperationException)
+                {
+                    conflicts.Add(new LayoutConflict("unverifiable",sheet.Index,i,-1,
+                        p.Part.Name,null,"Контур не удалось проверить: "+ex.Message));
+                }
+            }
+            for(int i=0;i<placements.Count;i++)
+            {
+                if(!usable[i])continue;
+                for(int j=i+1;j<placements.Count;j++)
+                {
+                    if(!usable[j])continue;
+                    var a=bounds[i];var b=bounds[j];
+                    double safeEnvelopeGap=Math.Max(options.GapMm,ClearanceGuardMm);
+                    if(a.MaxX+safeEnvelopeGap<=b.MinX+Tiny||b.MaxX+safeEnvelopeGap<=a.MinX+Tiny||
+                       a.MaxY+safeEnvelopeGap<=b.MinY+Tiny||b.MaxY+safeEnvelopeGap<=a.MinY+Tiny)
+                        continue;
+                    double clearance=options.GapMm+ClearanceGuardMm;
+                    if(a.MaxX+clearance<b.MinX||b.MaxX+clearance<a.MinX||
+                       a.MaxY+clearance<b.MinY||b.MaxY+clearance<a.MinY)
+                        continue;
+                    try
+                    {
+                        if(!cache.TryGetValue(i,out var first))
+                            cache[i]=first=Outline(placements[i]);
+                        if(!cache.TryGetValue(j,out var second))
+                            cache[j]=second=Outline(placements[j]);
+                        if((long)first.Edges.Count*second.Edges.Count>500000)
+                        {
+                            conflicts.Add(new LayoutConflict("unverifiable",sheet.Index,i,j,
+                                placements[i].Part.Name,placements[j].Part.Name,
+                                "Слишком сложные соседние контуры для точной проверки."));
+                            continue;
+                        }
+                        if(ShapesConflict(first,second,ClearanceGuardMm))
+                        {
+                            conflicts.Add(new LayoutConflict("overlap",sheet.Index,i,j,
+                                placements[i].Part.Name,placements[j].Part.Name,
+                                "Контуры материала пересекаются."));
+                            continue;
+                        }
+                        if(ShapesConflict(first,second,clearance))
+                            conflicts.Add(new LayoutConflict("gap",sheet.Index,i,j,
+                                placements[i].Part.Name,placements[j].Part.Name,
+                                $"Зазор меньше {options.GapMm:0.###} мм."));
+                    }
+                    catch(Exception ex) when(ex is InvalidDataException or ArgumentException or
+                        OverflowException or InvalidOperationException)
+                    {
+                        conflicts.Add(new LayoutConflict("unverifiable",sheet.Index,i,j,
+                            placements[i].Part.Name,placements[j].Part.Name,
+                            "Проверка пары невозможна: "+ex.Message));
+                    }
+                }
+            }
+        }
+        return conflicts;
+    }
+
     private static Shape Outline(NestingPlacement p)
     {
         var edges=new List<Edge>();

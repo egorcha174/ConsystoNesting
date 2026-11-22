@@ -7,6 +7,7 @@
 3. **CAD discovery**: read-only inventory, independent of native geometry extraction. Detection distinguishes 'installed' and 'COM registered' from 'tested and ready'. No native bridge is marked ready until an actual export can be verified.
 4. **Future CAD bridges**: separate processes for Inventor, SolidWorks and KOMPAS. Use the installed vendor API; probe supported version, license capabilities and real flat-pattern extraction on a temporary copy, then communicate normalized part contours and metadata over a versioned local IPC protocol. No CAD should be launched at app startup.
 5. **Future nesting optimizer**: swappable algorithm interface. Validate open-source licenses and performance. Use polygon approximations only inside the optimizer; retain original arcs and exact geometries in manufacturing DXF. Independent collision, gap and bounds validation required after optimizer output.
+6. **Command layer and agent access**: the editable layout has one owner (`LayoutSession` in Core) with stable placement ids, a deterministic revision and an operation journal. UI, optimizer and external agents call the same domain commands. A separate MCP process reads the live session over a per-user named pipe; it never drives the user interface. Experiments run on a private copy; a proposal reaches the operator as a pending bar in the window, and the layout changes only after the operator presses Apply — the apply is re-checked against the revision and refused when the layout has changed since.
 
 ## Safety rules
 

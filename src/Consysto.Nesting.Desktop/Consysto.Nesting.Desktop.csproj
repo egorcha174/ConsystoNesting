@@ -1,7 +1,7 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType><TargetFramework>net8.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms><Version>0.1.10</Version><FileVersion>0.1.10.0</FileVersion><AssemblyVersion>0.1.10.0</AssemblyVersion><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms><Version>0.1.11</Version><FileVersion>0.1.11.0</FileVersion><AssemblyVersion>0.1.11.0</AssemblyVersion><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="..\Consysto.Nesting.Core\Consysto.Nesting.Core.csproj" /></ItemGroup>
+  <ItemGroup><ProjectReference Include="..\Consysto.Nesting.Core\Consysto.Nesting.Core.csproj" /><ProjectReference Include="..\Consysto.Nesting.Ipc\Consysto.Nesting.Ipc.csproj" /></ItemGroup>
 </Project>

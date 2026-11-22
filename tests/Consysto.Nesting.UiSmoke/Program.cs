@@ -67,7 +67,8 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(async()=>
         if(count!=1)throw new Exception($"Expected 1 imported part but got {count}");
         if(!mappingShown)throw new Exception("Layer dialog was never shown");
         type.GetMethod("Calculate",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,null);
-        var layout=(NestingResult?)type.GetField("result",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form);
+        var session=(LayoutSession)type.GetField("session",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
+        var layout=session.Layout;
         if(layout==null || layout.TotalCount!=1 || layout.Sheets.Count!=1)
             throw new Exception("Imported part not placed by UI Calculate workflow");
         var mirrorPermission=(CheckBox)type.GetField("autoMirrorCheckbox",
@@ -350,10 +351,10 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         if(conflicting.Count!=0 || !LayoutSafety.ValidateAll(layout,out _))
             throw new Exception("Undo failed to clear both orange conflict contours");
         Console.WriteLine("PASS: undo restores clean geometry and clears conflict colors");
-        type.GetField("result",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(form,null);
+        session.ClearLayout("test","UI smoke reset");
         var optimize=(Task)type.GetMethod("OptimizeAsync",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,null)!;
         await optimize;
-        var optimized=(NestingResult?)type.GetField("result",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form);
+        var optimized=session.Layout;
         if(optimized==null||optimized.TotalCount!=1||!LayoutSafety.ValidateAll(optimized,out _))
             throw new Exception("New NFP action from UI did not return safe layout");
         Console.WriteLine("PASS: UI asynchronous NFP OptimizeAsync returns valid layout");

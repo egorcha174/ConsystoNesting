@@ -128,6 +128,171 @@ try
     cs.Placements.Add(new NestingPlacement(concave,1,5,5,0));
     cs.Placements.Add(new NestingPlacement(small,1,45,45,0));
     Check(LayoutSafety.ValidateAll(concaveResult,out _),"valid interlocking concave footprints allowed despite bounding-box overlap");
+
+    // Command layer: stable placement ids, deterministic revision, journal and
+    // pair-level conflict classification used by the local MCP bridge.
+    var sessionParts=new List<PartDefinition>{
+        rectangle with{Quantity=1},small with{Quantity=1}};
+    var sessionMaps=new List<Dictionary<string,LayerOperation>>{
+        new(StringComparer.OrdinalIgnoreCase){["CUT"]=LayerOperation.Cut},
+        new(StringComparer.OrdinalIgnoreCase){["CUT"]=LayerOperation.Cut}};
+    var sessionLayout=new NestingResult{Options=new NestingOptions(240,150,5,5)};
+    var sessionSheet=new NestingSheet{Index=0};sessionLayout.Sheets.Add(sessionSheet);
+    sessionSheet.Placements.Add(new NestingPlacement(sessionParts[0],1,5,5,0));
+    sessionSheet.Placements.Add(new NestingPlacement(sessionParts[1],1,115,5,0));
+    var session=new LayoutSession();
+    session.LoadProject(sessionParts,sessionMaps,sessionLayout,"smoke");
+    var idA=sessionSheet.Placements[0].Id;
+    var idB=sessionSheet.Placements[1].Id;
+    Check(idA!=Guid.Empty&&idB!=Guid.Empty&&idA!=idB,"placements receive distinct stable ids");
+    var moved=sessionSheet.Placements[0] with{OriginX=50};
+    Check(moved.Id==idA,"a placement transform keeps its stable id");
+    var revision0=session.RevisionId;
+    Check(revision0==session.RevisionId,"revision is deterministic for identical state");
+    Check(session.Move(0,new[]{0},0,10).Ok,"session accepts a valid move command");
+    var revision1=session.RevisionId;
+    Check(revision1!=revision0,"a successful move changes the revision");
+    var moveRecord=session.Journal[^1];
+    Check(moveRecord.Kind=="move"&&moveRecord.PlacementIds.Count==1&&
+        moveRecord.PlacementIds[0]==idA,"journal records the move with the placement id");
+    Check(moveRecord.MetricsBefore.Sheets==1&&moveRecord.MetricsAfter.Sheets==1&&
+        moveRecord.ValidAfter,"journal stores metrics before and after the move");
+    Check(session.Move(0,Array.Empty<int>(),1,0).Ok==false,"an empty selection is rejected");
+    Check(session.RevisionId==revision1&&session.Journal[^1]==moveRecord,
+        "a rejected command changes neither revision nor journal");
+    Check(session.Move(0,new[]{0},0,-10).Ok&&session.RevisionId==revision0,
+        "returning to the original positions restores the revision");
+    var undoRecord=session.Journal[^1];
+    Check(undoRecord.RevisionAfter==revision0&&undoRecord.RevisionBefore==revision1,
+        "journal keeps both revisions of the undoable step");
+    var transferIds=new[]{idB};
+    Check(session.CreateSheet()==1,"session can add a sheet");
+    Check(session.Transfer(0,new[]{1},1).Ok,"session moves a placement to another sheet");
+    var targetSheet=sessionLayout.Sheets.Single(s=>s.Index==1);
+    Check(targetSheet.Placements.Count==1&&targetSheet.Placements[0].Id==idB&&
+        targetSheet.Placements[0].SheetIndex==1,"transfer keeps the placement id and sheet index");
+    var history=LayoutSnapshot.History(session,10);
+    Check(history.Entries.Count==Math.Min(10,session.Journal.Count)&&
+        history.RevisionId==session.RevisionId,"history snapshot matches the live journal");
+    var evaluate=LayoutSnapshot.Evaluate(session);
+    Check(evaluate!=null&&evaluate.Sheets==2&&evaluate.TotalCount==2&&
+        evaluate.CutLengthMm>0,"evaluation reports sheets, pieces and cut length");
+    var info=LayoutSnapshot.Session(session,"smoke","0.0.0",1);
+    Check(info.Placements.Count==2&&info.Placements.All(p=>p.Id.Length==32)&&
+        info.Valid,"session snapshot exposes ids and validation");
+    var geometry=LayoutSnapshot.Geometry(session,0,0.5,200);
+    Check(geometry.RevisionId==session.RevisionId&&geometry.Parts.Count==1&&
+        geometry.Parts[0].Contours.Count>=4&&geometry.Parts[0].CutLengthMm>0,
+        "geometry snapshot samples exact part contours");
+
+    // Conflict classification: overlap is not the same as a too small gap.
+    NestingResult Pair(double smallX)
+    {
+        var r=new NestingResult{Options=new NestingOptions(240,150,5,5)};
+        var sh=new NestingSheet{Index=0};r.Sheets.Add(sh);
+        sh.Placements.Add(new NestingPlacement(rectangle,1,5,5,0));
+        sh.Placements.Add(new NestingPlacement(small,1,smallX,5,0));
+        return r;
+    }
+    Check(LayoutSafety.InspectDetails(Pair(115)).Count==0,"10 mm separation reports no conflicts");
+    var gapConflict=LayoutSafety.InspectDetails(Pair(109));
+    Check(gapConflict.Count==1&&gapConflict[0].Kind=="gap"&&gapConflict[0].IndexB==1,
+        "a 4 mm gap is reported as gap, not overlap");
+    var overlapConflict=LayoutSafety.InspectDetails(Pair(95));
+    Check(overlapConflict.Count==1&&overlapConflict[0].Kind=="overlap",
+        "actual material intersection is reported as overlap");
+    var outsideConflict=LayoutSafety.InspectDetails(Pair(230));
+    Check(outsideConflict.Any(c=>c.Kind=="outside"&&c.IndexA==1&&c.IndexB==-1),
+        "a part outside the usable sheet is reported separately");
+    Check(!LayoutSafety.ValidateAll(Pair(109),out _)&&LayoutSafety.ValidateAll(Pair(115),out _),
+        "conflict details agree with the export guard");
+
+    // Workspace: experiment copy, revision-checked proposal, operator decision.
+    var workspaceLayout=new NestingResult{Options=new NestingOptions(240,150,5,5)};
+    var workspaceSheet=new NestingSheet{Index=0};workspaceLayout.Sheets.Add(workspaceSheet);
+    workspaceSheet.Placements.Add(new NestingPlacement(sessionParts[0],1,5,5,0));
+    workspaceSheet.Placements.Add(new NestingPlacement(sessionParts[1],1,115,5,0));
+    var workspace=new LayoutWorkspace();
+    workspace.Session.LoadProject(sessionParts,sessionMaps,workspaceLayout,"smoke");
+    var liveRevision=workspace.Session.RevisionId;
+    var experiment=workspace.CreateExperiment();
+    var moving=workspace.Session.Layout!.Sheets[0].Placements[1].Id;
+    Check(experiment.Revision==liveRevision,"an experiment copy starts at the live revision");
+    Check(workspace.Session.Layout.Sheets[0].Placements[1].OriginX==115,
+        "creating a copy does not touch the live layout");
+    Check(experiment.Move(new[]{moving},0,10).Ok,"experiment accepts a move");
+    Check(experiment.Layout.Sheets[0].Placements[1].OriginY==15&&
+        workspace.Session.Layout.Sheets[0].Placements[1].OriginY==5,
+        "the move happened only in the copy");
+    Check(experiment.Move(new[]{Guid.NewGuid()},1,1).Ok==false,
+        "an unknown placement id is rejected");
+    var proposal=workspace.Session.Layout!.Sheets[0].Placements[0].Id;
+    var forbidden=new NestingResult{Options=experiment.Layout.Options};
+    var forbiddenSheet=new NestingSheet{Index=0};forbidden.Sheets.Add(forbiddenSheet);
+    forbiddenSheet.Placements.Add(new NestingPlacement(sessionParts[0],1,5,5,0));
+    forbiddenSheet.Placements.Add(new NestingPlacement(sessionParts[1],1,101,5,0));
+    foreach(var placed in experiment.Layout.Sheets[0].Placements)forbiddenSheet.Placements.Add(placed);
+    var badExperiment=workspace.CreateExperiment();
+    badExperiment.Layout.Sheets.Clear();
+    foreach(var sheet in forbidden.Sheets)badExperiment.Layout.Sheets.Add(sheet);
+    var stale=workspace.Session.RevisionId;
+    var proposeBad=workspace.Propose(badExperiment.Id,stale,"broken");
+    Check(!proposeBad.Ok&&workspace.Pending==null,
+        "an invalid proposal is refused before the operator sees it");
+    var wrongRevision=workspace.Propose(experiment.Id,"0000000000000000",null);
+    Check(!wrongRevision.Ok&&workspace.Pending==null,
+        "a proposal is refused when the stated revision does not match");
+    var propose=workspace.Propose(experiment.Id,liveRevision,"соединить группы");
+    Check(propose.Ok&&workspace.Pending!=null&&
+        workspace.Pending.ExperimentId==experiment.Id,
+        "a valid proposal waits for the operator");
+    Check(workspace.Propose(experiment.Id,liveRevision,null).Ok==false,
+        "a second proposal is refused while one is pending");
+    Check(workspace.Session.Layout.Sheets[0].Placements[1].OriginY==5,
+        "the live layout still has original coordinates while pending");
+    var rejected=workspace.Session.Layout;
+    workspace.RejectPending("не нравится");
+    Check(workspace.Pending==null&&ReferenceEquals(workspace.Session.Layout,rejected)&&
+        !workspace.Experiments.Any(e=>e.Id==experiment.Id),
+        "rejecting keeps the layout and drops the experiment");
+    var rejectRecord=workspace.Session.Journal[^1];
+    Check(rejectRecord.Kind=="experiment-reject"&&!rejectRecord.Accepted,
+        "a rejected proposal is journaled");
+    var experiment2=workspace.CreateExperiment();
+    Check(experiment2.Move(new[]{moving},0,10).Ok,"a fresh experiment accepts a move");
+    var applyRevision=workspace.Session.RevisionId;
+    Check(workspace.Propose(experiment2.Id,applyRevision,"теснее").Ok,
+        "a second proposal is accepted by the operator flow");
+    var applied=workspace.ApplyPending();
+    Check(applied.Ok&&workspace.Session.Layout.Sheets[0].Placements[1].OriginY==15,
+        "applying moves the live layout");
+    Check(workspace.Pending==null,"applying clears the pending proposal");
+    var applyRecord=workspace.Session.Journal[^1];
+    Check(applyRecord.Kind=="experiment-apply"&&applyRecord.Accepted&&
+        applyRecord.PlacementIds.Contains(moving),
+        "applying is journaled with the changed placement ids");
+    Check(!workspace.Experiments.Any(e=>e.Id==experiment2.Id),
+        "the applied experiment copy is discarded");
+    Check(!LayoutSafety.ValidateAll(workspace.Session.Layout,out _)==false,
+        "the applied layout remains export-safe");
+    // Stale apply: the operator changed the layout after the proposal arrived.
+    var experiment3=workspace.CreateExperiment();
+    Check(experiment3.Move(new[]{moving},5,5).Ok,"third experiment moves");
+    Check(workspace.Propose(experiment3.Id,workspace.Session.RevisionId,null).Ok,
+        "third proposal is pending");
+    workspace.Session.Move(0,new[]{0},3,3);
+    var staleApply=workspace.ApplyPending();
+    Check(!staleApply.Ok&&workspace.Pending==null,
+        "an apply after an operator edit is refused as stale");
+    Check(workspace.Session.Layout.Sheets[0].Placements[1].OriginY==15&&
+        workspace.Session.Layout.Sheets[0].Placements[0].OriginX==8,
+        "the stale apply changed nothing except the operator's own edit");
+    var staleRecord=workspace.Session.Journal[^1];
+    Check(staleRecord.Kind=="experiment-stale",
+        "a stale apply is journaled without changes");
+    Check(LayoutSession.ComputeRevision(workspace.Session.Parts,
+        workspace.Session.Layout)==workspace.Session.RevisionId,
+        "revision computation is stable for an arbitrary state");
     var rotatedSingle=new NestingResult{Options=new NestingOptions(240,240,5,5)};
     var rs=new NestingSheet{Index=0};rotatedSingle.Sheets.Add(rs);
     rs.Placements.Add(new NestingPlacement(rectangle,1,70,70,0,37));
@@ -963,6 +1128,11 @@ if(args.Length>0)
             if(restored.Layout.TotalCount!=accepted.Sum(p=>p.Quantity) ||
                !LayoutSafety.ValidateAll(restored.Layout,out _))
                 throw new Exception("Saved one-sheet project did not reopen correctly");
+            var savedIds=bestLayout.Sheets.SelectMany(s=>s.Placements).Select(p=>p.Id).ToArray();
+            var loadedIds=restored.Layout.Sheets.SelectMany(s=>s.Placements).Select(p=>p.Id).ToArray();
+            if(savedIds.Length!=loadedIds.Length||!savedIds.ToHashSet().SetEquals(loadedIds))
+                throw new Exception("Stable placement ids were not preserved by .cnest");
+            Console.WriteLine("Placement ids preserved by .cnest: "+loadedIds.Length);
             Console.WriteLine("DEMO DXF: "+basePath+".dxf");
             Console.WriteLine("DEMO CNEST: "+basePath+".cnest");
         }

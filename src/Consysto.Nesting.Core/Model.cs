@@ -15,7 +15,13 @@ public readonly record struct Bounds2D(double MinX, double MinY, double MaxX, do
 public sealed record NestingOptions(double SheetWidthMm, double SheetHeightMm,
     double GapMm, double MarginMm);
 public sealed record NestingPlacement(PartDefinition Part, int Instance,
-    double OriginX, double OriginY, int SheetIndex, double RotationDegrees = 0, bool Mirrored = false);
+    double OriginX, double OriginY, int SheetIndex, double RotationDegrees = 0, bool Mirrored = false)
+{
+    /// <summary>Stable identity of this placed instance. Every `with` transform
+    /// preserves it, so UI, optimizer and MCP can address the same placement
+    /// even after it moves between sheets.</summary>
+    public Guid Id { get; init; } = Guid.NewGuid();
+}
 public sealed class NestingSheet
 {
     public int Index { get; init; }

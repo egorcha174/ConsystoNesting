@@ -1,0 +1,260 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Consysto.Nesting.Core;
+
+public sealed record LayoutCommandResult(bool Ok,string Reason)
+{
+    public static LayoutCommandResult Success { get; } = new(true,"");
+    public static LayoutCommandResult Fail(string reason)=>new(false,reason);
+}
+
+/// <summary>One completed, meaningful layout operation. Mouse movement is not
+/// recorded; only finished actions with their before/after metrics are.</summary>
+public sealed record LayoutOperationRecord(
+    int Sequence,DateTimeOffset AtUtc,string Kind,string Description,
+    IReadOnlyList<Guid> PlacementIds,string RevisionBefore,string RevisionAfter,
+    NestingQualityMetrics MetricsBefore,NestingQualityMetrics MetricsAfter,
+    bool ValidAfter,bool Accepted,string? Note);
+
+public readonly record struct LayoutStateStamp(string Revision,NestingQualityMetrics Metrics);
+
+/// <summary>Single owner of the editable layout state. The desktop window, the
+/// optimizer and the MCP bridge all go through these commands instead of
+/// mutating placements on their own. Every successful command is journaled
+/// with stable placement ids, revisions and quality metrics.</summary>
+public sealed class LayoutSession
+{
+    public const int MaxJournalEntries=5000;
+    private readonly List<LayoutOperationRecord> journal=new();
+    private int sequence;
+
+    public List<PartDefinition> Parts { get; }=new();
+    public List<Dictionary<string,LayerOperation>> LayerMaps { get; }=new();
+    public NestingResult? Layout { get; private set; }
+    public IReadOnlyList<LayoutOperationRecord> Journal=>journal;
+
+    public int ExpectedCount=>Parts.Sum(p=>p.Quantity);
+    public int TotalCount=>Layout?.TotalCount??0;
+
+    public LayoutStateStamp Stamp()=>new(RevisionId,CurrentMetrics());
+
+    /// <summary>Deterministic fingerprint of the complete layout state. Used to
+    /// reject applying an experiment to a layout the operator has changed.</summary>
+    public string RevisionId=>ComputeRevision(Parts,Layout);
+
+    private NestingQualityMetrics CurrentMetrics()=>Layout==null
+        ?new NestingQualityMetrics(0,0,0,0,0):NestingQuality.Measure(Layout);
+
+    public void AdoptLayout(NestingResult layout,string kind,string description,
+        bool accepted=true,string? note=null,IReadOnlyCollection<Guid>? placementIds=null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        var before=Stamp();
+        Layout=layout;
+        Record(kind,description,placementIds??Array.Empty<Guid>(),before,accepted,note);
+    }
+
+    /// <summary>Drops the layout (import, quantity or sheet-parameter change).
+    /// Source parts are kept.</summary>
+    public void ClearLayout(string kind,string description)
+    {
+        var before=Stamp();
+        Layout=null;
+        Record(kind,description,Array.Empty<Guid>(),before,true,null);
+    }
+
+    public void LoadProject(IReadOnlyList<PartDefinition> parts,
+        IReadOnlyList<Dictionary<string,LayerOperation>> layerMaps,
+        NestingResult layout,string description)
+    {
+        var before=Stamp();
+        Parts.Clear();Parts.AddRange(parts);
+        LayerMaps.Clear();LayerMaps.AddRange(layerMaps);
+        Layout=layout;
+        Record("project-open",description,Array.Empty<Guid>(),before,true,null);
+    }
+
+    public void ClearAll(string description)
+    {
+        var before=Stamp();
+        Parts.Clear();LayerMaps.Clear();Layout=null;
+        Record("clear",description,Array.Empty<Guid>(),before,true,null);
+    }
+
+    /// <summary>Records an operation performed outside this class (drag preview,
+    /// clipboard, undo) so the journal stays complete.</summary>
+    public void RecordChange(string kind,string description,IEnumerable<Guid> placementIds,
+        LayoutStateStamp before,bool accepted=true,string? note=null)
+        =>Record(kind,description,placementIds,before,accepted,note);
+
+    /// <summary>Records a search attempt that did not change the layout.</summary>
+    public void RecordAttempt(string kind,string description,bool accepted,string? note=null)
+        =>Record(kind,description,Array.Empty<Guid>(),Stamp(),accepted,note);
+
+    public LayoutCommandResult Move(int sheetIndex,IReadOnlyCollection<int> indices,
+        double deltaX,double deltaY,bool allowDraft=true)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(indices.Count==0)return LayoutCommandResult.Fail("Нет выбранных деталей.");
+        var before=Stamp();
+        var ids=IdsAt(sheetIndex,indices);
+        if(!LayoutGroupCommands.Translate(Layout,sheetIndex,indices,deltaX,deltaY,
+            out var reason,out _,allowDraft))
+            return LayoutCommandResult.Fail(reason);
+        Record("move",$"Сдвиг {indices.Count} дет.: X={Fmt(deltaX)}, Y={Fmt(deltaY)} мм",
+            ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    public LayoutCommandResult Rotate(int sheetIndex,IReadOnlyCollection<int> indices,
+        double degrees,bool individually=false,bool allowDraft=true)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(indices.Count==0)return LayoutCommandResult.Fail("Нет выбранных деталей.");
+        var before=Stamp();
+        var ids=IdsAt(sheetIndex,indices);
+        if(!LayoutGroupCommands.Rotate(Layout,sheetIndex,indices,degrees,
+            indices.Count>1&&!individually,out var reason,out _,allowDraft))
+            return LayoutCommandResult.Fail(reason);
+        Record("rotate",$"Поворот {indices.Count} дет. на {Fmt(degrees)}°",ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    public LayoutCommandResult Mirror(int sheetIndex,IReadOnlyCollection<int> indices,
+        bool allowDraft=true)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(indices.Count==0)return LayoutCommandResult.Fail("Нет выбранных деталей.");
+        var before=Stamp();
+        var ids=IdsAt(sheetIndex,indices);
+        if(!LayoutGroupCommands.Mirror(Layout,sheetIndex,indices,indices.Count>1,
+            out var reason,out _,allowDraft))
+            return LayoutCommandResult.Fail(reason);
+        Record("mirror",$"Зеркальное отражение {indices.Count} дет.",ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    public LayoutCommandResult Align(int sheetIndex,IReadOnlyCollection<int> indices,
+        int anchorIndex,LayoutAlignment alignment,bool allowDraft=true)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(indices.Count<2)return LayoutCommandResult.Fail("Нужно минимум две детали.");
+        var before=Stamp();
+        var ids=IdsAt(sheetIndex,indices);
+        if(!LayoutGroupCommands.Align(Layout,sheetIndex,indices,anchorIndex,alignment,
+            out var reason,out _,allowDraft))
+            return LayoutCommandResult.Fail(reason);
+        Record("align",$"Выравнивание {indices.Count} деталей: {alignment}",ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    public LayoutCommandResult Distribute(int sheetIndex,IReadOnlyCollection<int> indices,
+        LayoutDistribution axis,bool allowDraft=true)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(indices.Count<3)return LayoutCommandResult.Fail("Нужно минимум три детали.");
+        var before=Stamp();
+        var ids=IdsAt(sheetIndex,indices);
+        if(!LayoutGroupCommands.Distribute(Layout,sheetIndex,indices,axis,
+            out var reason,out _,allowDraft))
+            return LayoutCommandResult.Fail(reason);
+        Record("distribute",$"Равные интервалы: {axis}, {indices.Count} деталей",ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    public int CreateSheet()
+    {
+        if(Layout==null)return -1;
+        var before=Stamp();
+        int index=Layout.Sheets.Count;
+        Layout.Sheets.Add(new NestingSheet{Index=index});
+        Record("sheet-add",$"Создан лист {index+1}",Array.Empty<Guid>(),before);
+        return index;
+    }
+
+    public LayoutCommandResult Transfer(int sheetIndex,IReadOnlyCollection<int> indices,
+        int destination)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(indices.Count==0)return LayoutCommandResult.Fail("Нет выбранных деталей.");
+        if(destination<0||destination>=Layout.Sheets.Count||destination==sheetIndex)
+            return LayoutCommandResult.Fail("Неверный лист назначения.");
+        var before=Stamp();
+        var source=Layout.Sheets.Single(s=>s.Index==sheetIndex).Placements;
+        var target=Layout.Sheets.Single(s=>s.Index==destination).Placements;
+        var moving=indices.Order().Select(i=>source[i]).ToArray();
+        var ids=moving.Select(p=>p.Id).ToArray();
+        foreach(int i in indices.OrderDescending())source.RemoveAt(i);
+        foreach(var placement in moving)target.Add(placement with{SheetIndex=destination});
+        Record("transfer",$"Перенесено {moving.Length} деталей на лист {destination+1}",
+            ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    private Guid[] IdsAt(int sheetIndex,IReadOnlyCollection<int> indices)
+    {
+        if(Layout==null)return Array.Empty<Guid>();
+        var sheet=Layout.Sheets.FirstOrDefault(s=>s.Index==sheetIndex);
+        if(sheet==null)return Array.Empty<Guid>();
+        var ids=new List<Guid>();
+        foreach(int i in indices)
+            if(i>=0&&i<sheet.Placements.Count)ids.Add(sheet.Placements[i].Id);
+        return ids.ToArray();
+    }
+
+    private void Record(string kind,string description,IEnumerable<Guid> placementIds,
+        LayoutStateStamp before,bool accepted=true,string? note=null)
+    {
+        var after=Stamp();
+        bool valid=Layout!=null&&LayoutSafety.ValidateAll(Layout,out _);
+        journal.Add(new LayoutOperationRecord(++sequence,DateTimeOffset.UtcNow,kind,
+            description,placementIds.ToArray(),before.Revision,after.Revision,
+            before.Metrics,after.Metrics,valid,accepted,note));
+        if(journal.Count>MaxJournalEntries)
+            journal.RemoveRange(0,journal.Count-MaxJournalEntries);
+    }
+
+    /// <summary>Revision of an arbitrary parts/layout pair. Used for experiment
+    /// copies so their revision is comparable with the live session.</summary>
+    public static string ComputeRevision(IReadOnlyList<PartDefinition> parts,NestingResult? layout)
+    {
+        var text=new StringBuilder("nesting-revision-v1\n");
+        if(layout==null){text.Append("layout=none\n");}
+        else
+        {
+            var o=layout.Options;
+            text.Append("options=").Append(Fmt(o.SheetWidthMm)).Append(',')
+                .Append(Fmt(o.SheetHeightMm)).Append(',').Append(Fmt(o.GapMm)).Append(',')
+                .Append(Fmt(o.MarginMm)).Append('\n');
+            var indexes=new Dictionary<PartDefinition,int>(ReferenceEqualityComparer.Instance);
+            for(int i=0;i<parts.Count;i++)indexes[parts[i]]=i;
+            text.Append("parts=").Append(parts.Count).Append('\n');
+            for(int i=0;i<parts.Count;i++)
+            {
+                var p=parts[i];
+                text.Append(i).Append('|').Append(p.Quantity).Append('|')
+                    .Append(p.Material).Append('|').Append(Fmt(p.ThicknessMm)).Append('|')
+                    .Append(p.AllowAutoMirror?1:0).Append('\n');
+            }
+            foreach(var sheet in layout.Sheets.OrderBy(s=>s.Index))
+            {
+                text.Append("sheet=").Append(sheet.Index).Append('\n');
+                foreach(var p in sheet.Placements)
+                {
+                    text.Append(p.Id.ToString("N")).Append('|')
+                        .Append(indexes.TryGetValue(p.Part,out int index)?index:-1).Append('|')
+                        .Append(p.Instance).Append('|').Append(Fmt(p.OriginX)).Append('|')
+                        .Append(Fmt(p.OriginY)).Append('|').Append(Fmt(p.RotationDegrees))
+                        .Append('|').Append(p.Mirrored?1:0).Append('\n');
+                }
+            }
+        }
+        var hash=SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()));
+        return Convert.ToHexString(hash)[..16].ToLowerInvariant();
+    }
+
+    private static string Fmt(double value)=>
+        value.ToString("0.####",CultureInfo.InvariantCulture);
+}

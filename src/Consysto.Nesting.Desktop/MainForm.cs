@@ -1,13 +1,17 @@
 using Consysto.Nesting.Core;
+using Consysto.Nesting.Ipc;
 using Consysto.FlatPattern.Geometry;
 using System.Drawing.Drawing2D;
+using System.Text.Json;
 
 namespace Consysto.Nesting.Desktop;
 
 internal sealed class MainForm:Form
 {
-    readonly List<PartDefinition> parts=new();
-    readonly List<Dictionary<string,LayerOperation>> layerMaps=new();
+    readonly LayoutWorkspace workspace=new();
+    readonly LayoutSession session;
+    readonly List<PartDefinition> parts;
+    readonly List<Dictionary<string,LayerOperation>> layerMaps;
     readonly ListBox items=new(){Dock=DockStyle.Fill,BorderStyle=BorderStyle.None};
     readonly ListBox cad=new(){Dock=DockStyle.Fill,BorderStyle=BorderStyle.None};
     readonly NumericUpDown width=Number(3000,100,10000),height=Number(1500,100,10000),gap=Number(8,0,500),margin=Number(10,0,500),qty=Number(1,1,10000);
@@ -22,7 +26,12 @@ internal sealed class MainForm:Form
     readonly CheckBox autoMirrorCheckbox=new(){Text="Зеркало разрешено для этой детали в авторасчёте",AutoSize=true,Enabled=false};
     bool syncingPartControls;
     CancellationTokenSource? activeOptimization;
-    NestingResult? result;
+    NestingIpcServer? ipc;
+    NestingRouter? router;
+    Panel? proposalBar;
+    Label? proposalLabel;
+    RowStyle? proposalRow;
+    private NestingResult? result=>session.Layout;
     int currentSheet;
     static NumericUpDown Number(int start,int low,int high)=>new(){Minimum=low,Maximum=high,Value=start,Width=90};
     static Button Button(string text,Action onClick)
@@ -32,12 +41,21 @@ internal sealed class MainForm:Form
     }
     public MainForm()
     {
-        Text="Consysto Nesting 0.1.10 — групповая контурная раскладка";Size=new Size(1250,800);MinimumSize=new Size(920,600);
+        session=workspace.Session;
+        parts=session.Parts;layerMaps=session.LayerMaps;
+        router=new NestingRouter(workspace,"Consysto Nesting",VersionText);
+        workspace.ProposalChanged+=()=>
+        {
+            if(IsDisposed)return;
+            if(InvokeRequired)BeginInvoke(ShowProposalState);
+            else ShowProposalState();
+        };
+        Text="Consysto Nesting 0.1.11 — групповая контурная раскладка";Size=new Size(1250,800);MinimumSize=new Size(920,600);
         Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(240,245,248);KeyPreview=true;
         KeyDown+=MainFormKeyDown;
-        FormClosing+=(_,_)=>activeOptimization?.Cancel();
+        FormClosing+=(_,_)=>{activeOptimization?.Cancel();_=ipc?.DisposeAsync();};
         preview.Notify=message=>status.Text=message;
-        preview.SourceParts=parts;preview.SourceMappings=layerMaps;
+        preview.SourceParts=parts;preview.SourceMappings=layerMaps;preview.Session=session;
         preview.Changed=()=>
         {
             currentSheet=preview.Sheet;
@@ -54,6 +72,7 @@ internal sealed class MainForm:Form
                 split.Panel1MinSize=300;split.Panel2MinSize=360;
                 split.SplitterDistance=Math.Clamp(400,300,available-360);
             }
+            StartIpc();
         };
         var left=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,Padding=new Padding(0,0,12,0)};
         left.RowStyles.Add(new RowStyle(SizeType.Absolute,45));left.RowStyles.Add(new RowStyle(SizeType.Percent,55));left.RowStyles.Add(new RowStyle(SizeType.Absolute,68));left.RowStyles.Add(new RowStyle(SizeType.Absolute,110));left.RowStyles.Add(new RowStyle(SizeType.Percent,45));split.Panel1.Controls.Add(left);
@@ -63,8 +82,8 @@ internal sealed class MainForm:Form
         projectMenu.Items.Add("Открыть проект...",null,(_,_)=>OpenProject());
         projectMenu.Items.Add("Сохранить проект...",null,(_,_)=>SaveProject());
         projectMenu.Items.Add(new ToolStripSeparator());
-        projectMenu.Items.Add("Очистить всё",null,(_,_)=>{parts.Clear();layerMaps.Clear();
-            result=null;preview.ClearHistory();UpdateList();UpdateView();});
+        projectMenu.Items.Add("Очистить всё",null,(_,_)=>{session.ClearAll("Очистить всё");
+            preview.ClearHistory();UpdateList();UpdateView();});
         var projectButton=Button("Проект ▾",()=>{});
         projectButton.Click+=(_,_)=>projectMenu.Show(projectButton,0,projectButton.Height);
         commands.Controls.Add(projectButton);
@@ -86,7 +105,8 @@ internal sealed class MainForm:Form
             if(syncingPartControls||items.SelectedIndex<0)return;
             int i=items.SelectedIndex;
             parts[i]=parts[i] with {Quantity=(int)qty.Value};
-            result=null;preview.ClearHistory();UpdateList(i);UpdateView();
+            session.ClearLayout("quantity",$"Количество «{parts[i].Name}»: {qty.Value}");
+            preview.ClearHistory();UpdateList(i);UpdateView();
         };
         items.SelectedIndexChanged+=(_,_)=>
         {
@@ -106,15 +126,23 @@ internal sealed class MainForm:Form
             int index=items.SelectedIndex;
             var old=parts[index];
             if(old.AllowAutoMirror==autoMirrorCheckbox.Checked)return;
+            var stamp=session.Stamp();
             var updated=old with {AllowAutoMirror=autoMirrorCheckbox.Checked};
             parts[index]=updated;
+            var changedIds=new List<Guid>();
             if(result!=null)
             {
                 foreach(var sheet in result.Sheets)
                 for(int j=0;j<sheet.Placements.Count;j++)
                     if(ReferenceEquals(sheet.Placements[j].Part,old))
+                    {
+                        changedIds.Add(sheet.Placements[j].Id);
                         sheet.Placements[j]=sheet.Placements[j] with{Part=updated};
+                    }
                 preview.ClearHistory();UpdateView();
+                session.RecordChange("mirror-permission",
+                    $"Зеркало для «{updated.Name}»: "+
+                    (updated.AllowAutoMirror?"разрешено":"запрещено"),changedIds,stamp);
             }
             UpdateList(index);
             status.Text=updated.AllowAutoMirror?
@@ -123,14 +151,16 @@ internal sealed class MainForm:Form
         };        var paramsPanel=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true};
         void Field(string label,NumericUpDown box){var p=new FlowLayoutPanel{FlowDirection=FlowDirection.TopDown,Width=100,Height=77};p.Controls.Add(new Label{Text=label,AutoSize=true,Font=new Font("Segoe UI",9)});p.Controls.Add(box);paramsPanel.Controls.Add(p);}
         Field("Лист X, мм",width);Field("Лист Y, мм",height);Field("Зазор, мм",gap);Field("Отступ, мм",margin);left.Controls.Add(paramsPanel,0,3);
-        foreach(var n in new[]{width,height,gap,margin})n.ValueChanged+=(_,_)=>{if(result!=null){result=null;preview.ClearHistory();UpdateView();status.Text="Параметры листа изменены — пересчитайте раскладку.";}};
+        foreach(var n in new[]{width,height,gap,margin})n.ValueChanged+=(_,_)=>{if(result!=null){session.ClearLayout("sheet-options","Изменены параметры листа");preview.ClearHistory();UpdateView();status.Text="Параметры листа изменены — пересчитайте раскладку.";}};
         var cadArea=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,BackColor=Color.White,Padding=new Padding(8)};cadArea.RowStyles.Add(new RowStyle(SizeType.Absolute,35));cadArea.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         cadArea.Controls.Add(new Label{Text="Обнаруженные CAD (без запуска)",Dock=DockStyle.Fill,Font=new Font("Segoe UI Semibold",10)},0,0);cadArea.Controls.Add(cad,0,1);left.Controls.Add(cadArea,0,4);
         foreach(var c in CadDiscovery.Scan()){cad.Items.Add(c.Vendor+": "+c.Status);foreach(var s in c.InstalledProducts.Take(1))cad.Items.Add("    "+s);}
-        var right=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5};
+        var right=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=6};
         right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
+        proposalRow=new RowStyle(SizeType.Absolute,0);
+        right.RowStyles.Add(proposalRow);
         right.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         right.RowStyles.Add(new RowStyle(SizeType.Absolute,45));
         split.Panel2.Controls.Add(right);
@@ -204,7 +234,26 @@ internal sealed class MainForm:Form
         edit.Controls.Add(Button("К выделенному",()=>preview.FitSelection()));
         edit.Controls.Add(Button("PNG",SavePreview));
         right.Controls.Add(edit,0,2);
-        right.Controls.Add(preview,0,3);
+        proposalBar=new Panel{Dock=DockStyle.Fill,Visible=false,
+            BackColor=Color.FromArgb(255,244,214),Padding=new Padding(8,4,8,4)};
+        proposalLabel=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,
+            TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(90,70,20)};
+        var proposalButtons=new FlowLayoutPanel{Dock=DockStyle.Right,
+            FlowDirection=FlowDirection.LeftToRight,AutoSize=true,WrapContents=false};
+        var applyButton=new Button{Text="Применить",AutoSize=true,Height=30,
+            FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(25,117,94),
+            ForeColor=Color.White,Margin=new Padding(2,2,6,2)};
+        applyButton.Click+=(_,_)=>ApplyProposal();
+        var rejectButton=new Button{Text="Отклонить",AutoSize=true,Height=30,
+            FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(150,80,70),
+            ForeColor=Color.White,Margin=new Padding(2,2,2,2)};
+        rejectButton.Click+=(_,_)=>workspace.RejectPending("Оператор отклонил предложение.");
+        proposalButtons.Controls.Add(applyButton);
+        proposalButtons.Controls.Add(rejectButton);
+        proposalBar.Controls.Add(proposalLabel);
+        proposalBar.Controls.Add(proposalButtons);
+        right.Controls.Add(proposalBar,0,3);
+        right.Controls.Add(preview,0,4);
         var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};
         nav.Controls.Add(Button("◀",()=>{currentSheet=Math.Max(0,currentSheet-1);UpdateView();}));
         nav.Controls.Add(Button("▶",()=>{currentSheet=Math.Min((result?.Sheets.Count??1)-1,currentSheet+1);UpdateView();}));
@@ -232,7 +281,7 @@ internal sealed class MainForm:Form
             Text="Рамка → внутри · рамка ← пересечение · Ctrl+щелчок — добавить · Ctrl+Z — отмена",
             AutoSize=true,Margin=new Padding(10,11,0,0),Font=new Font("Segoe UI",9)
         });
-        right.Controls.Add(nav,0,4);
+        right.Controls.Add(nav,0,5);
         busyControls.AddRange(new Control[]{commands,items,qty,autoMirrorCheckbox,width,height,gap,margin,angleSelector,effortSelector,preview,edit,nav});
         busyControls.AddRange(actions.Controls.Cast<Control>());
         busyControls.AddRange(optimizerBar.Controls.Cast<Control>().Where(c=>c!=stopButton));
@@ -308,7 +357,8 @@ internal sealed class MainForm:Form
             }
             catch(Exception ex){errors.Add(Path.GetFileName(file)+": "+ex.Message);}
         }
-        result=null;preview.ClearHistory();UpdateList();UpdateView();status.Text=$"Импортировано: {added}. Всего: {parts.Count}.";
+        if(added>0)session.ClearLayout("import",$"Импортировано деталей: {added}");
+        preview.ClearHistory();UpdateList();UpdateView();status.Text=$"Импортировано: {added}. Всего: {parts.Count}.";
         if(errors.Count>0)MessageBox.Show(this,string.Join("\n",errors.Take(8)),"Отклонённые файлы",MessageBoxButtons.OK,MessageBoxIcon.Warning);
     }
     void EditLayers()
@@ -324,7 +374,7 @@ internal sealed class MainForm:Form
             var old=parts[index];
             var newer=DxfLayerMapping.Build(inspection,old.Quantity,map);
             parts[index]=newer with {Material=old.Material,ThicknessMm=old.ThicknessMm};
-            layerMaps[index]=map;result=null;preview.ClearHistory();UpdateList(index);UpdateView();
+            layerMaps[index]=map;session.ClearLayout("layer-map",$"Назначены слои для «{newer.Name}»");preview.ClearHistory();UpdateList(index);UpdateView();
             status.Text=$"Для {old.Name} назначены операции исходным слоям.";
         }
         catch(Exception ex){MessageBox.Show(this,ex.Message,"Слои DXF",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
@@ -417,10 +467,19 @@ internal sealed class MainForm:Form
             bool better=!currentSafe||Compactness(outcome.Layout)+1e-6<Compactness(current!);
             if(better)
             {
-                result=outcome.Layout;
+                session.AdoptLayout(outcome.Layout,"optimize",
+                    $"Геометрическая оптимизация: {outcome.Layout.Sheets.Count} лист(ов), "+
+                    $"использование {outcome.UtilizationPercent:0.##}%",true,
+                    $"попыток {outcome.Attempts}, {stopwatch.Elapsed.TotalSeconds:0.#} с");
                 currentSheet=0;
                 preview.ClearHistory();
                 UpdateView();
+            }
+            else
+            {
+                session.RecordAttempt("optimize",
+                    "Оптимизация не улучшила текущую раскладку",false,
+                    $"попыток {outcome.Attempts}, {stopwatch.Elapsed.TotalSeconds:0.#} с");
             }
             status.Text=better?
                 $"Нестинг: {outcome.Layout.Sheets.Count} лист(ов), "+
@@ -450,10 +509,11 @@ internal sealed class MainForm:Form
     {
         try
         {
-            result=ShelfNesting.Place(parts,new((double)width.Value,(double)height.Value,(double)gap.Value,(double)margin.Value));
-            currentSheet=0;preview.ClearHistory();UpdateView();status.Text=$"{result.TotalCount} деталей, {result.Sheets.Count} листов. Алгоритм: размещение по габаритам, без поворота.";
+            var layout=ShelfNesting.Place(parts,new((double)width.Value,(double)height.Value,(double)gap.Value,(double)margin.Value));
+            session.AdoptLayout(layout,"shelf",$"Простая раскладка: {layout.Sheets.Count} лист(ов)");
+            currentSheet=0;preview.ClearHistory();UpdateView();status.Text=$"{layout.TotalCount} деталей, {layout.Sheets.Count} листов. Алгоритм: размещение по габаритам, без поворота.";
         }
-        catch(Exception ex){result=null;preview.ClearHistory();UpdateView();MessageBox.Show(this,ex.Message,"Не удалось разместить",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+        catch(Exception ex){session.ClearLayout("shelf","Раскладка не удалась: "+ex.Message);preview.ClearHistory();UpdateView();MessageBox.Show(this,ex.Message,"Не удалось разместить",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     }
     void UpdateView(){preview.Data=result;preview.Sheet=currentSheet;preview.ResetSelection();preview.Revalidate();preview.Invalidate();export.Enabled=CanExport();}
     void SavePreview()
@@ -505,12 +565,12 @@ internal sealed class MainForm:Form
                o.GapMm<(double)gap.Minimum||o.GapMm>(double)gap.Maximum||
                o.MarginMm<(double)margin.Minimum||o.MarginMm>(double)margin.Maximum)
                 throw new InvalidDataException("Параметры сохранённого листа выходят за пределы интерфейса.");
-            result=null;preview.ClearHistory();
-            parts.Clear();parts.AddRange(loaded.Parts);
-            layerMaps.Clear();layerMaps.AddRange(loaded.LayerMaps);
+            preview.ClearHistory();
             width.Value=(decimal)o.SheetWidthMm;height.Value=(decimal)o.SheetHeightMm;
             gap.Value=(decimal)o.GapMm;margin.Value=(decimal)o.MarginMm;
-            result=loaded.Layout;currentSheet=0;
+            session.LoadProject(loaded.Parts,loaded.LayerMaps,loaded.Layout,
+                "Открыт проект: "+dialog.FileName);
+            currentSheet=0;
             UpdateList();UpdateView();
             status.Text="Открыт проект: "+dialog.FileName;
         }
@@ -533,5 +593,65 @@ internal sealed class MainForm:Form
             status.Text=$"Экспортировано {count} листов (CUT + ENGRAVE). Гибы и исключённые слои не экспортируются; контроль CAM обязателен.";
         }
         catch(Exception ex){MessageBox.Show(this,$"Готовых листов: {count}. Ошибка: "+ex.Message,"Экспорт",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+    }
+
+    private static string VersionText=>
+        typeof(MainForm).Assembly.GetName().Version?.ToString(3)??"0.1.11";
+
+    private void StartIpc()
+    {
+        if(ipc!=null||router==null)return;
+        ipc=new NestingIpcServer((operation,arguments)=>
+            Task.FromResult(router.Execute(operation,arguments)));
+        if(ipc.TryStart(out var error))return;
+        ipc=null;
+        try
+        {
+            string folder=Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData),"Consysto","Nesting");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder,"ipc-errors.log"),
+                $"{DateTimeOffset.Now:O} {error}{Environment.NewLine}");
+        }
+        catch{/* The application works without the local MCP bridge. */}
+    }
+
+    /// <summary>Shows or hides the yellow proposal bar. While a proposal is
+    /// pending the canvas switches to review mode: edits are suspended so the
+    /// operator decides on exactly the layout the agent measured.</summary>
+    private void ShowProposalState()
+    {
+        var pending=workspace.Pending;
+        if(proposalBar==null||proposalLabel==null||proposalRow==null)return;
+        if(pending==null)
+        {
+            proposalBar.Visible=false;
+            proposalRow.Height=0;
+            preview.ReviewMode=false;
+            return;
+        }
+        var shown=LayoutSnapshot.Proposal(pending);
+        var current=LayoutSnapshot.Evaluate(session)?.UtilizationPercent??0;
+        proposalLabel.Text=$"Предложение ИИ: листов {pending.Layout.Sheets.Count}, "+
+            $"деталей {pending.Layout.TotalCount}"+
+            (shown.Evaluation==null?"":$", использование {shown.Evaluation.UtilizationPercent:0.##}% "+
+            $"(сейчас {current:0.##}%)")+
+            " — применить? Текущая раскладка защищена до вашего решения.";
+        proposalBar.Visible=true;
+        proposalRow.Height=44;
+        preview.ReviewMode=true;
+        status.Text="ИИ предложил вариант раскладки. Применить или отклонить.";
+    }
+
+    private void ApplyProposal()
+    {
+        var outcome=workspace.ApplyPending();
+        status.Text=outcome.Ok?outcome.Reason:"Не применено: "+outcome.Reason;
+        if(outcome.Ok)
+        {
+            preview.ClearHistory();
+            currentSheet=0;
+            UpdateView();
+        }
     }
 }

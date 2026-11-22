@@ -15,6 +15,9 @@ internal sealed class LayoutEditorView:Panel
     public Action<string>? Notify {get;set;}
     public Action? Changed {get;set;}
     public bool CurrentValid {get;private set;}=true;
+    /// <summary>When true (a proposal from the agent awaits a decision) every
+    /// mutating command is refused; panning, zoom and selection stay alive.</summary>
+    public bool ReviewMode {get;set;}
     private HashSet<int> invalidParts=new();
 
     private readonly HashSet<int> selected=new();
@@ -28,6 +31,8 @@ internal sealed class LayoutEditorView:Panel
     private bool clipboardCut;
     public List<PartDefinition>? SourceParts {get;set;}
     public List<Dictionary<string,LayerOperation>>? SourceMappings {get;set;}
+    /// <summary>Domain command layer shared with the optimizer and MCP.</summary>
+    public LayoutSession? Session {get;set;}
     public bool HasPendingCut=>clipboardCut && clipboard is {Length:>0};
 
     private EditSnapshot CaptureState()
@@ -91,6 +96,7 @@ internal sealed class LayoutEditorView:Panel
             invalidParts=issues.AllParts();
         }
     }    private IReadOnlyList<PlacementSnapshot>? dragOriginal;
+    private LayoutStateStamp? dragStamp;
     private bool dragging,boxing,panning,addSelection;
     private Point dragStart,frameEnd,panStart;
     private double zoom=1,panX,panY;
@@ -108,7 +114,7 @@ internal sealed class LayoutEditorView:Panel
     }
     public void ClearHistory()
     {
-        undo.Clear();dragSnapshot=null;clipboard=null;clipboardCut=false;zoom=1;panX=panY=0;ResetSelection();
+        undo.Clear();dragSnapshot=null;dragStamp=null;clipboard=null;clipboardCut=false;zoom=1;panX=panY=0;ResetSelection();
     }
     public void SelectAll()
     {
@@ -144,47 +150,82 @@ internal sealed class LayoutEditorView:Panel
 
     public bool RotateSelected(double degrees,bool individually=false)
     {
-        if(Data==null||selected.Count==0||dragging||boxing)return false;
+        if(ReviewMode||Data==null||selected.Count==0||dragging||boxing)return false;
         var beforeState=CaptureState();
-        bool ok=LayoutGroupCommands.Rotate(Data,Sheet,selected,degrees,
-            selected.Count>1&&!individually,out var reason,out var before,true);
+        bool ok;string reason;
+        if(Session!=null)
+        {
+            var outcome=Session.Rotate(Sheet,selected.ToArray(),degrees,individually,true);
+            ok=outcome.Ok;reason=outcome.Reason;
+        }
+        else
+            ok=LayoutGroupCommands.Rotate(Data,Sheet,selected,degrees,
+                selected.Count>1&&!individually,out reason,out _,true);
         if(ok){undo.Push(beforeState);Notify?.Invoke($"Поворот {selected.Count} дет. на {degrees:0.##}° · Ctrl+Z — отмена");}
         else Notify?.Invoke("Поворот отклонён: "+reason);
         Revalidate();Changed?.Invoke();Invalidate();return ok;
     }
     public bool MoveSelected(double dx,double dy)
     {
-        if(Data==null||selected.Count==0||dragging||boxing)return false;
+        if(ReviewMode||Data==null||selected.Count==0||dragging||boxing)return false;
         var beforeState=CaptureState();
-        bool ok=LayoutGroupCommands.Translate(Data,Sheet,selected,dx,dy,out var reason,out var before,true);
+        bool ok;string reason;
+        if(Session!=null)
+        {
+            var outcome=Session.Move(Sheet,selected.ToArray(),dx,dy,true);
+            ok=outcome.Ok;reason=outcome.Reason;
+        }
+        else
+            ok=LayoutGroupCommands.Translate(Data,Sheet,selected,dx,dy,out reason,out _,true);
         if(ok){undo.Push(beforeState);Notify?.Invoke($"Сдвиг {selected.Count} деталей: X={dx:0.##}, Y={dy:0.##} мм");}
         else Notify?.Invoke("Сдвиг отклонён: "+reason);
         Revalidate();Changed?.Invoke();Invalidate();return ok;
     }
     public bool AlignSelected(LayoutAlignment alignment)
     {
-        if(Data==null||selected.Count<2)return false;
+        if(ReviewMode||Data==null||selected.Count<2)return false;
         var beforeState=CaptureState();
-        bool ok=LayoutGroupCommands.Align(Data,Sheet,selected,SelectedIndex,alignment,out var reason,out var before,true);
+        bool ok;string reason;
+        if(Session!=null)
+        {
+            var outcome=Session.Align(Sheet,selected.ToArray(),SelectedIndex,alignment,true);
+            ok=outcome.Ok;reason=outcome.Reason;
+        }
+        else
+            ok=LayoutGroupCommands.Align(Data,Sheet,selected,SelectedIndex,alignment,out reason,out _,true);
         if(ok){undo.Push(beforeState);Notify?.Invoke($"Выравнивание {selected.Count} деталей по опорной: {alignment}");}
         else Notify?.Invoke("Выравнивание отклонено: "+reason);
         Revalidate();Changed?.Invoke();Invalidate();return ok;
     }
     public bool DistributeSelected(LayoutDistribution axis)
     {
-        if(Data==null||selected.Count<3)return false;
+        if(ReviewMode||Data==null||selected.Count<3)return false;
         var beforeState=CaptureState();
-        bool ok=LayoutGroupCommands.Distribute(Data,Sheet,selected,axis,out var reason,out var before,true);
+        bool ok;string reason;
+        if(Session!=null)
+        {
+            var outcome=Session.Distribute(Sheet,selected.ToArray(),axis,true);
+            ok=outcome.Ok;reason=outcome.Reason;
+        }
+        else
+            ok=LayoutGroupCommands.Distribute(Data,Sheet,selected,axis,out reason,out _,true);
         if(ok){undo.Push(beforeState);Notify?.Invoke($"Равные интервалы: {axis}, {selected.Count} деталей");}
         else Notify?.Invoke("Распределение отклонено: "+reason);
         Revalidate();Changed?.Invoke();Invalidate();return ok;
     }
     public bool MirrorSelected()
     {
-        if(Data==null||selected.Count==0||dragging||boxing)return false;
+        if(ReviewMode||Data==null||selected.Count==0||dragging||boxing)return false;
         var old=CaptureState();
-        bool ok=LayoutGroupCommands.Mirror(Data,Sheet,selected,selected.Count>1,
-            out var reason,out _,true);
+        bool ok;string reason;
+        if(Session!=null)
+        {
+            var outcome=Session.Mirror(Sheet,selected.ToArray(),true);
+            ok=outcome.Ok;reason=outcome.Reason;
+        }
+        else
+            ok=LayoutGroupCommands.Mirror(Data,Sheet,selected,selected.Count>1,
+                out reason,out _,true);
         if(ok)
         {
             undo.Push(old);
@@ -197,10 +238,10 @@ internal sealed class LayoutEditorView:Panel
 
     public int CreateSheet()
     {
-        if(Data==null)return -1;
+        if(ReviewMode||Data==null)return -1;
         var old=CaptureState();
-        int index=Data.Sheets.Count;
-        Data.Sheets.Add(new NestingSheet{Index=index});
+        int index=Session?.CreateSheet()??-1;
+        if(index<0)return -1;
         undo.Push(old);
         Sheet=index;selected.Clear();SelectedIndex=-1;
         Revalidate();Changed?.Invoke();Invalidate();
@@ -210,21 +251,34 @@ internal sealed class LayoutEditorView:Panel
 
     public bool TransferSelectionToSheet(int destination)
     {
-        if(Data==null||selected.Count==0||destination<0||
+        if(ReviewMode||Data==null||selected.Count==0||destination<0||
            destination>=Data.Sheets.Count||destination==Sheet)return false;
         var old=CaptureState();
-        var source=Data.Sheets[Sheet].Placements;
-        var destinationList=Data.Sheets[destination].Placements;
-        var moving=selected.Order().Select(i=>source[i]).ToArray();
-        foreach(int i in selected.OrderDescending())source.RemoveAt(i);
-        int start=destinationList.Count;
-        foreach(var p in moving)destinationList.Add(p with{SheetIndex=destination});
+        int start=Data.Sheets[destination].Placements.Count;
+        bool ok;
+        string reason;
+        if(Session!=null)
+        {
+            var outcome=Session.Transfer(Sheet,selected.ToArray(),destination);
+            ok=outcome.Ok;reason=outcome.Reason;
+        }
+        else
+        {
+            var source=Data.Sheets[Sheet].Placements;
+            var destinationList=Data.Sheets[destination].Placements;
+            var moving=selected.Order().Select(i=>source[i]).ToArray();
+            foreach(int i in selected.OrderDescending())source.RemoveAt(i);
+            foreach(var p in moving)destinationList.Add(p with{SheetIndex=destination});
+            ok=true;reason="";
+        }
+        if(!ok){Notify?.Invoke("Перенос отклонён: "+reason);return false;}
         undo.Push(old);
         Sheet=destination;selected.Clear();
-        for(int i=start;i<destinationList.Count;i++)selected.Add(i);
+        int end=Data.Sheets[destination].Placements.Count;
+        for(int i=start;i<end;i++)selected.Add(i);
         SelectedIndex=selected.Count>0?selected.Max():-1;
         Revalidate();Changed?.Invoke();Invalidate();
-        Notify?.Invoke($"Перенесено {moving.Length} деталей на лист {destination+1}. "+
+        Notify?.Invoke($"Перенесено {end-start} деталей на лист {destination+1}. "+
             (CurrentValid?"":"Расположение пока содержит ошибки."));
         return true;
     }
@@ -239,25 +293,31 @@ internal sealed class LayoutEditorView:Panel
 
     public void CutSelection()
     {
-        if(Data==null||selected.Count==0)return;
+        if(ReviewMode||Data==null||selected.Count==0)return;
         var old=CaptureState();
+        var stamp=Session?.Stamp();
         var source=Data.Sheets[Sheet].Placements;
-        clipboard=selected.Order().Select(i=>source[i]).ToArray();
+        var removed=selected.Order().Select(i=>source[i]).ToArray();
+        clipboard=removed;
         clipboardCut=true;
         foreach(var i in selected.OrderDescending())source.RemoveAt(i);
         selected.Clear();SelectedIndex=-1;undo.Push(old);
+        if(Session!=null&&stamp is { } before)
+            Session.RecordChange("cut",$"Вырезано {removed.Length} деталей",
+                removed.Select(p=>p.Id),before);
         Revalidate();Changed?.Invoke();Invalidate();
         Notify?.Invoke($"Вырезано {clipboard.Length} деталей. Переключите лист и нажмите Ctrl+V.");
     }
 
     public bool PasteSelection()
     {
-        if(Data==null||clipboard is not {Length:>0})return false;
+        if(ReviewMode||Data==null||clipboard is not {Length:>0})return false;
         if(!clipboardCut && (SourceParts==null||SourceMappings==null))
         {
             Notify?.Invoke("Копирование требует перечень исходных деталей.");return false;
         }
         var old=CaptureState();
+        var stamp=Session?.Stamp();
         var list=Data.Sheets[Sheet].Placements;
         int start=list.Count;
         foreach(var item in clipboard)
@@ -284,6 +344,9 @@ internal sealed class LayoutEditorView:Panel
         undo.Push(old);
         selected.Clear();for(int i=start;i<list.Count;i++)selected.Add(i);
         SelectedIndex=selected.Count>0?selected.Max():-1;
+        if(Session!=null&&stamp is { } before)
+            Session.RecordChange("paste",$"Вставлено {list.Count-start} деталей",
+                list.Skip(start).Select(p=>p.Id),before);
         Revalidate();Changed?.Invoke();Invalidate();
         Notify?.Invoke($"Вставлено {list.Count-start} деталей. "+
             (CurrentValid?"":"Устраните пересечения перед экспортом."));
@@ -291,8 +354,12 @@ internal sealed class LayoutEditorView:Panel
     }
     public void Undo()
     {
-        if(Data==null||dragging||boxing||undo.Count==0)return;
+        if(ReviewMode||Data==null||dragging||boxing||undo.Count==0)return;
+        var stamp=Session?.Stamp();
         Restore(undo.Pop());
+        if(Session!=null&&stamp is { } before)
+            Session.RecordChange("undo","Отмена последнего действия",
+                Array.Empty<Guid>(),before);
         Notify?.Invoke("Последнее действие отменено.");
     }
     private (double scale,double x,double y) Projection()
@@ -343,8 +410,14 @@ internal sealed class LayoutEditorView:Panel
             if(!selected.Contains(hit)){selected.Clear();selected.Add(hit);}
             SelectedIndex=hit;
             dragging=true;Capture=true;
+            if(ReviewMode)
+            {
+                Notify?.Invoke("Есть предложение ИИ — примените или отклоните его.");
+                dragging=false;Capture=false;return;
+            }
             dragOriginal=LayoutGroupCommands.Snapshot(Data,Sheet,selected);
             dragSnapshot=CaptureState();
+            dragStamp=Session?.Stamp();
             ReportSelection();Changed?.Invoke();Invalidate();
         }
         else
@@ -421,12 +494,15 @@ internal sealed class LayoutEditorView:Panel
             if(dragOriginal.Any(p=>!Equals(Data.Sheets[Sheet].Placements[p.Index],p.Before)))
             {
                 if(dragSnapshot!=null)undo.Push(dragSnapshot);
+                if(Session!=null&&dragStamp is { } before)
+                    Session.RecordChange("drag",$"Перенос {selected.Count} дет.",
+                        selected.Order().Select(i=>Data.Sheets[Sheet].Placements[i].Id),before);
                 Revalidate();
                 Notify?.Invoke(CurrentValid?
                     $"Перемещено деталей: {dragOriginal.Count}. Ctrl+Z — отмена.":
                     "Черновое пересечение оставлено: исправьте его до экспорта DXF.");
             }
-            dragOriginal=null;dragSnapshot=null;Revalidate();Changed?.Invoke();Invalidate();
+            dragOriginal=null;dragSnapshot=null;dragStamp=null;Revalidate();Changed?.Invoke();Invalidate();
         }
     }
 
