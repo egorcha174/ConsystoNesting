@@ -19,6 +19,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Consysto.Nesting.Ipc", "src
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Consysto.Nesting.Mcp", "src\Consysto.Nesting.Mcp\Consysto.Nesting.Mcp.csproj", "{1083A631-BF23-4EB6-9B9B-856920D9B11B}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Consysto.Nesting.InventorBridge", "src\Consysto.Nesting.InventorBridge\Consysto.Nesting.InventorBridge.csproj", "{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -101,6 +103,18 @@ Global
 		{1083A631-BF23-4EB6-9B9B-856920D9B11B}.Release|x64.Build.0 = Release|Any CPU
 		{1083A631-BF23-4EB6-9B9B-856920D9B11B}.Release|x86.ActiveCfg = Release|Any CPU
 		{1083A631-BF23-4EB6-9B9B-856920D9B11B}.Release|x86.Build.0 = Release|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Debug|x64.Build.0 = Debug|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Debug|x86.Build.0 = Debug|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Release|x64.ActiveCfg = Release|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Release|x64.Build.0 = Release|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Release|x86.ActiveCfg = Release|Any CPU
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -112,5 +126,6 @@ Global
 		{FDF0347B-9C54-4A77-9856-70C59E2B5CF4} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{D013873D-2E82-452D-9281-3E4F76AC1000} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{1083A631-BF23-4EB6-9B9B-856920D9B11B} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{2E83750B-7BA0-4D92-A222-7FDC6D7A62E9} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

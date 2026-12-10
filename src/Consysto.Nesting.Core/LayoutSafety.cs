@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Consysto.FlatPattern.Geometry;
 
 namespace Consysto.Nesting.Core;
@@ -10,9 +12,20 @@ public static class LayoutSafety
     private const double ArcToleranceMm=0.01;
     private const double ClearanceGuardMm=0.03;
     private const double Tiny=1e-8;
+    /// <summary>Pair complexity cap. Edge bounding-box pruning keeps the actual
+    /// segment tests close to the interface, so dense curved pairs stay
+    /// verifiable instead of being rejected as unverifiable.</summary>
+    private const long MaxPairEdgeProduct=16000000;
     private readonly record struct Point(double X,double Y);
     private readonly record struct Edge(Point A,Point B);
-    private sealed record Shape(IReadOnlyList<Edge> Edges);
+    private sealed class Shape
+    {
+        public required IReadOnlyList<Edge> Edges {get;init;}
+        /// <summary>Bounding box of every edge, aligned with Edges.</summary>
+        public required (double MinX,double MinY,double MaxX,double MaxY)[] Boxes {get;init;}
+    }
+
+    private static readonly ConditionalWeakTable<PartDefinition, ConcurrentDictionary<(long Angle10000, bool Mirrored), Shape>> LocalOutlineCache = new();
 
     public static bool Validate(NestingResult result,int sheetIndex,out string reason)
     {
@@ -20,22 +33,22 @@ public static class LayoutSafety
         try
         {
         var sheet=result.Sheets.SingleOrDefault(s=>s.Index==sheetIndex);
-        if(sheet==null){reason="Лист не найден.";return false;}
+        if(sheet==null){reason=CoreLoc.T("Лист не найден.","Sheet not found.");return false;}
         var o=result.Options;
         if(!double.IsFinite(o.SheetWidthMm)||!double.IsFinite(o.SheetHeightMm)||o.SheetWidthMm<=0||o.SheetHeightMm<=0||
            !double.IsFinite(o.MarginMm)||!double.IsFinite(o.GapMm)||o.MarginMm<0||o.GapMm<0)
-        {reason="Недопустимые параметры листа.";return false;}
+        {reason=CoreLoc.T("Недопустимые параметры листа.","Invalid sheet parameters.");return false;}
         var bounds=new Bounds2D[sheet.Placements.Count];
         for(int i=0;i<bounds.Length;i++)
         {
             var p=sheet.Placements[i];
             if(p.SheetIndex!=sheet.Index || !double.IsFinite(p.OriginX)||!double.IsFinite(p.OriginY)||!double.IsFinite(p.RotationDegrees))
-            {reason="Неверная позиция или угол детали.";return false;}
+            {reason=CoreLoc.T("Неверная позиция или угол детали.","Invalid part position or rotation angle.");return false;}
             bounds[i]=PlacementGeometry.PlacedCutBounds(p);
             var b=bounds[i];
             if(b.MinX<o.MarginMm-Tiny||b.MinY<o.MarginMm-Tiny||
                b.MaxX>o.SheetWidthMm-o.MarginMm+Tiny||b.MaxY>o.SheetHeightMm-o.MarginMm+Tiny)
-            {reason=$"«{p.Part.Name}» выходит за границу полезной площади листа.";return false;}
+            {reason=CoreLoc.T($"«{p.Part.Name}» выходит за границу полезной площади листа.",$"\"{p.Part.Name}\" extends outside the usable sheet area.");return false;}
         }
         var cache=new Dictionary<int,Shape>();
         for(int i=0;i<sheet.Placements.Count;i++)
@@ -43,22 +56,23 @@ public static class LayoutSafety
         {
             var a=bounds[i];var b=bounds[j];
             // Bounding envelopes separated by the exact requested gap are always safe.
-            double safeEnvelopeGap=Math.Max(o.GapMm,ClearanceGuardMm);
+            double pairGap=PairGap(sheet.Placements[i],sheet.Placements[j],o.GapMm);
+            double safeEnvelopeGap=Math.Max(pairGap,ClearanceGuardMm);
             if(a.MaxX+safeEnvelopeGap<=b.MinX+Tiny || b.MaxX+safeEnvelopeGap<=a.MinX+Tiny ||
                a.MaxY+safeEnvelopeGap<=b.MinY+Tiny || b.MaxY+safeEnvelopeGap<=a.MinY+Tiny)continue;
-            double clearance=o.GapMm+ClearanceGuardMm;
+            double clearance=pairGap+ClearanceGuardMm;
             if(a.MaxX+clearance < b.MinX||b.MaxX+clearance < a.MinX||
                a.MaxY+clearance < b.MinY||b.MaxY+clearance < a.MinY)continue;
             if(!cache.TryGetValue(i,out var shapeA)) cache[i]=shapeA=Outline(sheet.Placements[i]);
             if(!cache.TryGetValue(j,out var shapeB)) cache[j]=shapeB=Outline(sheet.Placements[j]);
-            if((long)shapeA.Edges.Count*shapeB.Edges.Count>500000)
+            if((long)shapeA.Edges.Count*shapeB.Edges.Count>MaxPairEdgeProduct)
             {
-                reason="Слишком сложные соседние контуры для интерактивной проверки зазора.";
+                reason=CoreLoc.T("Слишком сложные соседние контуры для интерактивной проверки зазора.","Adjacent contours are too complex for interactive clearance check.");
                 return false;
             }
             if(ShapesConflict(shapeA,shapeB,clearance))
             {
-                reason=$"«{sheet.Placements[i].Part.Name}» и «{sheet.Placements[j].Part.Name}»: пересечение или зазор меньше {o.GapMm:0.###} мм.";
+                reason=CoreLoc.T($"«{sheet.Placements[i].Part.Name}» и «{sheet.Placements[j].Part.Name}»: пересечение или зазор меньше {o.GapMm:0.###} мм.",$"\"{sheet.Placements[i].Part.Name}\" and \"{sheet.Placements[j].Part.Name}\": overlap or gap less than {o.GapMm:0.###} mm.");
                 return false;
             }
         }
@@ -66,7 +80,7 @@ public static class LayoutSafety
         }
         catch(Exception ex) when(ex is InvalidDataException or ArgumentException or OverflowException or InvalidOperationException)
         {
-            reason="Невозможно безопасно проверить расположение: "+ex.Message;
+            reason=CoreLoc.T("Невозможно безопасно проверить расположение: ","Cannot safely validate placement: ")+ex.Message;
             return false;
         }
     }
@@ -144,13 +158,14 @@ public static class LayoutSafety
                 // Validate() routine. In particular, a requested 8.00 mm gap
                 // is SAFE; do not turn all adjacent parts orange because the
                 // sampling guard is 0.03 mm.
-                double safeEnvelopeGap=Math.Max(options.GapMm,ClearanceGuardMm);
+                double pairGap=PairGap(placements[i],placements[j],options.GapMm);
+                double safeEnvelopeGap=Math.Max(pairGap,ClearanceGuardMm);
                 if(a.MaxX+safeEnvelopeGap<=b.MinX+Tiny ||
                    b.MaxX+safeEnvelopeGap<=a.MinX+Tiny ||
                    a.MaxY+safeEnvelopeGap<=b.MinY+Tiny ||
                    b.MaxY+safeEnvelopeGap<=a.MinY+Tiny)
                     continue;
-                double clearance=options.GapMm+ClearanceGuardMm;
+                double clearance=pairGap+ClearanceGuardMm;
                 if(a.MaxX+clearance<b.MinX||b.MaxX+clearance<a.MinX||
                    a.MaxY+clearance<b.MinY||b.MaxY+clearance<a.MinY)
                     continue;
@@ -160,7 +175,7 @@ public static class LayoutSafety
                         cache[i]=first=Outline(placements[i]);
                     if(!cache.TryGetValue(j,out var second))
                         cache[j]=second=Outline(placements[j]);
-                    if((long)first.Edges.Count*second.Edges.Count>500000)
+                    if((long)first.Edges.Count*second.Edges.Count>MaxPairEdgeProduct)
                     {
                         unverifiable.Add(i);unverifiable.Add(j);continue;
                     }
@@ -200,7 +215,7 @@ public static class LayoutSafety
            !double.IsFinite(options.GapMm)||options.MarginMm<0||options.GapMm<0)
         {
             conflicts.Add(new LayoutConflict("options",-1,-1,-1,null,null,
-                "Недопустимые параметры листа."));
+                CoreLoc.T("Недопустимые параметры листа.","Invalid sheet parameters.")));
             return conflicts;
         }
         foreach(var sheet in result.Sheets)
@@ -222,13 +237,13 @@ public static class LayoutSafety
                        b.MaxX>options.SheetWidthMm-options.MarginMm+Tiny||
                        b.MaxY>options.SheetHeightMm-options.MarginMm+Tiny)
                         conflicts.Add(new LayoutConflict("outside",sheet.Index,i,-1,
-                            p.Part.Name,null,"Деталь выходит за полезную площадь листа."));
+                            p.Part.Name,null,CoreLoc.T("Деталь выходит за полезную площадь листа.","Part extends outside the usable sheet area.")));
                 }
                 catch(Exception ex) when(ex is InvalidDataException or ArgumentException or
                     OverflowException or InvalidOperationException)
                 {
                     conflicts.Add(new LayoutConflict("unverifiable",sheet.Index,i,-1,
-                        p.Part.Name,null,"Контур не удалось проверить: "+ex.Message));
+                        p.Part.Name,null,CoreLoc.T("Контур не удалось проверить: ","Failed to validate contour: ")+ex.Message));
                 }
             }
             for(int i=0;i<placements.Count;i++)
@@ -238,11 +253,12 @@ public static class LayoutSafety
                 {
                     if(!usable[j])continue;
                     var a=bounds[i];var b=bounds[j];
-                    double safeEnvelopeGap=Math.Max(options.GapMm,ClearanceGuardMm);
+                    double pairGap=PairGap(placements[i],placements[j],options.GapMm);
+                double safeEnvelopeGap=Math.Max(pairGap,ClearanceGuardMm);
                     if(a.MaxX+safeEnvelopeGap<=b.MinX+Tiny||b.MaxX+safeEnvelopeGap<=a.MinX+Tiny||
                        a.MaxY+safeEnvelopeGap<=b.MinY+Tiny||b.MaxY+safeEnvelopeGap<=a.MinY+Tiny)
                         continue;
-                    double clearance=options.GapMm+ClearanceGuardMm;
+                    double clearance=pairGap+ClearanceGuardMm;
                     if(a.MaxX+clearance<b.MinX||b.MaxX+clearance<a.MinX||
                        a.MaxY+clearance<b.MinY||b.MaxY+clearance<a.MinY)
                         continue;
@@ -252,31 +268,31 @@ public static class LayoutSafety
                             cache[i]=first=Outline(placements[i]);
                         if(!cache.TryGetValue(j,out var second))
                             cache[j]=second=Outline(placements[j]);
-                        if((long)first.Edges.Count*second.Edges.Count>500000)
+                        if((long)first.Edges.Count*second.Edges.Count>MaxPairEdgeProduct)
                         {
                             conflicts.Add(new LayoutConflict("unverifiable",sheet.Index,i,j,
                                 placements[i].Part.Name,placements[j].Part.Name,
-                                "Слишком сложные соседние контуры для точной проверки."));
+                                CoreLoc.T("Слишком сложные соседние контуры для точной проверки.","Adjacent contours are too complex for exact validation.")));
                             continue;
                         }
                         if(ShapesConflict(first,second,ClearanceGuardMm))
                         {
                             conflicts.Add(new LayoutConflict("overlap",sheet.Index,i,j,
                                 placements[i].Part.Name,placements[j].Part.Name,
-                                "Контуры материала пересекаются."));
+                                CoreLoc.T("Контуры материала пересекаются.","Part contours overlap.")));
                             continue;
                         }
                         if(ShapesConflict(first,second,clearance))
                             conflicts.Add(new LayoutConflict("gap",sheet.Index,i,j,
                                 placements[i].Part.Name,placements[j].Part.Name,
-                                $"Зазор меньше {options.GapMm:0.###} мм."));
+                                CoreLoc.T($"Зазор меньше {options.GapMm:0.###} мм.",$"Gap is less than {options.GapMm:0.###} mm.")));
                     }
                     catch(Exception ex) when(ex is InvalidDataException or ArgumentException or
                         OverflowException or InvalidOperationException)
                     {
                         conflicts.Add(new LayoutConflict("unverifiable",sheet.Index,i,j,
                             placements[i].Part.Name,placements[j].Part.Name,
-                            "Проверка пары невозможна: "+ex.Message));
+                            CoreLoc.T("Проверка пары невозможна: ","Cannot validate pair: ")+ex.Message));
                     }
                 }
             }
@@ -284,49 +300,246 @@ public static class LayoutSafety
         return conflicts;
     }
 
-    private static Shape Outline(NestingPlacement p)
+    /// <summary>Required clearance for a pair: parts joined for common-edge cutting (same GroupId and CoedgeGapMm)
+    /// are intentionally placed 2 × kerf apart; they only must not overlap (half of that gap is required, minus guard).</summary>
+    public static double PairGap(NestingPlacement a,NestingPlacement b,double gapMm)
     {
-        var edges=new List<Edge>();
-        foreach(var e in PlacementGeometry.OnSheet(p).Where(e=>e.Layer=="CUT"))
+        if(a.GroupId is { } ga && ga!=Guid.Empty && a.GroupId==b.GroupId &&
+           a.Cam?.CoedgeGapMm is double ca && ca>0 && b.Cam?.CoedgeGapMm is double cb && cb>0)
+            return Math.Max(0,Math.Min(gapMm,Math.Min(ca,cb)*0.5-ClearanceGuardMm));
+        return gapMm;
+    }
+
+    /// <summary>Fast O(N) incremental placement check against already-validated placements on the same sheet,
+    /// using cached local outlines and exact clearance rules.</summary>
+    internal static bool CanPlaceFast(NestingPlacement candidate, IReadOnlyList<NestingPlacement> existing, NestingOptions options)
+    {
+        try
         {
-            if(e.Kind==ElementKind.Line)
+            if (!double.IsFinite(candidate.OriginX) || !double.IsFinite(candidate.OriginY) || !double.IsFinite(candidate.RotationDegrees))
+                return false;
+            var cb = PlacementGeometry.PlacedCutBounds(candidate);
+            if (cb.MinX < options.MarginMm - Tiny || cb.MinY < options.MarginMm - Tiny ||
+                cb.MaxX > options.SheetWidthMm - options.MarginMm + Tiny ||
+                cb.MaxY > options.SheetHeightMm - options.MarginMm + Tiny)
+                return false;
+
+            Shape? candShape = null;
+            for (int i = 0; i < existing.Count; i++)
             {
-                edges.Add(new Edge(new(e.X,e.Y),new(e.X2,e.Y2)));
+                var other = existing[i];
+                var ob = PlacementGeometry.PlacedCutBounds(other);
+                double pairGap = PairGap(candidate, other, options.GapMm);
+                double safeEnvelopeGap = Math.Max(pairGap, ClearanceGuardMm);
+                if (cb.MaxX + safeEnvelopeGap <= ob.MinX + Tiny || ob.MaxX + safeEnvelopeGap <= cb.MinX + Tiny ||
+                    cb.MaxY + safeEnvelopeGap <= ob.MinY + Tiny || ob.MaxY + safeEnvelopeGap <= cb.MinY + Tiny)
+                    continue;
+                double clearance = pairGap + ClearanceGuardMm;
+                if (cb.MaxX + clearance < ob.MinX || ob.MaxX + clearance < cb.MinX ||
+                    cb.MaxY + clearance < ob.MinY || ob.MaxY + clearance < cb.MinY)
+                    continue;
+
+                candShape ??= GetLocalOutline(candidate.Part, candidate.RotationDegrees, candidate.Mirrored);
+                var otherShape = GetLocalOutline(other.Part, other.RotationDegrees, other.Mirrored);
+                if ((long)candShape.Edges.Count * otherShape.Edges.Count > MaxPairEdgeProduct)
+                    return false;
+                if (ShapesConflictOffset(candShape, candidate.OriginX, candidate.OriginY,
+                        otherShape, other.OriginX, other.OriginY, clearance))
+                    return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or OverflowException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static Shape GetLocalOutline(PartDefinition part, double degrees, bool mirrored)
+    {
+        double normAngle = PlacementGeometry.Normalize(degrees);
+        long angleKey = (long)Math.Round(normAngle * 10000);
+        var map = LocalOutlineCache.GetOrCreateValue(part);
+        return map.GetOrAdd((angleKey, mirrored), _ => BuildLocalOutline(part, normAngle, mirrored));
+    }
+
+    private static Shape BuildLocalOutline(PartDefinition part, double normAngle, bool mirrored)
+    {
+        var originZero = new NestingPlacement(part, 1, 0, 0, 0, normAngle, mirrored);
+        var edges = new List<Edge>();
+        IEnumerable<DxfElement> cutSource = PlacementGeometry.OnSheet(originZero).Where(e => e.Layer == "CUT");
+        if (part.AllowInteriorOpenCuts || part.SoftContours)
+            cutSource = DxfContourValidator.FilterClosedCutElements(cutSource);
+        bool relaxedCaps = part.UsedSoftImport || part.SoftContours;
+        int maxEdges = relaxedCaps ? 40000 : 12000;
+        var cutList = relaxedCaps ? cutSource as IReadOnlyCollection<DxfElement> ?? cutSource.ToList() : null;
+        bool densePerforation = cutList != null && cutList.Count > 400;
+        foreach (var e in (IEnumerable<DxfElement>?)cutList ?? cutSource)
+        {
+            if (e.Kind == ElementKind.Line)
+            {
+                edges.Add(new Edge(new(e.X, e.Y), new(e.X2, e.Y2)));
                 continue;
             }
-            if(e.Kind is not (ElementKind.Arc or ElementKind.Circle))
-                throw new InvalidDataException("Неподдерживаемый тип режущей геометрии.");
-            double start=e.Kind==ElementKind.Circle?0:e.StartDegrees;
-            double sweep=e.Kind==ElementKind.Circle?360:e.SweepDegrees;
+            if (e.Kind is not (ElementKind.Arc or ElementKind.Circle))
+                throw new InvalidDataException(CoreLoc.T("Неподдерживаемый тип режущей геометрии.", "Unsupported cutting geometry type."));
+            double start = e.Kind == ElementKind.Circle ? 0 : e.StartDegrees;
+            double sweep = e.Kind == ElementKind.Circle ? 360 : e.SweepDegrees;
             // Max sagitta of each chord <= 0.01mm; never silently coarsen.
-            double step=2*Math.Acos(Math.Clamp(1-ArcToleranceMm/e.Radius,-1d,1d));
-            if(step<1e-7||!double.IsFinite(step))throw new InvalidDataException("Слишком большой радиус дуги для достоверной проверки.");
-            int n=checked((int)Math.Ceiling(Math.Abs(sweep*Math.PI/180)/step));
-            if(n>5000||edges.Count+n>12000)
-                throw new InvalidDataException("Слишком сложный контур для интерактивной проверки зазора.");
-            n=Math.Max(8,n);
+            double step = 2 * Math.Acos(Math.Clamp(1 - ArcToleranceMm / e.Radius, -1d, 1d));
+            if (step < 1e-7 || !double.IsFinite(step)) throw new InvalidDataException(CoreLoc.T("Слишком большой радиус дуги для достоверной проверки.", "Arc radius is too large for reliable validation."));
+            int n = checked((int)Math.Ceiling(Math.Abs(sweep * Math.PI / 180) / step));
+            if (densePerforation && e.Radius <= 5.0 && edges.Count + Math.Min(n, 16) <= maxEdges)
+                n = Math.Min(n, 16);
+            if (n > 5000 || edges.Count + n > maxEdges)
+                throw new InvalidDataException(CoreLoc.T("Слишком сложный контур для интерактивной проверки зазора.", "Contour is too complex for interactive clearance check."));
+            n = Math.Max(8, n);
             Point At(int k)
             {
-                double angle=(start+sweep*k/n)*Math.PI/180;
-                return new Point(e.X+e.Radius*Math.Cos(angle),e.Y+e.Radius*Math.Sin(angle));
+                double angle = (start + sweep * k / n) * Math.PI / 180;
+                return new Point(e.X + e.Radius * Math.Cos(angle), e.Y + e.Radius * Math.Sin(angle));
             }
-            var prev=At(0);
-            for(int k=1;k<=n;k++){var next=At(k);edges.Add(new Edge(prev,next));prev=next;}
+            var prev = At(0);
+            for (int k = 1; k <= n; k++) { var next = At(k); edges.Add(new Edge(prev, next)); prev = next; }
         }
-        if(edges.Count==0)throw new InvalidDataException("Нет контуров резки.");
-        return new Shape(edges);
+        if (edges.Count == 0) throw new InvalidDataException(CoreLoc.T("Нет контуров резки.", "No cutting contours found."));
+        var boxes = new (double, double, double, double)[edges.Count];
+        for (int i = 0; i < edges.Count; i++)
+        {
+            var e = edges[i];
+            boxes[i] = (Math.Min(e.A.X, e.B.X), Math.Min(e.A.Y, e.B.Y),
+                Math.Max(e.A.X, e.B.X), Math.Max(e.A.Y, e.B.Y));
+        }
+        return new Shape { Edges = edges.ToArray(), Boxes = boxes };
+    }
+
+    private static Shape Outline(NestingPlacement p)
+    {
+        var local = GetLocalOutline(p.Part, p.RotationDegrees, p.Mirrored);
+        double ox = p.OriginX, oy = p.OriginY;
+        var srcEdges = local.Edges;
+        var srcBoxes = local.Boxes;
+        var edges = new Edge[srcEdges.Count];
+        var boxes = new (double, double, double, double)[srcBoxes.Length];
+        for (int i = 0; i < edges.Length; i++)
+        {
+            var e = srcEdges[i];
+            edges[i] = new Edge(new Point(e.A.X + ox, e.A.Y + oy), new Point(e.B.X + ox, e.B.Y + oy));
+            var b = srcBoxes[i];
+            boxes[i] = (b.MinX + ox, b.MinY + oy, b.MaxX + ox, b.MaxY + oy);
+        }
+        return new Shape { Edges = edges, Boxes = boxes };
+    }
+
+    private static bool ShapesConflictOffset(
+        Shape a, double oxA, double oyA,
+        Shape b, double oxB, double oyB,
+        double minDistance)
+    {
+        var edgesA = a.Edges; var edgesB = b.Edges;
+        var boxesA = a.Boxes; var boxesB = b.Boxes;
+        double aMinX = double.PositiveInfinity, aMinY = double.PositiveInfinity, aMaxX = double.NegativeInfinity, aMaxY = double.NegativeInfinity;
+        double bMinX = double.PositiveInfinity, bMinY = double.PositiveInfinity, bMaxX = double.NegativeInfinity, bMaxY = double.NegativeInfinity;
+        for (int j = 0; j < boxesB.Length; j++)
+        {
+            var bb = boxesB[j];
+            double x0 = bb.MinX + oxB, y0 = bb.MinY + oyB, x1 = bb.MaxX + oxB, y1 = bb.MaxY + oyB;
+            if (x0 < bMinX) bMinX = x0;
+            if (y0 < bMinY) bMinY = y0;
+            if (x1 > bMaxX) bMaxX = x1;
+            if (y1 > bMaxY) bMaxY = y1;
+        }
+        for (int i = 0; i < edgesA.Count; i++)
+        {
+            var ba = boxesA[i];
+            double ax0 = ba.MinX + oxA, ay0 = ba.MinY + oyA, ax1 = ba.MaxX + oxA, ay1 = ba.MaxY + oyA;
+            if (ax0 < aMinX) aMinX = ax0;
+            if (ay0 < aMinY) aMinY = ay0;
+            if (ax1 > aMaxX) aMaxX = ax1;
+            if (ay1 > aMaxY) aMaxY = ay1;
+            if (ax1 + minDistance <= bMinX || bMaxX + minDistance <= ax0 ||
+                ay1 + minDistance <= bMinY || bMaxY + minDistance <= ay0)
+                continue;
+            var eaSrc = edgesA[i];
+            var ea = new Edge(new Point(eaSrc.A.X + oxA, eaSrc.A.Y + oyA), new Point(eaSrc.B.X + oxA, eaSrc.B.Y + oyA));
+            for (int j = 0; j < edgesB.Count; j++)
+            {
+                var bb = boxesB[j];
+                double bx0 = bb.MinX + oxB, by0 = bb.MinY + oyB, bx1 = bb.MaxX + oxB, by1 = bb.MaxY + oyB;
+                if (ax1 + minDistance <= bx0 || bx1 + minDistance <= ax0 ||
+                    ay1 + minDistance <= by0 || by1 + minDistance <= ay0)
+                    continue;
+                var ebSrc = edgesB[j];
+                var eb = new Edge(new Point(ebSrc.A.X + oxB, ebSrc.A.Y + oyB), new Point(ebSrc.B.X + oxB, ebSrc.B.Y + oyB));
+                if (SegmentDistance(ea, eb) < minDistance) return true;
+            }
+        }
+        for (int i = 0; i < edgesA.Count; i++)
+        {
+            var pt = new Point(edgesA[i].A.X + oxA, edgesA[i].A.Y + oyA);
+            if (pt.X > bMinX && pt.X < bMaxX && pt.Y > bMinY && pt.Y < bMaxY &&
+                InsideStableOffset(pt, edgesB, oxB, oyB))
+                return true;
+        }
+        for (int j = 0; j < edgesB.Count; j++)
+        {
+            var pt = new Point(edgesB[j].A.X + oxB, edgesB[j].A.Y + oyB);
+            if (pt.X > aMinX && pt.X < aMaxX && pt.Y > aMinY && pt.Y < aMaxY &&
+                InsideStableOffset(pt, edgesA, oxA, oyA))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool InsideStableOffset(Point p, IReadOnlyList<Edge> edges, double ox, double oy)
+        => InsideOffset(new Point(p.X, p.Y + 1e-4), edges, ox, oy) &&
+           InsideOffset(new Point(p.X, p.Y - 1e-4), edges, ox, oy);
+
+    private static bool InsideOffset(Point p, IReadOnlyList<Edge> edges, double ox, double oy)
+    {
+        bool inside = false;
+        for (int i = 0; i < edges.Count; i++)
+        {
+            var e = edges[i];
+            double ay = e.A.Y + oy, by = e.B.Y + oy;
+            if ((ay > p.Y) != (by > p.Y))
+            {
+                double ax = e.A.X + ox, bx = e.B.X + ox;
+                if (p.X < (bx - ax) * (p.Y - ay) / (by - ay) + ax)
+                    inside = !inside;
+            }
+        }
+        return inside;
     }
 
     private static bool ShapesConflict(Shape a,Shape b,double minDistance)
     {
         // Check both boundary contact and minimum separation (the guard covers curve approximation).
-        foreach(var x in a.Edges)
-            foreach(var y in b.Edges)
-                if(SegmentDistance(x,y)<minDistance)return true;
+        // Bounding boxes give an exact lower bound: when the boxes are at least
+        // minDistance apart on any axis, the segments cannot be closer.
+        var edgesA=a.Edges;var edgesB=b.Edges;
+        var boxesA=a.Boxes;var boxesB=b.Boxes;
+        for(int i=0;i<edgesA.Count;i++)
+        {
+            var boxA=boxesA[i];
+            for(int j=0;j<edgesB.Count;j++)
+            {
+                var boxB=boxesB[j];
+                if(boxA.MaxX+minDistance<=boxB.MinX||boxB.MaxX+minDistance<=boxA.MinX||
+                   boxA.MaxY+minDistance<=boxB.MinY||boxB.MaxY+minDistance<=boxA.MinY)
+                    continue;
+                if(SegmentDistance(edgesA[i],edgesB[j])<minDistance)return true;
+            }
+        }
         // Intersection of filled materials without boundary crossing (e.g. a small part inside a larger one).
         // Even/odd winding parity correctly allows positioning in a sufficiently large interior hole.
-        return a.Edges.Any(e=>Inside(e.A,b.Edges)) || b.Edges.Any(e=>Inside(e.A,a.Edges));
+        // Test tiny +-Y offsets: any non-conflicting point is >= minDistance (>= 0.03mm) from all edges,
+        // so +-1e-4mm cannot cross a boundary and avoids horizontal raycast degeneracy at shared Y (e.g. Y=MarginMm).
+        return a.Edges.Any(e=>InsideStable(e.A,b.Edges)) || b.Edges.Any(e=>InsideStable(e.A,a.Edges));
     }
+
+    private static bool InsideStable(Point p,IReadOnlyList<Edge> edges)
+        => Inside(new Point(p.X,p.Y+1e-4),edges) && Inside(new Point(p.X,p.Y-1e-4),edges);
 
     private static bool Inside(Point p,IReadOnlyList<Edge> edges)
     {

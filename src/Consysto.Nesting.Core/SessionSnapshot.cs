@@ -225,12 +225,13 @@ public static class LayoutSnapshot
         IReadOnlyDictionary<PartDefinition,int> index,int sheet)
     {
         var bounds=PlacementGeometry.PlacedCutBounds(placement);
+        // Full precision on purpose: a capture must restore the exact state the
+        // validator saw, down to the last bit of the gap clearance.
         return new PlacementDto(placement.Id.ToString("N"),
             index.TryGetValue(placement.Part,out int partIndex)?partIndex:-1,
-            placement.Instance,sheet,Math.Round(placement.OriginX,4),
-            Math.Round(placement.OriginY,4),Math.Round(placement.RotationDegrees,4),
-            placement.Mirrored,Math.Round(bounds.MinX,4),Math.Round(bounds.MinY,4),
-            Math.Round(bounds.MaxX,4),Math.Round(bounds.MaxY,4));
+            placement.Instance,sheet,placement.OriginX,
+            placement.OriginY,placement.RotationDegrees,
+            placement.Mirrored,bounds.MinX,bounds.MinY,bounds.MaxX,bounds.MaxY);
     }
 
     private static PartGeometryDto PartGeometry(PartDefinition part,int index,

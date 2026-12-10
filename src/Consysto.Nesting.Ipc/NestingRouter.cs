@@ -10,12 +10,14 @@ public sealed class NestingRouter
 {
     private readonly string app;
     private readonly string version;
+    private readonly Func<string?>? licenseGuard;
 
-    public NestingRouter(LayoutWorkspace workspace,string app,string version)
+    public NestingRouter(LayoutWorkspace workspace,string app,string version,Func<string?>? licenseGuard=null)
     {
         Workspace=workspace;
         this.app=app;
         this.version=version;
+        this.licenseGuard=licenseGuard;
     }
 
     public LayoutWorkspace Workspace { get; }
@@ -43,11 +45,13 @@ public sealed class NestingRouter
             case NestingOperations.Evaluate:
                 return LayoutSnapshot.Evaluate(Workspace.Session);
             case NestingOperations.ExperimentCreate:
+                RequireLicense();
                 return LayoutSnapshot.Experiment(Workspace.CreateExperiment());
             case NestingOperations.ExperimentEvaluate:
                 return LayoutSnapshot.Experiment(Required(arguments));
             case NestingOperations.ExperimentMove:
             {
+                RequireLicense();
                 var experiment=Required(arguments);
                 Apply(experiment.Move(Ids(arguments),Number(arguments,"dx",0),
                     Number(arguments,"dy",0)));
@@ -55,6 +59,7 @@ public sealed class NestingRouter
             }
             case NestingOperations.ExperimentRotate:
             {
+                RequireLicense();
                 var experiment=Required(arguments);
                 Apply(experiment.Rotate(Ids(arguments),Number(arguments,"degrees",0),
                     Bool(arguments,"individually")));
@@ -62,12 +67,14 @@ public sealed class NestingRouter
             }
             case NestingOperations.ExperimentMirror:
             {
+                RequireLicense();
                 var experiment=Required(arguments);
                 Apply(experiment.Mirror(Ids(arguments)));
                 return LayoutSnapshot.Experiment(experiment);
             }
             case NestingOperations.ExperimentSet:
             {
+                RequireLicense();
                 var experiment=Required(arguments);
                 var id=GuidArgument(arguments,"placementId");
                 Apply(experiment.SetPlacement(id,Number(arguments,"x",double.NaN),
@@ -82,8 +89,22 @@ public sealed class NestingRouter
                     throw new NestingIpcException("Эксперимент не найден.");
                 return new {ok=true};
             }
+            case NestingOperations.PartPermission:
+            {
+                RequireLicense();
+                bool allowed=Bool(arguments,"allowed");
+                int changed=Bool(arguments,"all")
+                    ?Workspace.Session.SetMirrorPermissionAll(allowed)
+                    :Workspace.Session.SetMirrorPermission(
+                        Int(arguments,"partIndex")
+                        ??throw new NestingIpcException("Не указан partIndex."),
+                        allowed);
+                return new{ok=true,changedParts=changed,
+                    revision=Workspace.Session.RevisionId};
+            }
             case NestingOperations.ExperimentPropose:
             {
+                RequireLicense();
                 var id=GuidArgument(arguments,"experimentId");
                 var expected=Text(arguments,"expectedRevision")
                     ??throw new NestingIpcException(
@@ -102,6 +123,13 @@ public sealed class NestingRouter
                 throw new NestingIpcException(
                     "Неизвестная операция моста нестинга: "+operation);
         }
+    }
+
+    private void RequireLicense()
+    {
+        var err=licenseGuard?.Invoke();
+        if(!string.IsNullOrEmpty(err))
+            throw new NestingIpcException(err);
     }
 
     private LayoutExperiment Required(JsonElement? arguments)

@@ -1,27 +1,26 @@
 ﻿# Consysto Nesting — isolated technical prototype 0.1
+> **Текущее состояние (2026-12-03): Preview 0.1.58.** Реализованы контурный Nesting, ручное редактирование, `.cnest`, DXF/LXDS, листовая графика, производственный XLSX-отчёт и подключён импорт листовых Inventor IPT. Реальный экспорт IPT проверен; сквозной UI→раскладка тест ещё требуется. Это технический preview, не CAM-сертифицированная система.
+>
+> Навигация: [Индекс проекта](docs/PROJECT-INDEX.md) · [Карта архитектуры](docs/Architecture.md) · [Рабочее резюме](docs/WORK-SUMMARY-2026-12-03.md) · [Inventor Adapter](docs/INVENTOR-ADAPTER.md) · [MCP Bridge](docs/MCP-BRIDGE.md) · [Release 0.1.58](docs/RELEASE-v0.1.58.md)
 
 Independent Windows desktop application for sheet nesting. Separate repository from `D:\PROJECTS\ConsystoFlatPattern`; the existing Inventor add-in and its installation are not modified.
 
-## Current prototype
+## Current prototype (Preview 0.1.58)
 
-- Windows Forms desktop executable (.NET 8), drag-and-drop or dialog-based DXF import.
-- Strict DXF validation using **copied and independently built** `DxfParser`, `DxfContourValidator`, and `DxfIntersections` from the existing Consysto FlatPattern Geometry codebase. Copies are in `src/Consysto.Nesting.Core/Geometry` and must be synchronised deliberately, never overwritten automatically.
-- Only explicit millimetre DXF (`$INSUNITS=4`) and supported closed 2D cutting contours on `CUT`, `CUTTING`, `IV_OUTER_PROFILE(S)` and `IV_INTERIOR_PROFILE(S)` layers are accepted. Unknown entities, critical contour defects and MARK/ETCH are blocked. No silent guesses about units or layers.
-- Quantity per part and adjustable sheet dimensions/gap/margin.
-- **Baseline rectangle shelf packing** without rotations; safe separations by bounding boxes. NOT an optimized irregular polygon nesting engine.
-- Exact supported LINE, ARC and CIRCLE cutting primitives preserved on the exported sheet DXF. The preview uses sampled curves only for display; exported geometry remains exact. Reparse and validate output; existing files are never overwritten.
-- Read-only CAD installation discovery using COM ProgID registration and Windows uninstall metadata: Autodesk Inventor, SolidWorks, KOMPAS-3D. This does NOT activate CAD or claim native import readiness.
+- Windows Forms / WebView2 desktop application (.NET 8), DXF and sheet-metal Inventor IPT import by dialog or drag-and-drop.
+- Contour-aware nesting using Clipper2/NFP, global search and adaptive repair; holes and concave pockets are considered. Independent collision, gap and sheet-boundary validation remains the final gate.
+- Manual editing: move, rotate, mirror with per-part permission, multi-select/group transforms, align/distribute, copy/cut/paste across sheets and Undo/Redo.
+- `.cnest` project persistence, stable placement IDs, operation history, MCP bridge with revision-bound proposals and explicit operator approval.
+- Sheet graphics (CUT/ENGRAVE), parametric shapes, vector text and arrays; DXF/LXDS export.
+- Production settings and XLSX reporting for parts, sheets, rectangular remnants, mass, path length, pierces and estimated time.
+- Inventor IPT import uses a separate bridge process and a temporary source copy. A real sheet-metal IPT export has been verified; the complete IPT-to-layout UI flow still needs an end-to-end automated test.
 
-## Not available yet
+## Not available / not production-certified
 
-- Actual extraction from IAM/IPT, SLDASM/SLDPRT, A3D/M3D/CDW (adapters are interface-only).
-- SVG, CDR, DWG import.
-- Irregular-polygon nesting, rotations, part-in-hole placement, common-line cutting, remnant sheets, manual moves.
-- Materials/thickness grouping, grain direction, tool kerf compensation, lead-in/out, CAM postprocessors.
-- Subscriptions, billing, installer, Caramel theme integration.
-
-**Do not use this prototype as a final manufacturing CAM solution.** Operators must verify units, contours, process constraints, cutting sequence and toolpath in their CAM software.
-
+- IAM assembly traversal and import; ordinary non-sheet-metal IPT; SolidWorks and KOMPAS native import adapters.
+- CAM certification, machine-specific postprocessing, cut sequencing and fully accurate machine-time simulation.
+- Irregular reusable-remnant recognition inside holes and concave pockets; current remnant reporting is conservative and rectangular.
+- This is a technical preview. Verify geometry, process settings and toolpaths in the target CAM software before cutting.
 ## Build and check
 
 ```powershell
@@ -243,3 +242,21 @@ when the operator presses «Применить». The apply is refused as stale 
 the operator edited the layout after the proposal arrived. There is no
 bridge operation to apply a proposal — only the window can. See
 docs/MCP-BRIDGE.md.
+
+The sheet panel has a «Полоса справа, мм» field: the optimizer's search
+runs inside the truncated sheet so a clean reusable strip of that width
+is guaranteed along the right edge (the returned layout carries the real
+sheet size). An operator-edited incumbent competes only when it respects
+the strip. Measured on the real 43-part Platinum sheet with a 1046 mm
+reserve: the constraint holds (maxX 1937.3 ≤ 1944), but the current
+search needs 2 sheets — the operator's one-sheet 1944 mm result still
+requires contour-level interlocking that is not built yet.
+
+A first cross-sheet contour merge stage now exists
+(`ContourPocketRefiner.TryMergeToFirstSheet`): it pulls second-sheet
+parts into verified pockets, notches and hang-through mouths of the
+first sheet, checked by exact CUT contours. On the real 43-part sheet it
+merges all 11 donors when no strip is reserved (one sheet, X_max 2669),
+but with the 1046 mm reserve the first sheet is too sparse and the merge
+stops after 1/11 — reaching the operator's single 1944 mm sheet from
+scratch still requires a full contour packer with cascade rearrangement.

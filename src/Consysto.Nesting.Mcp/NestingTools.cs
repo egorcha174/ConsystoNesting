@@ -123,6 +123,25 @@ public sealed class NestingTools(NestingIpcClient client)
         [Description("Short note for the operator, what this proposal improves")] string? note=null)
         =>Execute(NestingOperations.ExperimentPropose,new{experimentId,expectedRevision,note});
 
+    [McpServerTool(Name="set_mirror_permission"), Description(
+        "Set the operator's mirror permission in part metadata. With all=true it "+
+        "applies to every part. This changes what the optimizer and experiments "+
+        "may mirror; it never moves a placement. The revision changes because "+
+        "part metadata is part of it.")]
+    public Task<string> SetMirrorPermission(
+        [Description("Part index; omit when all=true")] int? partIndex=null,
+        [Description("Apply to every part in the list")] bool all=false,
+        [Description("true=allow mirroring, false=forbid")] bool allowed=true)
+    {
+        if(all&&partIndex!=null)
+            return Task.FromResult(JsonSerializer.Serialize(new
+            {
+                ok=false,operation="part-permission",
+                error="Укажите либо all=true, либо partIndex."
+            },NestingProtocol.Json));
+        return Execute(NestingOperations.PartPermission,new{partIndex,all,allowed});
+    }
+
     private static Dictionary<string,object?> Arguments(string experimentId,
         string[]? placementIds,object? extra)
     {

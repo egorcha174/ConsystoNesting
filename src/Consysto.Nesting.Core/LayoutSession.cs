@@ -93,6 +93,61 @@ public sealed class LayoutSession
     public void RecordAttempt(string kind,string description,bool accepted,string? note=null)
         =>Record(kind,description,Array.Empty<Guid>(),Stamp(),accepted,note);
 
+    /// <summary>Changes the operator's mirror permission for one part. The part
+    /// record is replaced everywhere, placements keep their ids, the revision
+    /// changes because part metadata is part of it.</summary>
+    public int SetMirrorPermission(int partIndex,bool allowed)
+    {
+        if(partIndex<0||partIndex>=Parts.Count)
+            throw new ArgumentOutOfRangeException(nameof(partIndex));
+        var current=Parts[partIndex];
+        if(current.AllowAutoMirror==allowed)return 0;
+        var before=Stamp();
+        var updated=current with{AllowAutoMirror=allowed};
+        Parts[partIndex]=updated;
+        int placements=ReplacePartReferences(current,updated);
+        Record("mirror-permission",
+            $"Зеркало для «{updated.Name}»: "+(allowed?"разрешено":"запрещено"),
+            Array.Empty<Guid>(),before);
+        return placements;
+    }
+
+    /// <summary>Bulk variant: one journal entry for every part that changes.</summary>
+    public int SetMirrorPermissionAll(bool allowed)
+    {
+        var before=Stamp();
+        int changedParts=0,placements=0;
+        for(int i=0;i<Parts.Count;i++)
+        {
+            var current=Parts[i];
+            if(current.AllowAutoMirror==allowed)continue;
+            var updated=current with{AllowAutoMirror=allowed};
+            Parts[i]=updated;
+            changedParts++;
+            placements+=ReplacePartReferences(current,updated);
+        }
+        if(changedParts>0)
+            Record("mirror-permission",
+                $"Зеркало {(allowed?"разрешено":"запрещено")} для всех деталей "+
+                $"({changedParts} из {Parts.Count})",
+                Array.Empty<Guid>(),before);
+        return changedParts;
+    }
+
+    private int ReplacePartReferences(PartDefinition current,PartDefinition updated)
+    {
+        if(Layout==null)return 0;
+        int changed=0;
+        foreach(var sheet in Layout.Sheets)
+        for(int i=0;i<sheet.Placements.Count;i++)
+            if(ReferenceEquals(sheet.Placements[i].Part,current))
+            {
+                sheet.Placements[i]=sheet.Placements[i] with{Part=updated};
+                changed++;
+            }
+        return changed;
+    }
+
     public LayoutCommandResult Move(int sheetIndex,IReadOnlyCollection<int> indices,
         double deltaX,double deltaY,bool allowDraft=true)
     {
@@ -190,6 +245,55 @@ public sealed class LayoutSession
         foreach(var placement in moving)target.Add(placement with{SheetIndex=destination});
         Record("transfer",$"Перенесено {moving.Length} деталей на лист {destination+1}",
             ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    /// <summary>Removes the specified sheet; any placements on it are moved to <paramref name="transferSheetIndex"/>.</summary>
+    public LayoutCommandResult RemoveSheet(int sheetIndex,int transferSheetIndex=-1)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(Layout.Sheets.Count<=1)return LayoutCommandResult.Fail("Нельзя удалить единственный лист раскладки.");
+        if(sheetIndex<0||sheetIndex>=Layout.Sheets.Count)
+            return LayoutCommandResult.Fail("Лист не найден.");
+
+        var removedSheet=Layout.Sheets[sheetIndex];
+        Guid[] movedIds=Array.Empty<Guid>();
+        int destIndex=transferSheetIndex;
+        if(removedSheet.Placements.Count>0)
+        {
+            if(destIndex<0)destIndex=sheetIndex>0?sheetIndex-1:1;
+            if(destIndex<0||destIndex>=Layout.Sheets.Count||destIndex==sheetIndex)
+                return LayoutCommandResult.Fail("Неверный лист назначения для переноса деталей.");
+        }
+
+        var before=Stamp();
+        if(removedSheet.Placements.Count>0)
+        {
+            movedIds=removedSheet.Placements.Select(p=>p.Id).ToArray();
+            var targetList=Layout.Sheets[destIndex].Placements;
+            foreach(var p in removedSheet.Placements)
+                targetList.Add(p with{SheetIndex=destIndex});
+        }
+
+        Layout.Sheets.RemoveAt(sheetIndex);
+        for(int i=0;i<Layout.Sheets.Count;i++)
+        {
+            var sh=Layout.Sheets[i];
+            if(sh.Index!=i||sh.Placements.Any(p=>p.SheetIndex!=i))
+            {
+                var reindexed=new NestingSheet{Index=i};
+                foreach(var p in sh.Placements)
+                    reindexed.Placements.Add(p with{SheetIndex=i});
+                reindexed.Graphics.AddRange(sh.Graphics);
+                Layout.Sheets[i]=reindexed;
+            }
+        }
+
+        int finalDest=movedIds.Length>0?(destIndex>sheetIndex?destIndex-1:destIndex):-1;
+        string desc=movedIds.Length>0
+            ?$"Удалён лист {sheetIndex+1}, перенесено деталей: {movedIds.Length} на лист {finalDest+1}"
+            :$"Удалён пустой лист {sheetIndex+1}";
+        Record("sheet-remove",desc,movedIds,before);
         return LayoutCommandResult.Success;
     }
 

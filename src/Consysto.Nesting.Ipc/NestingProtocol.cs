@@ -72,6 +72,7 @@ public static class NestingOperations
     public const string ExperimentEvaluate="experiment-evaluate";
     public const string ExperimentDiscard="experiment-discard";
     public const string ExperimentPropose="experiment-propose";
+    public const string PartPermission="part-permission";
 }
 
 public sealed class NestingIpcException:Exception

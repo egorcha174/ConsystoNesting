@@ -6,6 +6,7 @@ internal static class Program
     {
         try
         {
+            AppLoc.Apply(UiSettings.Load().Language);
             ApplicationConfiguration.Initialize();
             Application.Run(new MainForm());
         }
@@ -19,7 +20,10 @@ internal static class Program
                 File.AppendAllText(Path.Combine(folder,"startup-errors.log"),$"{DateTimeOffset.Now:O}\r\n{message}\r\n\r\n");
             }
             catch { /* Logging must not hide the original failure. */ }
-            MessageBox.Show("Ошибка запуска Consysto Nesting:\n"+ex.Message+"\n\nПодробности: %LOCALAPPDATA%\\Consysto\\Nesting\\startup-errors.log",
+            MessageBox.Show(
+                AppLoc.T(
+                    "Ошибка запуска Consysto Nesting:\n"+ex.Message+"\n\nПодробности: %LOCALAPPDATA%\\Consysto\\Nesting\\startup-errors.log",
+                    "Failed to start Consysto Nesting:\n"+ex.Message+"\n\nDetails: %LOCALAPPDATA%\\Consysto\\Nesting\\startup-errors.log"),
                 "Consysto Nesting",MessageBoxButtons.OK,MessageBoxIcon.Error);
         }
     }

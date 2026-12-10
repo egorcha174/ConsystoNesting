@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Consysto Nesting — Руководство пользователя</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --panel: #f9fbfe;
+      --ink: #0f172a;
+      --ink-2: #475569;
+      --muted: #64748b;
+      --line: #dbe3ee;
+      --line-strong: #bcc8da;
+      --accent: #2563eb;
+      --accent-2: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --ok: #15803d;
+      --ok-soft: #f0fdf4;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --shadow: 0 8px 28px rgba(15, 23, 42, .06);
+      --radius: 12px;
+      --toc-w: 270px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1220;
+        --surface: #111b2e;
+        --panel: #152238;
+        --ink: #e2e8f0;
+        --ink-2: #cbd5e1;
+        --muted: #94a3b8;
+        --line: #23334f;
+        --line-strong: #334a70;
+        --accent: #60a5fa;
+        --accent-2: #3b82f6;
+        --accent-soft: rgba(59, 130, 246, .16);
+        --ok: #4ade80;
+        --ok-soft: rgba(34, 197, 94, .12);
+        --warn: #fbbf24;
+        --warn-soft: rgba(245, 158, 11, .14);
+        --shadow: 0 10px 30px rgba(0, 0, 0, .35);
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font: 15px/1.62 "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      backdrop-filter: blur(8px);
+    }
+    .topbar-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      display: grid;
+      place-items: center;
+      flex: none;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, .28);
+    }
+    .brand-logo svg { width: 20px; height: 20px; fill: #ffffff; }
+    .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -.01em; }
+    .brand-sub { font-size: 12.5px; color: var(--muted); }
+    .topbar-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 12.5px;
+      text-decoration: none;
+    }
+    .layout {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 24px;
+      display: grid;
+      grid-template-columns: var(--toc-w) minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    .toc {
+      position: sticky;
+      top: 76px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px 14px;
+      box-shadow: var(--shadow);
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+    }
+    .toc-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: var(--muted);
+      margin: 0 0 10px 8px;
+    }
+    .toc a {
+      display: block;
+      padding: 6px 10px;
+      border-radius: 8px;
+      color: var(--ink-2);
+      text-decoration: none;
+      font-size: 13.5px;
+      line-height: 1.35;
+      transition: background-color .12s, color .12s;
+    }
+    .toc a:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .content {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+    .hero {
+      background: linear-gradient(135deg, rgba(37, 99, 235, .10), rgba(37, 99, 235, .02)), var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 26px 28px;
+      box-shadow: var(--shadow);
+    }
+    .hero h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      line-height: 1.2;
+      letter-spacing: -.02em;
+    }
+    .hero p {
+      margin: 0 0 16px;
+      color: var(--ink-2);
+      max-width: 78ch;
+    }
+    .feat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .feat-card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .feat-card b { display: block; font-size: 13.5px; margin-bottom: 4px; color: var(--ink); }
+    .feat-card span { font-size: 13px; color: var(--ink-2); line-height: 1.45; display: block; }
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      box-shadow: var(--shadow);
+      scroll-margin-top: 78px;
+    }
+    section.card h2 {
+      margin: 0 0 12px;
+      font-size: 19px;
+      line-height: 1.25;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sec-num {
+      display: inline-grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 700;
+      flex: none;
+    }
+    h3 { margin: 16px 0 8px; font-size: 15.5px; color: var(--ink); }
+    p { margin: 0 0 10px; color: var(--ink-2); }
+    ul, ol { margin: 0 0 12px; padding-left: 22px; color: var(--ink-2); }
+    li { margin-bottom: 6px; }
+    li b, p b { color: var(--ink); }
+    code {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 13px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+    kbd {
+      display: inline-block;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.3;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--panel);
+      border: 1px solid var(--line-strong);
+      box-shadow: inset 0 -1px 0 var(--line-strong);
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .callout {
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 12px 0;
+      border: 1px solid var(--line);
+      background: var(--accent-soft);
+      color: var(--ink);
+      font-size: 14px;
+    }
+    .callout.is-ok { background: var(--ok-soft); border-color: rgba(34, 197, 94, .35); }
+    .callout.is-warn { background: var(--warn-soft); border-color: rgba(245, 158, 11, .35); }
+    .callout b { display: block; margin-bottom: 3px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 6px;
+      font-size: 13.8px;
+    }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    th {
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      color: var(--muted);
+      background: var(--panel);
+    }
+    tr:last-child td { border-bottom: 0; }
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-top: 8px;
+    }
+    .step {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .step-badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 6px;
+    }
+    .footer {
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+      padding: 10px 0 24px;
+    }
+    @media (max-width: 920px) {
+      .layout { grid-template-columns: 1fr; padding: 14px; }
+      .toc { position: static; max-height: none; }
+    }
+    @media print {
+      body { background: #ffffff; color: #000000; }
+      .topbar, .toc { display: none; }
+      .layout { display: block; padding: 0; }
+      section.card, .hero { box-shadow: none; break-inside: avoid; border-color: #cbd5e1; margin-bottom: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 14 14"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="7.5" y="1.5" width="5" height="3.5" rx="1"/><rect x="1.5" y="7.5" width="7" height="5" rx="1"/><rect x="9.5" y="6" width="3" height="6.5" rx="1"/></svg>
+        </div>
+        <div>
+          <div class="brand-title">Consysto Nesting — Руководство пользователя</div>
+          <div class="brand-sub">Автономная справка (доступна в программе по клавише <kbd>F1</kbd> или кнопке <b>?</b>)</div>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span>Windows 10 / 11 (x64)</span>
+        <a class="pill" href="https://consysto.pro/nesting.html" target="_blank" rel="noopener">consysto.pro/nesting.html</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="toc" aria-label="Содержание">
+      <div class="toc-title">Содержание</div>
+      <a href="#about">1. О программе</a>
+      <a href="#quickstart">2. Быстрый старт</a>
+      <a href="#interface">3. Интерфейс программы</a>
+      <a href="#import">4. Импорт DXF и слои</a>
+      <a href="#nesting">5. Раскрой и поворот листа</a>
+      <a href="#remnants">6. Деловые остатки и номера</a>
+      <a href="#cad">7. Графика, CAD-редактор и массивы</a>
+      <a href="#cam">8. Технология (CAM) и CypCut (.lxds)</a>
+      <a href="#formats">9. Форматы файлов и отчёты</a>
+      <a href="#hotkeys">10. Горячие клавиши и мышь</a>
+      <a href="#license">11. Лицензирование и поддержка</a>
+    </nav>
+
+    <main class="content">
+      <div class="hero" id="about">
+        <h1>Consysto Nesting — контурный раскрой листового металла</h1>
+        <p>
+          <b>Consysto Nesting</b> — настольное приложение для автоматического и интерактивного контурного раскроя деталей из DXF, доработки геометрии встроенным CAD-редактором и подготовки готовых карт раскроя для станков лазерной резки (включая прямой экспорт и импорт проектов <b>CypCut <code>.lxds</code></b>).
+        </p>
+        <div class="feat-grid">
+          <div class="feat-card">
+            <b>Настоящий контурный раскрой</b>
+            <span>Размещает мелкие детали внутри отверстий и открытых карманов крупных деталей с учётом зазора и шага угла.</span>
+          </div>
+          <div class="feat-card">
+            <b>Прямая работа с CypCut (.lxds)</b>
+            <span>Поддержка блоков, совмещённого реза (Coedge), порядка резки, врезок, компенсации реза (Kerf) и микроперемычек.</span>
+          </div>
+          <div class="feat-card">
+            <b>Деловые остатки и номера</b>
+            <span>Выделяет пригодные прямоугольные остатки листа, маркирует их размерами и гравирует номера деталей с таблицей <code>.xlsx</code>.</span>
+          </div>
+          <div class="feat-card">
+            <b>Встроенный CAD и полная автономность</b>
+            <span>Работает локально без интернета и облака: примитивы, Trim/Extend/Split/Explode/Scale, массивы, линейка и привязки OSnap.</span>
+          </div>
+        </div>
+      </div>
+
+      <section class="card" id="quickstart">
+        <h2><span class="sec-num">2</span>Быстрый старт за 5 шагов</h2>
+        <div class="steps">
+          <div class="step">
+            <div class="step-badge">Шаг 1 · Импорт</div>
+            <b>Загрузите детали</b>
+            <p>Перетащите файлы <code>.dxf</code> прямо на окно программы или нажмите <b>＋ DXF</b>. При необходимости укажите назначение слоёв.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Шаг 2 · Лист</div>
+            <b>Задайте формат и допуски</b>
+            <p>Выберите формат листа, задайте <b>Зазор</b> между деталями и <b>Отступ</b> от края листа. В списке деталей установите количество и разрешение зеркала.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Шаг 3 · Расчёт</div>
+            <b>Запустите раскрой</b>
+            <p>Нажмите <b>Оптимизировать</b> (с выбором шага угла и лимита времени) или <b>Быстрая</b> для мгновенной раскладки по габаритам.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Шаг 4 · Проверка и CAM</div>
+            <b>Доработайте раскладку</b>
+            <p>Поверните листы или детали, при необходимости добавьте деловые остатки, врезки, компенсацию реза и микроперемычки на вкладке <b>Технология (CAM)</b>.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Шаг 5 · Выгрузка</div>
+            <b>Экспортируйте на станок</b>
+            <p>Нажмите <b>↓ Экспорт DXF</b> или выберите <b>Экспорт CypCut (.lxds)</b> из меню экспорта / вкладки CAM.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="interface">
+        <h2><span class="sec-num">3</span>Интерфейс программы</h2>
+        <ul>
+          <li><b>Верхняя панель:</b> <b>Новый</b>, <b>Открыть</b> (<code>.cnest</code> или <code>.lxds</code>), <b>＋ DXF</b>, <b>Сохранить</b> (<code>.cnest</code>), <b>Слои</b>, переключатель <b>Цвет деталей</b>, статус и управление <b>Лицензией</b>, <b>Настройки (⚙)</b>, <b>Справка (?)</b>, <b>↓ Экспорт DXF</b> и меню дополнительных форматов (<b>▾</b>).</li>
+          <li><b>Лента инструментов (3 вкладки):</b>
+            <ul>
+              <li><b>Раскрой и лист:</b> группа <i>Лист и вид</i> (новый лист, поворот листа на 90° ↷, весь лист, к выделенному, линейка, показ деловых кусков) и группа <i>Правка</i> (отмена, копировать, вставить, отразить, масштабировать деталь).</li>
+              <li><b>Графика и массивы:</b> переключение инструмента выбора, линейки и слоя примитивов (<code>Рез</code> / <code>Грав.</code>), примитивы рисования, CAD-операции, прямоугольный и круговой массивы, сборка графики в деталь.</li>
+              <li><b>Технология (CAM):</b> объединение в блоки, совмещённый рез краями (Coedge), сортировка очереди резки, показ траектории и симуляция резки лазером, настройка и переключатели врезок, компенсации (Kerf) и микроперемычек, экспорт в <code>.lxds</code>.</li>
+            </ul>
+          </li>
+          <li><b>Левая панель:</b> параметры листа и запуска расчёта, настройки гравировки номеров деталей и список деталей проекта с поиском, количеством и разрешением зеркалирования. Ширина панели регулируется перетаскиванием разделителя (двойной клик сбрасывает ширину).</li>
+          <li><b>Центральная область:</b> сводка заполнения и делового остатка, интерактивный холст листа, контекстная панель трансформирования при выделении деталей и панель симуляции резки.</li>
+          <li><b>Нижняя строка статуса:</b> подсказки и уведомления, текущие координаты курсора <code>X · Y</code>, переключатели <b>Сетка</b>, <b>К сетке</b>, <b>Привязка (OSnap)</b> и типов привязок.</li>
+          <li><b>Правая панель «Листы»:</b> миниатюры всех листов проекта с процентом заполнения, количеством деталей, габаритом занятой зоны и контекстным меню листа (оптимизировать конкретный лист, экспорт DXF, удаление листа).</li>
+        </ul>
+      </section>
+
+      <section class="card" id="import">
+        <h2><span class="sec-num">4</span>Импорт DXF и работа со слоями</h2>
+        <p>
+          Программа проверяет геометрию каждого DXF при загрузке, чтобы на станок не попали разомкнутые контуры или чертежи в неверном масштабе.
+        </p>
+        <ul>
+          <li><b>Единицы измерения:</b> ожидаются миллиметры (<code>$INSUNITS = 4</code>). Поддерживаются кириллические имена слоёв в кодировке Windows-1251 (<code>ANSI_1251</code>).</li>
+          <li><b>Назначение слоёв:</b> если в DXF обнаружены неизвестные слои или слой <code>0</code>, открывается диалог <b>Назначение слоёв DXF</b> с предпросмотром контуров:
+            <ul>
+              <li><b>Рез (CUT)</b> — замкнутые режущие контуры детали и её отверстия;</li>
+              <li><b>Гравировка (ENGRAVE)</b> — линии/текст маркировки (могут быть незамкнутыми);</li>
+              <li><b>Гиб (только просмотр)</b> — вспомогательные линии сгиба, не попадают в резку;</li>
+              <li><b>Игнорировать</b> — слои чертежа, рамки и размеры, исключаемые из детали.</li>
+            </ul>
+          </li>
+          <li><b>Пакетное назначение:</b> галочка <i>«Применить к другим DXF с таким же набором слоёв»</i> ускоряет импорт больших партий файлов из одной CAD-системы.</li>
+          <li><b>Автосшивка и дубли:</b> в настройках (⚙) можно задать допуск сшивки разрывов контура DXF и допуск устранения наложенных дублей примитивов, а кнопка <b>Объед. дубли</b> объединяет геометрически идентичные детали в списке, суммируя их количество.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="nesting">
+        <h2><span class="sec-num">5</span>Раскрой, оптимизация и поворот листов</h2>
+        <h3>Режимы расчёта</h3>
+        <ul>
+          <li><b>Оптимизировать:</b> многоэтапный контурный поиск (размещение в отверстиях и карманах, сцепление сложных форм, локальная доводка и перебалансировка листов). Учитывает выбранный <b>Шаг угла</b> (<code>90°</code>, <code>45°</code>, <code>30°</code>, <code>15°</code>) и лимит времени (от <code>15 сек</code> до <code>10 мин</code>).</li>
+          <li><b>Стоп:</b> останавливает поиск досрочно и сохраняет лучший найденный к этому моменту вариант.</li>
+          <li><b>Быстрая:</b> мгновенная прямоугольная укладка без поворота деталей — удобна для первичной оценки расхода металла или простых прямоугольных заготовок.</li>
+          <li><b>Угол прижима:</b> в блоке «Время» можно выбрать <b>Авто</b> (максимизация крупного прямоугольного остатка) либо принудительное поджатие деталей к конкретному углу листа (<code>↖ ↗ ↙ ↘</code>).</li>
+        </ul>
+
+        <h3>Поворот листов на 90° и ручная правка</h3>
+        <ul>
+          <li><b>Повернуть лист на 90° ↷:</b> кнопка на вкладке <i>Раскрой и лист</i> (и пункт контекстного меню холста) разворачивает все листы проекта между альбомной и портретной ориентацией, сохраняя готовую раскладку, углы деталей, ручные микроперемычки и свободную графику. Поворот полностью отменяется через <kbd>Ctrl</kbd>+<kbd>Z</kbd>.</li>
+          <li><b>Вертикальные миниатюры:</b> при высоте листа больше ширины миниатюры в правой панели автоматически перестраиваются в вертикальный формат.</li>
+          <li><b>Ручное редактирование:</b> детали можно выделять рамкой или с <kbd>Ctrl</kbd>, перетаскивать с магнитной привязкой к сетке и соседним деталям, вращать на <code>±15°</code> / <code>90°</code>, отражать, выравнивать по краю/центру, распределять с равным интервалом и переносить на другой лист.</li>
+        </ul>
+        <div class="callout is-ok">
+          <b>Контроль безопасности раскладки</b>
+          Программа автоматически отслеживает пересечения контуров деталей, нарушение заданного зазора и выход за отступ от края листа, подсвечивая проблемные детали и блокируя небезопасный экспорт.
+        </div>
+      </section>
+
+      <section class="card" id="remnants">
+        <h2><span class="sec-num">6</span>Деловые остатки и гравировка номеров</h2>
+        <ul>
+          <li><b>Деловые куски (остатки):</b> алгоритм находит пригодные к повторному использованию прямоугольные области свободного металла (с учётом зазора и отступа, включая свободные зоны внутри карманов и рамок), рассчитывает общую площадь делового остатка и присваивает каждому куску номер и размер <code>№N · Ш×В</code>.</li>
+          <li><b>Управление остатками:</b> показ на холсте включается кнопкой <b>Деловые куски</b> на вкладке <i>Раскрой и лист</i>; включение выреза деловых кусков и гравировки их размеров в файлы <code>.lxds</code> / <code>.dxf</code> — кнопкой на вкладке <i>Технология (CAM)</i> или в настройках (⚙). Если показ деловых кусков отключён, при сохранении в <code>.lxds</code> и <code>.dxf</code> они не добавляются, о чём программа уведомляет. Там же задаётся минимальная сторона делового куска в миллиметрах.</li>
+          <li><b>Гравировка номеров деталей:</b> в разделе <i>Гравировка номеров</i> включается нанесение порядкового номера детали из списка проекта на слой <code>ENGRAVE</code>. Можно задать минимальную сторону детали (для отсечения слишком мелких деталей) и высоту цифр, а также выгрузить ведомость соответствия номеров в <b>Таблица .xlsx</b>.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="cad">
+        <h2><span class="sec-num">7</span>Графика, CAD-редактор и массивы</h2>
+        <p>На вкладке <b>Графика и массивы</b> доступны инструменты доработки деталей и свободного черчения прямо на листе:</p>
+        <ul>
+          <li><b>Примитивы (<code>Рез</code> или <code>Грав.</code>):</b> отрезок (с удержанием <kbd>Shift</kbd> кратно 45°), прямоугольник (<kbd>Shift</kbd> — квадрат), окружность, дуга по 3 точкам, векторный текст, а также диалог построения фигур или параметрических деталей по точным миллиметрам.</li>
+          <li><b>CAD-инструменты:</b> <b>Обрезка (Trim)</b> и <b>Удлинение (Extend)</b> по пересечению, <b>Разрезать деталь по линии</b> (разделяет деталь на две самостоятельные замкнутые детали), <b>Масштабировать (Scale)</b>, <b>Разбить на примитивы (Explode)</b> и <b>Собрать в деталь</b>.</li>
+          <li><b>Массивы:</b> размножение выбранной детали или графики прямоугольной сеткой (по шагу или через зазор) и круговым массивом с заданием угла и поворота объектов вдоль окружности.</li>
+          <li><b>Измерения и привязки:</b> клавиша <kbd>M</kbd> включает <b>Линейку</b> (расстояния между точками и диаметры окружностей/дуг), клавиша <kbd>G</kbd> переключает <b>Сетку</b> (шаг кратен зазору), а <kbd>F3</kbd> управляет <b>объектной привязкой (OSnap)</b> к концам, серединам, центрам и пересечениям.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="cam">
+        <h2><span class="sec-num">8</span>Технология резки (CAM) и CypCut (.lxds)</h2>
+        <p>Вкладка <b>Технология (CAM)</b> позволяет полностью подготовить карту раскроя для стойки CypCut без повторной ручной расстановки параметров на станке:</p>
+        <ul>
+          <li><b>Объединение и совмещённый рез:</b> <b>Объединить в блок</b> связывает выбранные детали в единый <code>Block/Insert</code>. Функция <b>Объединить краями (Coedge)</b> придвигает детали на технологический зазор <code>2 × Kerf</code> и формирует общий проход без повторного реза смежной грани.</li>
+          <li><b>Очередь резки:</b> автоматическая <b>Умная сортировка</b> (сначала мелкие детали, вложенные в отверстия/окна, затем внешние рамки и 2-opt оптимизация холостых ходов), <b>Змейка по X</b>, <b>Змейка по Y</b> и перенос выделенной детали на позицию <b>#1 (Первой в резке)</b>.</li>
+          <li><b>Врезки, Kerf и микроперемычки:</b> настраиваются глобально (окно параметров CAM и быстрые переключатели на ленте), а также вручную — кликом по любому месту режущего контура можно поставить или удалить микроперемычку.</li>
+          <li><b>Траектория и симуляция резки:</b> кнопка просмотра траектории отображает номера очереди резки, холостой ход, направление контуров, точки врезки и перемычки. Кнопка <b>Симуляция резки</b> запускает анимацию движения режущей головы с реальным расчётом времени при заданной скорости (мм/мин) и масштабом ускорения <code>1×–40×</code>.</li>
+          <li><b>Параметры экспорта CypCut (<code>.lxds</code>):</b> в настройках (⚙) можно включить автоматический поворот альбомного листа в вертикальную ориентацию стола CypCut и выбрать канал/слой для гравировки (по умолчанию слой <code>2</code>).</li>
+        </ul>
+      </section>
+
+      <section class="card" id="formats">
+        <h2><span class="sec-num">9</span>Форматы файлов и отчёты</h2>
+        <table>
+          <thead>
+            <tr><th>Формат</th><th>Назначение</th><th>Где находится</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>.cnest</code></td><td>Собственный файл проекта Consysto Nesting (детали, слои, листы, графика и настройки)</td><td><b>Сохранить</b> / <b>Открыть</b></td></tr>
+            <tr><td><code>.dxf</code></td><td>Импорт чертежей деталей и экспорт готовых карт раскроя по слоям <code>CUT</code> / <code>ENGRAVE</code></td><td><b>＋ DXF</b> / <b>↓ Экспорт DXF</b></td></tr>
+            <tr><td><code>.lxds</code></td><td>Открытие и экспорт проектов CypCut (блоки, порядок резки, врезки, Kerf, микроперемычки, остатки)</td><td>Меню <b>▾</b> / вкладка <b>Технология (CAM)</b></td></tr>
+            <tr><td><code>.xlsx</code></td><td><b>Таблица нумерации</b> деталей и расширенный <b>Производственный отчёт</b> (сводка по листам, отходам, времени)</td><td>Раздел <i>Гравировка номеров</i> / меню <b>▾</b></td></tr>
+            <tr><td><code>.png</code></td><td>Сохранение снимка текущего листа для печати или согласования</td><td>Меню <b>▾</b> → <i>Сохранить снимок PNG…</i></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="hotkeys">
+        <h2><span class="sec-num">10</span>Горячие клавиши и управление мышью</h2>
+        <table>
+          <thead>
+            <tr><th style="width: 220px;">Сочетание / действие</th><th>Функция</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>F1</kbd></td><td>Открыть это руководство пользователя</td></tr>
+            <tr><td><kbd>F3</kbd></td><td>Включить / выключить объектные привязки (OSnap)</td></tr>
+            <tr><td><kbd>G</kbd></td><td>Показать / скрыть координатную сетку</td></tr>
+            <tr><td><kbd>M</kbd></td><td>Включить / выключить инструмент «Линейка»</td></tr>
+            <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>Повернуть выделенные детали на <code>+15°</code> / <code>-15°</code> (с <kbd>Shift</kbd> — на <code>±1°</code>)</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Сдвинуть выделенные детали на <code>1 мм</code> (с <kbd>Shift</kbd> — на <code>0,1 мм</code>)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Отменить последнее действие (включая поворот листа)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Копировать / вырезать / вставить детали (в т. ч. на другой лист)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Выбрать все детали на активном листе</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>Удалить выбранную свободную графику</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Закрыть окно/меню или вернуть режим выбора</td></tr>
+            <tr><td>Колесо мыши / <kbd>СКМ</kbd> / <kbd>Space</kbd>+ЛКМ</td><td>Масштабирование к курсору и панорамирование листа (над деталью с модификатором — поворот)</td></tr>
+            <tr><td>Двойной клик по холсту</td><td>Вписать активный лист целиком в область просмотра</td></tr>
+            <tr><td>Удержание <kbd>Alt</kbd> при перетаскивании</td><td>Временно отключить магнитную привязку к сетке</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="license">
+        <h2><span class="sec-num">11</span>Лицензирование и поддержка</h2>
+        <ul>
+          <li><b>Пробный период:</b> новым пользователям доступен бесплатный полнофункциональный триал на <b>30 дней</b> (включается в окне <b>Лицензия</b>).</li>
+          <li><b>Активация и хранение:</b> в окне <b>Лицензия</b> можно активировать ключ (или загрузить файл лицензии), а также при необходимости нажать <b>Отвязать компьютер</b> для переноса лицензии на другой ПК. Файлы лицензии хранятся в <code>%APPDATA%\Consysto\licenses</code> и не затрагиваются при переустановке или обновлении программы.</li>
+          <li><b>Сайт и обновления:</b> актуальные версии и информация о лицензии доступны на странице <a href="https://consysto.pro/nesting.html" target="_blank" rel="noopener">consysto.pro/nesting.html</a>.</li>
+        </ul>
+      </section>
+
+      <div class="footer">
+        Consysto Nesting · Сделано для лазерного раскроя · © Consysto
+      </div>
+    </main>
+  </div>
+</body>
+</html>

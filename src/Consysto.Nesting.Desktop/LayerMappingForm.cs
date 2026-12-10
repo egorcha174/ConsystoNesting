@@ -1,4 +1,4 @@
-﻿using Consysto.Nesting.Core;
+using Consysto.Nesting.Core;
 using Consysto.FlatPattern.Geometry;
 using System.Drawing.Drawing2D;
 
@@ -7,20 +7,27 @@ namespace Consysto.Nesting.Desktop;
 /// <summary>One explicit process assignment per source layer. Layer 0 has no assumed meaning.</summary>
 internal sealed class LayerMappingForm:Form
 {
-    private static readonly string[] Names={"Не назначено","Рез","Гравировка","Линия гиба","Игнорировать"};
+    private static string[] OpNames() => AppLoc.IsEnglish
+        ? new[] { "Unassigned", "Cut", "Engrave", "Bend Line", "Ignore" }
+        : new[] { "Не назначено", "Рез", "Гравировка", "Линия гиба", "Игнорировать" };
+    private readonly string[] opNames = OpNames();
     private readonly DxfLayerInspection source;
     private readonly DataGridView grid=new(){Dock=DockStyle.Fill,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,
         BackgroundColor=Color.White,AllowUserToAddRows=false,AllowUserToDeleteRows=false,RowHeadersVisible=false,
         MultiSelect=false,SelectionMode=DataGridViewSelectionMode.FullRowSelect};
     private readonly LayerSourcePreview preview=new(){Dock=DockStyle.Fill,BackColor=Color.White};
     private readonly Label summary=new(){AutoSize=true,ForeColor=Color.FromArgb(85,97,108)};
-    private readonly CheckBox applyForBatch=new(){Text="Применить к другим DXF с таким же набором слоёв в этой загрузке",AutoSize=true};
+    private readonly CheckBox applyForBatch=new(){Text=AppLoc.T("Применить к другим DXF с таким же набором слоёв в этой загрузке","Apply to other DXFs with the same layers in this batch"),AutoSize=true};
+    private readonly double stitchToleranceMm;
+    private readonly bool softImport;
     public bool ApplyForBatch=>applyForBatch.Checked;
     public IReadOnlyDictionary<string,LayerOperation> Assignments=>Values();
-    public LayerMappingForm(DxfLayerInspection inspection,IReadOnlyDictionary<string,LayerOperation>? initial=null)
+    public LayerMappingForm(DxfLayerInspection inspection,IReadOnlyDictionary<string,LayerOperation>? initial=null,double stitchToleranceMm=DxfLayerMapping.DefaultMicroGapStitchMm,bool softImport=false)
     {
         source=inspection;
-        Text="Назначение технологических операций по слоям";
+        this.stitchToleranceMm=stitchToleranceMm;
+        this.softImport=softImport;
+        Text=AppLoc.T("Назначение технологических операций по слоям","Assign DXF Layer Operations");
         StartPosition=FormStartPosition.CenterParent;ShowInTaskbar=false;
         MinimumSize=new Size(800,490);Size=new Size(1020,610);
         Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(242,246,249);
@@ -30,7 +37,9 @@ internal sealed class LayerMappingForm:Form
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,75));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,52));Controls.Add(root);
         root.Controls.Add(new Label{
-            Text=$"Файл: {Path.GetFileName(source.Path)}\nНазначьте операцию каждому исходному слою. Слой «0» не имеет заранее заданного назначения.",
+            Text=AppLoc.T(
+                $"Файл: {Path.GetFileName(source.Path)}\nНазначьте операцию каждому исходному слою. Слой «0» не имеет заранее заданного назначения.",
+                $"File: {Path.GetFileName(source.Path)}\nAssign an operation to each source layer. Layer \"0\" has no assumed default."),
             Dock=DockStyle.Fill,AutoEllipsis=true,ForeColor=Color.FromArgb(37,62,77),
             Font=new Font("Segoe UI",10.2f)},0,0);
         var splitter=new SplitContainer{Dock=DockStyle.Fill};root.Controls.Add(splitter,0,1);
@@ -38,14 +47,14 @@ internal sealed class LayerMappingForm:Form
             if(usable>=560){splitter.Panel1MinSize=260;splitter.Panel2MinSize=260;
                 splitter.SplitterDistance=Math.Clamp((int)(usable*.47),260,usable-260);}};
         splitter.Panel1.Controls.Add(grid);
-        grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Layer",HeaderText="Слой DXF",ReadOnly=true,FillWeight=38});
-        grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Count",HeaderText="Объекты",ReadOnly=true,FillWeight=20});
-        var column=new DataGridViewComboBoxColumn{Name="Operation",HeaderText="Операция",FillWeight=42,FlatStyle=FlatStyle.Flat};
-        column.Items.AddRange(Names.Cast<object>().ToArray());grid.Columns.Add(column);
+        grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Layer",HeaderText=AppLoc.T("Слой DXF","DXF Layer"),ReadOnly=true,FillWeight=38});
+        grid.Columns.Add(new DataGridViewTextBoxColumn{Name="Count",HeaderText=AppLoc.T("Объекты","Entities"),ReadOnly=true,FillWeight=20});
+        var column=new DataGridViewComboBoxColumn{Name="Operation",HeaderText=AppLoc.T("Операция","Operation"),FillWeight=42,FlatStyle=FlatStyle.Flat};
+        column.Items.AddRange(opNames.Cast<object>().ToArray());grid.Columns.Add(column);
         foreach(var layer in source.Layers)
         {
             var operation=initial?.TryGetValue(layer.Name,out var previous)==true?previous:layer.Suggested;
-            grid.Rows.Add(layer.Name,layer.ElementCount,Names[(int)operation]);
+            grid.Rows.Add(layer.Name,layer.ElementCount,opNames[(int)operation]);
         }
         grid.CurrentCellDirtyStateChanged+=(_,_)=>{if(grid.IsCurrentCellDirty)grid.CommitEdit(DataGridViewDataErrorContexts.Commit);};
         grid.CellValueChanged+=(_,_)=>RefreshMapping();
@@ -55,9 +64,9 @@ internal sealed class LayerMappingForm:Form
         bottom.Controls.Add(summary);bottom.Controls.Add(applyForBatch);
         root.Controls.Add(bottom,0,2);
         var controls=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};
-        var accept=new Button{Text="Применить и импортировать",AutoSize=true,Height=36,BackColor=Color.FromArgb(45,105,137),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+        var accept=new Button{Text=AppLoc.T("Применить и импортировать","Apply & Import"),AutoSize=true,Height=36,BackColor=Color.FromArgb(45,105,137),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
         accept.Click+=(_,_)=>Apply();
-        var cancel=new Button{Text="Отмена",AutoSize=true,Height=36,DialogResult=DialogResult.Cancel};
+        var cancel=new Button{Text=AppLoc.T("Отмена","Cancel"),AutoSize=true,Height=36,DialogResult=DialogResult.Cancel};
         controls.Controls.Add(accept);controls.Controls.Add(cancel);root.Controls.Add(controls,0,3);
         CancelButton=cancel;RefreshMapping();
     }
@@ -68,7 +77,7 @@ internal sealed class LayerMappingForm:Form
         {
             string name=(string)row.Cells[0].Value;
             string? displayed=row.Cells[2].Value?.ToString();
-            int index=Array.IndexOf(Names,displayed);
+            int index=Array.IndexOf(opNames,displayed);
             output[name]=index<0?LayerOperation.Unassigned:(LayerOperation)index;
         }
         return output;
@@ -89,24 +98,27 @@ internal sealed class LayerMappingForm:Form
                 default:missing+=layer.ElementCount;break;
             }
         }
-        summary.Text=$"Рез: {cut}  |  Гравировка: {engrave}  |  Линии гиба: {bend}  |  Исключено: {ignored}  |  Без назначения: {missing}\n"+
-            "DXF экспорта: CUT + ENGRAVE. Гибы и исключённые слои в экспорт не входят.";
+        summary.Text=AppLoc.T(
+            $"Рез: {cut}  |  Гравировка: {engrave}  |  Линии гиба: {bend}  |  Исключено: {ignored}  |  Без назначения: {missing}\nDXF экспорта: CUT + ENGRAVE. Гибы и исключённые слои в экспорт не входят.",
+            $"Cut: {cut}  |  Engrave: {engrave}  |  Bend: {bend}  |  Ignored: {ignored}  |  Unassigned: {missing}\nDXF export: CUT + ENGRAVE. Bend and ignored layers are omitted.");
     }
     private void Apply()
     {
         grid.EndEdit();var values=Values();
         var missing=values.Where(x=>x.Value==LayerOperation.Unassigned).Select(x=>x.Key).ToArray();
-        if(missing.Length>0){MessageBox.Show(this,"Не назначены операции слоям: "+string.Join(", ",missing),"Не все слои определены",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
+        if(missing.Length>0){MessageBox.Show(this,AppLoc.T("Не назначены операции слоям: ","Layers without an assigned operation: ")+string.Join(", ",missing),AppLoc.T("Не все слои определены","Unassigned Layers"),MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
         if(!values.Values.Contains(LayerOperation.Cut))
-        {MessageBox.Show(this,"Нужен хотя бы один слой резки.","Отсутствует резка",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
-        try{DxfLayerMapping.Build(source,1,values);DialogResult=DialogResult.OK;Close();}
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"Проверка назначений",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        {MessageBox.Show(this,AppLoc.T("Нужен хотя бы один слой резки.","At least one CUT layer is required."),AppLoc.T("Отсутствует резка","No CUT Layer"),MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}
+        try{MainForm.BuildPartForImport(source,1,values,stitchToleranceMm,out _,softImport);DialogResult=DialogResult.OK;Close();}
+        catch(Exception ex){MessageBox.Show(this,ex.Message,AppLoc.T("Проверка назначений","Layer Mapping Validation"),MessageBoxButtons.OK,MessageBoxIcon.Warning);}
     }
 }
 
 internal sealed class LayerSourcePreview:Panel
 {
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public DxfDrawing? Source {get;set;}
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public IReadOnlyDictionary<string,LayerOperation> Mapping {get;set;}=
         new Dictionary<string,LayerOperation>(StringComparer.OrdinalIgnoreCase);
     public LayerSourcePreview(){DoubleBuffered=true;}
@@ -144,9 +156,9 @@ internal sealed class LayerSourcePreview:Panel
             }).ToArray();
             g.DrawLines(pen,segments);
         }
-        TextRenderer.DrawText(g,$"Предпросмотр · {bounds.Width:0.#} × {bounds.Height:0.#} мм",Font,
+        TextRenderer.DrawText(g,AppLoc.T($"Предпросмотр · {bounds.Width:0.#} × {bounds.Height:0.#} мм",$"Preview · {bounds.Width:0.#} × {bounds.Height:0.#} mm"),Font,
             new Rectangle(5,5,Width-10,24),Color.FromArgb(71,86,102));
-        TextRenderer.DrawText(g,"Синий — рез · розовый — гравировка · жёлтый — гиб",
+        TextRenderer.DrawText(g,AppLoc.T("Синий — рез · розовый — гравировка · жёлтый — гиб","Blue — Cut · Pink — Engrave · Amber — Bend"),
             new Font("Segoe UI",9),new Rectangle(5,Height-28,Width-10,24),Color.FromArgb(71,86,102));
     }
 }

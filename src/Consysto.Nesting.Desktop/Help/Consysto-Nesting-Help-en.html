@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Consysto Nesting — User Manual</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --panel: #f9fbfe;
+      --ink: #0f172a;
+      --ink-2: #475569;
+      --muted: #64748b;
+      --line: #dbe3ee;
+      --line-strong: #bcc8da;
+      --accent: #2563eb;
+      --accent-2: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --ok: #15803d;
+      --ok-soft: #f0fdf4;
+      --warn: #b45309;
+      --warn-soft: #fffbeb;
+      --shadow: 0 8px 28px rgba(15, 23, 42, .06);
+      --radius: 12px;
+      --toc-w: 270px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1220;
+        --surface: #111b2e;
+        --panel: #152238;
+        --ink: #e2e8f0;
+        --ink-2: #cbd5e1;
+        --muted: #94a3b8;
+        --line: #23334f;
+        --line-strong: #334a70;
+        --accent: #60a5fa;
+        --accent-2: #3b82f6;
+        --accent-soft: rgba(59, 130, 246, .16);
+        --ok: #4ade80;
+        --ok-soft: rgba(34, 197, 94, .12);
+        --warn: #fbbf24;
+        --warn-soft: rgba(245, 158, 11, .14);
+        --shadow: 0 10px 30px rgba(0, 0, 0, .35);
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font: 15px/1.62 "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      backdrop-filter: blur(8px);
+    }
+    .topbar-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      display: grid;
+      place-items: center;
+      flex: none;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, .28);
+    }
+    .brand-logo svg { width: 20px; height: 20px; fill: #ffffff; }
+    .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -.01em; }
+    .brand-sub { font-size: 12.5px; color: var(--muted); }
+    .topbar-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 12.5px;
+      text-decoration: none;
+    }
+    .layout {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 24px;
+      display: grid;
+      grid-template-columns: var(--toc-w) minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    .toc {
+      position: sticky;
+      top: 76px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px 14px;
+      box-shadow: var(--shadow);
+      max-height: calc(100vh - 96px);
+      overflow-y: auto;
+    }
+    .toc-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: var(--muted);
+      margin: 0 0 10px 8px;
+    }
+    .toc a {
+      display: block;
+      padding: 6px 10px;
+      border-radius: 8px;
+      color: var(--ink-2);
+      text-decoration: none;
+      font-size: 13.5px;
+      line-height: 1.35;
+      transition: background-color .12s, color .12s;
+    }
+    .toc a:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .content {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
+    .hero {
+      background: linear-gradient(135deg, rgba(37, 99, 235, .10), rgba(37, 99, 235, .02)), var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 26px 28px;
+      box-shadow: var(--shadow);
+    }
+    .hero h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      line-height: 1.2;
+      letter-spacing: -.02em;
+    }
+    .hero p {
+      margin: 0 0 16px;
+      color: var(--ink-2);
+      max-width: 78ch;
+    }
+    .feat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .feat-card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .feat-card b { display: block; font-size: 13.5px; margin-bottom: 4px; color: var(--ink); }
+    .feat-card span { font-size: 13px; color: var(--ink-2); line-height: 1.45; display: block; }
+    section.card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 22px 26px;
+      box-shadow: var(--shadow);
+      scroll-margin-top: 78px;
+    }
+    section.card h2 {
+      margin: 0 0 12px;
+      font-size: 19px;
+      line-height: 1.25;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .sec-num {
+      display: inline-grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 700;
+      flex: none;
+    }
+    h3 { margin: 16px 0 8px; font-size: 15.5px; color: var(--ink); }
+    p { margin: 0 0 10px; color: var(--ink-2); }
+    ul, ol { margin: 0 0 12px; padding-left: 22px; color: var(--ink-2); }
+    li { margin-bottom: 6px; }
+    li b, p b { color: var(--ink); }
+    code {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 13px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--ink);
+    }
+    kbd {
+      display: inline-block;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.3;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--panel);
+      border: 1px solid var(--line-strong);
+      box-shadow: inset 0 -1px 0 var(--line-strong);
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .callout {
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin: 12px 0;
+      border: 1px solid var(--line);
+      background: var(--accent-soft);
+      color: var(--ink);
+      font-size: 14px;
+    }
+    .callout.is-ok { background: var(--ok-soft); border-color: rgba(34, 197, 94, .35); }
+    .callout.is-warn { background: var(--warn-soft); border-color: rgba(245, 158, 11, .35); }
+    .callout b { display: block; margin-bottom: 3px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 6px;
+      font-size: 13.8px;
+    }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    th {
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      color: var(--muted);
+      background: var(--panel);
+    }
+    tr:last-child td { border-bottom: 0; }
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-top: 8px;
+    }
+    .step {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .step-badge {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-bottom: 6px;
+    }
+    .footer {
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+      padding: 10px 0 24px;
+    }
+    @media (max-width: 920px) {
+      .layout { grid-template-columns: 1fr; padding: 14px; }
+      .toc { position: static; max-height: none; }
+    }
+    @media print {
+      body { background: #ffffff; color: #000000; }
+      .topbar, .toc { display: none; }
+      .layout { display: block; padding: 0; }
+      section.card, .hero { box-shadow: none; break-inside: avoid; border-color: #cbd5e1; margin-bottom: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 14 14"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="7.5" y="1.5" width="5" height="3.5" rx="1"/><rect x="1.5" y="7.5" width="7" height="5" rx="1"/><rect x="9.5" y="6" width="3" height="6.5" rx="1"/></svg>
+        </div>
+        <div>
+          <div class="brand-title">Consysto Nesting — User Manual</div>
+          <div class="brand-sub">Offline Help Manual (available in app via <kbd>F1</kbd> or the <b>?</b> button)</div>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span>Windows 10 / 11 (x64)</span>
+        <a class="pill" href="https://consysto.pro/en/nesting.html" target="_blank" rel="noopener">consysto.pro/en/nesting.html</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="toc" aria-label="Contents">
+      <div class="toc-title">Contents</div>
+      <a href="#about">1. Overview</a>
+      <a href="#quickstart">2. Quick Start</a>
+      <a href="#interface">3. Workspace Overview</a>
+      <a href="#import">4. DXF Import &amp; Layers</a>
+      <a href="#nesting">5. Nesting &amp; Sheet Rotation</a>
+      <a href="#remnants">6. Usable Remnants &amp; Numbers</a>
+      <a href="#cad">7. Graphics, CAD Editor &amp; Arrays</a>
+      <a href="#cam">8. Cutting Tech (CAM) &amp; CypCut (.lxds)</a>
+      <a href="#formats">9. File Formats &amp; Reports</a>
+      <a href="#hotkeys">10. Keyboard &amp; Mouse Shortcuts</a>
+      <a href="#license">11. Licensing &amp; Support</a>
+    </nav>
+
+    <main class="content">
+      <div class="hero" id="about">
+        <h1>Consysto Nesting — Sheet Metal Contour Nesting</h1>
+        <p>
+          <b>Consysto Nesting</b> is a desktop application for automatic and interactive contour nesting of DXF parts, geometry editing in a built-in CAD editor, and laser cutting job preparation (including native export and import of <b>CypCut <code>.lxds</code></b> projects).
+        </p>
+        <div class="feat-grid">
+          <div class="feat-card">
+            <b>True Contour Nesting</b>
+            <span>Places smaller parts inside cutouts and open pockets of larger parts while respecting part gap and rotation step.</span>
+          </div>
+          <div class="feat-card">
+            <b>Direct CypCut (.lxds) Support</b>
+            <span>Supports blocks, common-line cutting (Coedge), cut sequencing, lead-ins, kerf compensation, and microjoints.</span>
+          </div>
+          <div class="feat-card">
+            <b>Remnants &amp; Part Numbering</b>
+            <span>Detects reusable rectangular sheet remnants, engraves remnant dimensions, and numbers parts with an <code>.xlsx</code> report.</span>
+          </div>
+          <div class="feat-card">
+            <b>Built-in CAD &amp; Fully Offline</b>
+            <span>Runs locally without cloud or internet: primitives, Trim/Extend/Split/Explode/Scale, arrays, measure tool, and OSnap.</span>
+          </div>
+        </div>
+      </div>
+
+      <section class="card" id="quickstart">
+        <h2><span class="sec-num">2</span>Quick Start in 5 Steps</h2>
+        <div class="steps">
+          <div class="step">
+            <div class="step-badge">Step 1 · Import</div>
+            <b>Load parts</b>
+            <p>Drag and drop <code>.dxf</code> files onto the window or click <b>＋ DXF</b>. Assign layer operations if prompted.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Step 2 · Sheet</div>
+            <b>Set format &amp; tolerances</b>
+            <p>Pick a sheet preset, configure <b>Gap</b> between parts and sheet <b>Margin</b>, then set quantities and auto-mirror permissions in the parts list.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Step 3 · Nest</div>
+            <b>Run optimization</b>
+            <p>Click <b>Optimize</b> (with your chosen angle step and time budget) or <b>Simple</b> for instant rectangular shelf placement.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Step 4 · Refine &amp; CAM</div>
+            <b>Inspect and prepare CAM</b>
+            <p>Rotate sheets or parts, and configure usable remnants, lead-ins, kerf compensation, and microjoints on the <b>Technology (CAM)</b> tab.</p>
+          </div>
+          <div class="step">
+            <div class="step-badge">Step 5 · Export</div>
+            <b>Send to machine</b>
+            <p>Click <b>↓ Export DXF</b> or choose <b>Export CypCut (.lxds)</b> from the export dropdown or CAM tab.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="interface">
+        <h2><span class="sec-num">3</span>Workspace Overview</h2>
+        <ul>
+          <li><b>Top Bar:</b> <b>New</b>, <b>Open</b> (<code>.cnest</code> or <code>.lxds</code>), <b>＋ DXF</b>, <b>Save</b> (<code>.cnest</code>), <b>Layers</b>, <b>Part colors</b> toggle, <b>License</b> status &amp; activation, <b>Settings (⚙)</b>, <b>Help (?)</b>, <b>↓ Export DXF</b>, and extra export menu (<b>▾</b>).</li>
+          <li><b>Ribbon Toolbar (3 tabs):</b>
+            <ul>
+              <li><b>Nesting &amp; Sheet:</b> <i>Sheet &amp; View</i> (add sheet, rotate sheet 90° ↷, fit whole sheet, zoom to selection, measure, show usable remnants) and <i>Edit</i> (undo, copy, paste, mirror, scale part).</li>
+              <li><b>Graphics &amp; Arrays:</b> selection tool, measure tool, active primitive layer switch (<code>Cut</code> / <code>Engr.</code>), drawing primitives, CAD tools, rectangular &amp; circular arrays, and convert graphics to part.</li>
+              <li><b>Technology (CAM):</b> combine into block, common-line cut (Coedge), cut order sorting, CAM path overlay and laser cutting simulation, toggles and dialog for lead-ins, kerf, and microjoints, and <code>.lxds</code> export.</li>
+            </ul>
+          </li>
+          <li><b>Left Sidebar:</b> sheet parameters and solver controls, part number engraving settings, and the project parts list with search, quantities, and mirroring toggles. Drag the splitter bar to resize (double-click to reset).</li>
+          <li><b>Center Stage:</b> utilization and remnant summary banner, interactive sheet canvas, floating transform toolbar on selection, and laser simulation player bar.</li>
+          <li><b>Bottom Status Bar:</b> status notifications, live cursor coordinates <code>X · Y</code>, and toggles for <b>Grid</b>, <b>Snap Grid</b>, <b>OSnap</b>, and individual snap modes.</li>
+          <li><b>Right “Sheets” Strip:</b> thumbnails for all sheets in the project showing utilization percentage, part count, occupied footprint, and a sheet context menu (optimize single sheet, export DXF, delete sheet).</li>
+        </ul>
+      </section>
+
+      <section class="card" id="import">
+        <h2><span class="sec-num">4</span>DXF Import &amp; Layer Mapping</h2>
+        <p>
+          Consysto Nesting inspects every imported DXF geometry to prevent open cut contours or wrong unit scales from reaching your laser cutter.
+        </p>
+        <ul>
+          <li><b>Units:</b> millimeters are expected (<code>$INSUNITS = 4</code>). Legacy encodings such as Windows-1251 (<code>ANSI_1251</code>) layer names are supported automatically.</li>
+          <li><b>Layer Assignment:</b> if a DXF contains unassigned layers or layer <code>0</code>, the <b>DXF Layer Mapping</b> dialog opens with a live contour preview:
+            <ul>
+              <li><b>Cut (CUT)</b> — closed outer profiles and internal cutouts;</li>
+              <li><b>Engrave (ENGRAVE)</b> — marking lines or text (may be open paths);</li>
+              <li><b>Bend (preview only)</b> — bending reference lines, excluded from cutting;</li>
+              <li><b>Ignore</b> — title blocks, borders, and dimension lines omitted from the part.</li>
+            </ul>
+          </li>
+          <li><b>Batch Assignment:</b> check <i>“Apply to other DXF files with the same layer set”</i> to speed up importing batches exported from the same CAD template.</li>
+          <li><b>Auto-Stitch &amp; Duplicates:</b> in Settings (⚙), configure DXF contour auto-stitch tolerance and duplicate geometry tolerance. Click <b>Merge dupes</b> to combine identical parts in the list while summing their quantities.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="nesting">
+        <h2><span class="sec-num">5</span>Nesting, Optimization &amp; Sheet Rotation</h2>
+        <h3>Solver Modes</h3>
+        <ul>
+          <li><b>Optimize:</b> multi-stage contour nesting (hole/pocket filling, interlocking irregular shapes, local compaction, and multi-sheet rebalancing). Uses the chosen <b>Angle step</b> (<code>90°</code>, <code>45°</code>, <code>30°</code>, <code>15°</code>) and <b>Time</b> budget (from <code>15 sec</code> to <code>10 min</code>).</li>
+          <li><b>Stop:</b> halts optimization early, refines usable remnants, and preserves the best valid layout found so far.</li>
+          <li><b>Simple:</b> instant bounding-box shelf placement without rotation — ideal for quick material estimates or rectangular blanks.</li>
+          <li><b>Packing Corner:</b> next to the time limit, choose <b>Auto</b> (maximizes a clean rectangular remnant) or bias compaction toward a specific corner (<code>↖ ↗ ↙ ↘</code>).</li>
+        </ul>
+
+        <h3>Rotate Sheet 90° &amp; Manual Editing</h3>
+        <ul>
+          <li><b>Rotate sheet 90° ↷:</b> button on the <i>Nesting &amp; Sheet</i> tab (and canvas context menu) toggles all project sheets between landscape and portrait orientations while preserving part angles, manual microjoints, and free graphics. Fully undoable with <kbd>Ctrl</kbd>+<kbd>Z</kbd>.</li>
+          <li><b>Portrait Thumbnails:</b> whenever sheet height exceeds width, cards in the right sidebar automatically switch to portrait proportions.</li>
+          <li><b>Manual Adjustments:</b> window/crossing box selection or <kbd>Ctrl</kbd>+click, magnetic dragging with grid and neighbor snapping, <code>±15°</code> / <code>90°</code> rotation, mirroring, edge/center alignment, equal distribution, and moving parts between sheets.</li>
+        </ul>
+        <div class="callout is-ok">
+          <b>Layout Safety Validation</b>
+          The application continuously checks for overlapping parts, part-to-part gap violations, and out-of-margin placements, highlighting affected contours and blocking unsafe export.
+        </div>
+      </section>
+
+      <section class="card" id="remnants">
+        <h2><span class="sec-num">6</span>Usable Remnants &amp; Part Number Engraving</h2>
+        <ul>
+          <li><b>Usable Remnants:</b> the analyzer finds reusable rectangular areas of unnested stock (respecting gap and sheet margin, including cutouts and open pockets), computes total usable area, and assigns each remnant an ID and dimensions <code>#N · W×H</code>.</li>
+          <li><b>Remnant Controls:</b> toggle canvas visibility with <b>Usable remnants</b> on the <i>Nesting &amp; Sheet</i> tab; enable remnant cut lines and size engraving during <code>.lxds</code> / <code>.dxf</code> export on the <i>Technology (CAM)</i> tab or in Settings (⚙), where you can also set the minimum remnant side in millimeters. When remnant visibility is turned off, remnants are omitted from <code>.lxds</code> and <code>.dxf</code> exports with a user notification.</li>
+          <li><b>Part Number Engraving:</b> in the <i>Part Number Engraving</i> section, enable engraving each part's list number onto the <code>ENGRAVE</code> layer. Configure minimum part side and digit height, and export the part-index sheet via <b>Table .xlsx</b>.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="cad">
+        <h2><span class="sec-num">7</span>Graphics, CAD Editor &amp; Arrays</h2>
+        <p>The <b>Graphics &amp; Arrays</b> tab provides interactive drawing and contour-editing tools right on the sheet:</p>
+        <ul>
+          <li><b>Primitives (<code>Cut</code> or <code>Engr.</code>):</b> line segment (hold <kbd>Shift</kbd> for 45° snap), rectangle (<kbd>Shift</kbd> for square), circle, 3-point arc, vector text, plus the <b>Create by dimensions</b> dialog for exact millimeter geometry or parametric parts.</li>
+          <li><b>CAD Operations:</b> <b>Trim</b> and <b>Extend</b> to intersecting edges, <b>Split part by line</b> (divides a part into two independent closed parts), <b>Scale</b>, <b>Explode</b> to primitives, and <b>Convert to part</b>.</li>
+          <li><b>Arrays:</b> duplicate selected graphics or parts in a rectangular grid (by gap or center pitch) or a circular array with angle span and optional item rotation.</li>
+          <li><b>Measure &amp; Snaps:</b> press <kbd>M</kbd> to toggle the <b>Measure</b> tool (point-to-point distance and circle/arc diameter), <kbd>G</kbd> to toggle the <b>Grid</b> (step = multiple of part gap), and <kbd>F3</kbd> for <b>Object Snap (OSnap)</b> (Endpoint, Midpoint, Center, Intersection).</li>
+        </ul>
+      </section>
+
+      <section class="card" id="cam">
+        <h2><span class="sec-num">8</span>Laser Cutting Technology (CAM) &amp; CypCut (.lxds)</h2>
+        <p>The <b>Technology (CAM)</b> tab prepares complete laser cutting programs for CypCut controllers without manual re-setup at the machine:</p>
+        <ul>
+          <li><b>Blocks &amp; Common-Line Cutting:</b> <b>Combine parts into block</b> groups selected parts into a single <code>Block/Insert</code>. <b>Common-line cut (Coedge)</b> aligns selected parts at <code>2 × Kerf</code> spacing so shared edges cut in a single laser pass.</li>
+          <li><b>Cut Sequence:</b> <b>Smart cut order</b> (nested inner parts first, then outer frames with 2-opt rapid travel optimization), <b>Snake X</b>, <b>Snake Y</b>, and <b>Move to first (#1)</b>.</li>
+          <li><b>Lead-Ins, Kerf &amp; Microjoints:</b> configure globally in the CAM parameters dialog or toggle from the ribbon, and add or remove manual microjoints by clicking anywhere along a cutting contour.</li>
+          <li><b>Toolpath &amp; Simulation:</b> toggle the CAM overlay to inspect cut sequence numbers, rapids, contour directions, lead-ins, and microjoints. Click <b>Laser cutting simulation</b> to preview head motion and cycle time at your cutting speed (mm/min) with <code>1×–40×</code> playback speed.</li>
+          <li><b>CypCut Export Options (<code>.lxds</code>):</b> in Settings (⚙), enable automatic 90° rotation of landscape sheets to portrait orientation and choose the engraving layer channel (default: Layer <code>2</code>).</li>
+        </ul>
+      </section>
+
+      <section class="card" id="formats">
+        <h2><span class="sec-num">9</span>File Formats &amp; Reports</h2>
+        <table>
+          <thead>
+            <tr><th>Format</th><th>Purpose</th><th>Where to find</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>.cnest</code></td><td>Native Consysto Nesting project (parts, layer mappings, sheets, graphics, and settings)</td><td><b>Save</b> / <b>Open</b></td></tr>
+            <tr><td><code>.dxf</code></td><td>Part CAD import and sheet layout export with <code>CUT</code> / <code>ENGRAVE</code> layers</td><td><b>＋ DXF</b> / <b>↓ Export DXF</b></td></tr>
+            <tr><td><code>.lxds</code></td><td>CypCut project import &amp; export (blocks, cut order, lead-ins, kerf, microjoints, remnants)</td><td>Menu <b>▾</b> / <b>Technology (CAM)</b> tab</td></tr>
+            <tr><td><code>.xlsx</code></td><td><b>Part Numbering Table</b> and detailed <b>Production Report</b> (sheets, scrap, cut time)</td><td><i>Part Number Engraving</i> / Menu <b>▾</b></td></tr>
+            <tr><td><code>.png</code></td><td>Save a snapshot of the active sheet for printing or review</td><td>Menu <b>▾</b> → <i>Save PNG snapshot…</i></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="hotkeys">
+        <h2><span class="sec-num">10</span>Keyboard &amp; Mouse Shortcuts</h2>
+        <table>
+          <thead>
+            <tr><th style="width: 220px;">Shortcut / Action</th><th>Function</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>F1</kbd></td><td>Open this User Manual</td></tr>
+            <tr><td><kbd>F3</kbd></td><td>Toggle Object Snap (OSnap)</td></tr>
+            <tr><td><kbd>G</kbd></td><td>Show / hide coordinate grid</td></tr>
+            <tr><td><kbd>M</kbd></td><td>Toggle Measure tool (length / diameter)</td></tr>
+            <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>Rotate selected parts <code>+15°</code> / <code>-15°</code> (with <kbd>Shift</kbd>: <code>±1°</code>)</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>Nudge selected parts by <code>1 mm</code> (with <kbd>Shift</kbd>: <code>0.1 mm</code>)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd></td><td>Undo last action (including sheet rotation)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Copy / Cut / Paste parts (including across sheets)</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Select all parts on the active sheet</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>Delete selected free graphic entity</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>Close active modal/menu or return to Select tool</td></tr>
+            <tr><td>Mouse Wheel / <kbd>MMB</kbd> / <kbd>Space</kbd>+LMB</td><td>Zoom to cursor and pan canvas (modifier over part: rotate)</td></tr>
+            <tr><td>Double-click canvas</td><td>Fit the active sheet into the viewport</td></tr>
+            <tr><td>Hold <kbd>Alt</kbd> while dragging</td><td>Temporarily bypass magnetic grid snapping</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="license">
+        <h2><span class="sec-num">11</span>Licensing &amp; Support</h2>
+        <ul>
+          <li><b>Free Trial:</b> new users can activate a full-featured <b>30-day free trial</b> in the <b>License</b> window.</li>
+          <li><b>Activation &amp; Transfer:</b> enter your license key (or load a license file) in the <b>License</b> dialog, or click <b>Deactivate PC</b> to move your license to another computer. License files are stored in <code>%APPDATA%\Consysto\licenses</code> and persist across reinstalls and updates.</li>
+          <li><b>Website &amp; Updates:</b> latest releases and licensing information are available at <a href="https://consysto.pro/en/nesting.html" target="_blank" rel="noopener">consysto.pro/en/nesting.html</a>.</li>
+        </ul>
+      </section>
+
+      <div class="footer">
+        Consysto Nesting · Built for laser cutting · © Consysto
+      </div>
+    </main>
+  </div>
+</body>
+</html>

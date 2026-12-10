@@ -14,7 +14,10 @@ Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 
 var desktop=Assembly.Load("Consysto.Nesting.Desktop");
 var type=desktop.GetType("Consysto.Nesting.Desktop.MainForm",true)!;
+Environment.SetEnvironmentVariable("CONSYSTO_NO_CLOSE_PROMPT", "1");
 var form=(Form)Activator.CreateInstance(type)!;
+var hasUnsaved=type.GetMethod("HasUnsavedChanges",BindingFlags.NonPublic|BindingFlags.Instance)!;
+if((bool)hasUnsaved.Invoke(form,null)!)throw new Exception("Fresh form should have no unsaved changes.");
 var import=type.GetMethod("ImportFiles",BindingFlags.NonPublic|BindingFlags.Instance)!;
 var parts=type.GetField("parts",BindingFlags.NonPublic|BindingFlags.Instance)!;
 string? error=null;bool mappingShown=false,finished=false;
@@ -65,21 +68,21 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(async()=>
         import.Invoke(form,new object?[]{new []{args[0]}});
         int count=((ICollection)parts.GetValue(form)!).Count;
         if(count!=1)throw new Exception($"Expected 1 imported part but got {count}");
-        if(!mappingShown)throw new Exception("Layer dialog was never shown");
+        if(mappingShown)throw new Exception("Single-layer DXF should auto-import without showing layer dialog");
         type.GetMethod("Calculate",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,null);
         var session=(LayoutSession)type.GetField("session",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
         var layout=session.Layout;
         if(layout==null || layout.TotalCount!=1 || layout.Sheets.Count!=1)
             throw new Exception("Imported part not placed by UI Calculate workflow");
-        var mirrorPermission=(CheckBox)type.GetField("autoMirrorCheckbox",
+        var partsGrid=(DataGridView)type.GetField("partsGrid",
             BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
-        ((ListBox)type.GetField("items",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!).SelectedIndex=0;
-        mirrorPermission.Checked=true;
+        partsGrid.Rows[0].Selected=true;
+        partsGrid.Rows[0].Cells[3].Value=true;
         var selectedSource=((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Single();
 if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
            !ReferenceEquals(layout.Sheets[0].Placements[0].Part,selectedSource))
             throw new Exception("Permission toggle lost/failed to bind placed part");
-        mirrorPermission.Checked=false;
+        partsGrid.Rows[0].Cells[3].Value=false;
         selectedSource=((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Single();
         if(selectedSource.AllowAutoMirror||layout.TotalCount!=1||
            !ReferenceEquals(layout.Sheets[0].Placements[0].Part,selectedSource))
@@ -149,6 +152,9 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         bool pasted=(bool)editorType.GetMethod("PasteSelection")!.Invoke(view,null)!;
         if(!pasted||layout.TotalCount!=2||originalSources.Count!=initialSources+1)
             throw new Exception("Duplicate paste did not increase source quantity");
+        var pastedIds=layout.Sheets.SelectMany(s=>s.Placements).Select(p=>p.Id).Distinct().Count();
+        if(pastedIds!=layout.TotalCount)
+            throw new Exception("Duplicate paste produced duplicate placement Id");
         if((bool)type.GetMethod("CanExport",BindingFlags.NonPublic|BindingFlags.Instance)!
             .Invoke(form,null)!)
             throw new Exception("Overlapping copy did not block manufacturing export");
@@ -361,6 +367,845 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         Console.WriteLine("PASS: Ctrl+Z engine restores both rotation and movement");
         Console.WriteLine("PASS: Calculation produced one sheet and preview painted");
         Console.WriteLine("PASS: MainForm displayed layer mapping dialog, layer 0 set to Cut, file imported");
+
+        // Verify configurable duplicate-geometry tolerance (straddling .5 rounding boundary + 0.02 mm jitter)
+        var tryMatch=type.GetMethod("TryMatchGeometry",BindingFlags.NonPublic|BindingFlags.Static)!;
+        static PartDefinition MakeRectNotchPart(string name,double vx1,double vy1,double eps)
+        {
+            var drawing=new Consysto.FlatPattern.Geometry.DxfDrawing();
+            var pts=new (double x,double y)[]{(0,0),(100,0),(100,60),(vx1+eps,60),(vx1+eps,vy1),(0,60)};
+            for(int i=0;i<pts.Length;i++)
+            {
+                var a=pts[i];var b=pts[(i+1)%pts.Length];
+                drawing.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(
+                    Consysto.FlatPattern.Geometry.ElementKind.Line,"CUT",a.x,a.y,b.x,b.y));
+            }
+            var cutBounds=GeometryBounds.Of(drawing.Elements);
+            return new PartDefinition("memory://"+name,name,drawing,cutBounds);
+        }
+        var masterPart=MakeRectNotchPart("P1",10.499,45.499,0);
+        var jitterPart=MakeRectNotchPart("P2",10.501,45.501,0.018);
+        object?[] argsTight={masterPart,jitterPart,0.01,0};
+        if((bool)tryMatch.Invoke(null,argsTight)!)
+            throw new Exception("0.02 mm geometry difference should NOT merge when tolerance is 0.01 mm");
+        object?[] argsDefault={masterPart,jitterPart,0.05,0};
+        if(!(bool)tryMatch.Invoke(null,argsDefault)!)
+            throw new Exception("0.02 mm geometry difference (across .5 rounding boundary) MUST merge when tolerance is 0.05 mm");
+        Console.WriteLine("PASS: duplicate tolerance merges within 0.05 mm and distinguishes outside 0.01 mm");
+
+        // Verify right-hand sheet thumbnail panel allows switching sheets even during active optimization
+        var thumbsPanel=(FlowLayoutPanel)type.GetField("sheetThumbnailsPanel",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
+        var addHost=(Panel)type.GetField("addSheetHost",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
+        var addCircleBtn=(Control)type.GetField("addSheetButton",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
+        var actionsPanel=(FlowLayoutPanel)type.GetField("sheetActionsPanel",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
+        if(actionsPanel.Controls.OfType<Button>().Any(b=>b.Text.Contains("На лист")||b.Text.Contains("+ Лист")))
+            throw new Exception("Legacy bottom sheet buttons should be removed from sheetActionsPanel");
+        if(!thumbsPanel.Enabled||thumbsPanel.Controls.OfType<Control>().Count(c=>c.GetType().Name=="SheetThumbnailCard")<1)
+            throw new Exception("Right-hand sheet thumbnail panel missing or disabled");
+        var cancelField=type.GetField("activeOptimization",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        var liveField=type.GetField("activeLiveLayout",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        var selectThumb=type.GetMethod("SelectSheetFromThumbnail",BindingFlags.NonPublic|BindingFlags.Instance)!;
+        var twoSheetLive=new NestingResult{Options=optimized.Options};
+        twoSheetLive.Sheets.Add(new NestingSheet{Index=0});
+        twoSheetLive.Sheets[0].Placements.Add(optimized.Sheets[0].Placements[0]);
+        twoSheetLive.Sheets.Add(new NestingSheet{Index=1});
+        twoSheetLive.Sheets[1].Placements.Add(optimized.Sheets[0].Placements[0] with{SheetIndex=1});
+        using(var fakeCts=new CancellationTokenSource())
+        {
+            type.GetMethod("SetOptimizationBusy",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,new object[]{true});
+            cancelField.SetValue(form,fakeCts);
+            liveField.SetValue(form,twoSheetLive);
+            type.GetMethod("RefreshSheetThumbnails",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,new object[]{twoSheetLive});
+            int cardCount=thumbsPanel.Controls.OfType<Control>().Count(c=>c.GetType().Name=="SheetThumbnailCard");
+            if(!thumbsPanel.Enabled||cardCount!=2||!ReferenceEquals(thumbsPanel.Controls[thumbsPanel.Controls.Count-1],addHost)||addCircleBtn.Enabled)
+                throw new Exception("Thumbnail sidebar must stay enabled, show 2 live sheets + trailing disabled CircleAddButton during optimization");
+            selectThumb.Invoke(form,new object[]{1});
+            if((int)editorType.GetProperty("Sheet")!.GetValue(view)! != 1)
+                throw new Exception("Clicking sheet 2 thumbnail during busy optimization failed to switch preview sheet");
+            liveField.SetValue(form,null);
+            cancelField.SetValue(form,null);
+            type.GetMethod("SetOptimizationBusy",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,new object[]{false});
+        }
+        if(!addCircleBtn.Enabled)
+            throw new Exception("CircleAddButton under sheet thumbnails must be enabled when idle with a loaded layout");
+        Console.WriteLine("PASS: right-hand thumbnail sidebar switches sheets during nesting & hosts trailing CircleAddButton");
+
+        // Verify TransferSelectionToNewSheet and DeleteSheet (empty & non-empty with placement transfer) + Undo
+        editorType.GetMethod("SelectAll")!.Invoke(view,null);
+        int sheetsBeforeTransfer=session.Layout!.Sheets.Count;
+        bool movedToNew=(bool)editorType.GetMethod("TransferSelectionToNewSheet")!.Invoke(view,null)!;
+        if(!movedToNew||session.Layout.Sheets.Count!=sheetsBeforeTransfer+1||session.Layout.Sheets[^1].Placements.Count!=1)
+            throw new Exception("TransferSelectionToNewSheet failed to create sheet and move selection");
+
+        // Delete non-empty newly created sheet transferring its placement back to Sheet 1, then Undo
+        bool deletedNonEmpty=(bool)editorType.GetMethod("DeleteSheet")!.Invoke(view,new object?[]{session.Layout.Sheets.Count-1,0})!;
+        if(!deletedNonEmpty||session.Layout.Sheets.Count!=sheetsBeforeTransfer||session.Layout.Sheets[0].Placements.Count!=1)
+            throw new Exception("DeleteSheet failed to transfer placements from non-empty sheet");
+        undo.Invoke(view,null);
+        if(session.Layout.Sheets.Count!=sheetsBeforeTransfer+1||session.Layout.Sheets[^1].Placements.Count!=1)
+            throw new Exception("Undo did not restore deleted non-empty sheet and its placements");
+        undo.Invoke(view,null);
+        if(session.Layout.Sheets.Count!=sheetsBeforeTransfer||session.Layout.Sheets[0].Placements.Count!=1)
+            throw new Exception("Undo did not revert TransferSelectionToNewSheet");
+
+        // Delete an empty sheet cleanly
+        int emptyIdx=(int)editorType.GetMethod("CreateSheet")!.Invoke(view,null)!;
+        bool deletedEmpty=(bool)editorType.GetMethod("DeleteSheet")!.Invoke(view,new object?[]{emptyIdx,null})!;
+        if(!deletedEmpty||session.Layout.Sheets.Count!=sheetsBeforeTransfer)
+            throw new Exception("DeleteSheet failed to remove empty sheet");
+        Console.WriteLine("PASS: right-click TransferSelectionToNewSheet and DeleteSheet (empty + transfer) undo cleanly");
+
+        // Verify Stop preserves and adopts the best layout found so far when session had no layout
+        var partsList=(List<PartDefinition>)parts.GetValue(form)!;
+        var bigDrawing=new Consysto.FlatPattern.Geometry.DxfDrawing();
+        var bigPts=new (double x,double y)[]{(0,0),(700,0),(700,500),(0,500)};
+        for(int i=0;i<bigPts.Length;i++)
+        {
+            var a=bigPts[i];var b=bigPts[(i+1)%bigPts.Length];
+            bigDrawing.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(
+                Consysto.FlatPattern.Geometry.ElementKind.Line,"CUT",a.x,a.y,b.x,b.y));
+        }
+        partsList.Clear();
+        partsList.Add(new PartDefinition("memory://stopbig","StopBig",bigDrawing,GeometryBounds.Of(bigDrawing.Elements),Quantity:10));
+        session.ClearLayout("stop-test","Reset before stop-keeps-best check");
+        var optimizeForStop=(Task)type.GetMethod("OptimizeAsync",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(form,null)!;
+        var swWait=System.Diagnostics.Stopwatch.StartNew();
+        while(!optimizeForStop.IsCompleted && swWait.ElapsedMilliseconds<10000)
+        {
+            await Task.Delay(25);
+            if(liveField.GetValue(form)!=null && cancelField.GetValue(form) is CancellationTokenSource ctsNow)
+            {
+                ctsNow.Cancel();
+                break;
+            }
+        }
+        await optimizeForStop;
+        if(session.Layout==null||session.Layout.TotalCount!=10||!LayoutSafety.ValidateAll(session.Layout,out _))
+            throw new Exception("Clicking Stop discarded optimization result instead of preserving best found layout");
+        Console.WriteLine("PASS: Stop during nesting preserves and adopts best found layout");
+
+        // Verify WebView2 Caramel HTML injection, state builder, world bridge, and live WebView2 readiness
+        var loadHtml = (string)type.GetMethod("LoadWorkspaceHtml", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, null)!;
+        if (loadHtml.Contains("<!--CARAMEL-->") || loadHtml.Contains("<!--APP_CSS-->") || loadHtml.Contains("<!--APP_JS-->") ||
+            !loadHtml.Contains("--cu-accent") || !loadHtml.Contains("sheetCanvas") || !loadHtml.Contains("paletteSwitcher") ||
+            !loadHtml.Contains("chkEngraveEnabled") || !loadHtml.Contains("exportTable") || !loadHtml.Contains("exportProductionReport"))
+            throw new Exception("Workspace HTML did not inject Caramel UI or required nest workspace blocks");
+
+        var settingsObj = type.GetField("uiSettings", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+        var settingsFormType = desktop.GetType("Consysto.Nesting.Desktop.SettingsForm", true)!;
+        using (var settingsForm = (Form)Activator.CreateInstance(settingsFormType, new[] { settingsObj })!)
+        {
+            var tabs = Find<TabControl>(settingsForm) ?? throw new Exception("Settings tabs not found");
+            var productionTab = tabs.TabPages.Cast<TabPage>().FirstOrDefault(t => t.Text == "Производство");
+            if (productionTab == null || Find<DataGridView>(productionTab) == null || Find<NumericUpDown>(productionTab) == null)
+                throw new Exception("Production material-density and machine-parameter controls are missing");
+        }
+        var partsGridForMenu = (DataGridView)type.GetField("partsGrid", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+        if (partsGridForMenu.ContextMenuStrip?.Items.Cast<ToolStripItem>().All(i => i.Text != "Материал и толщина...") != false)
+            throw new Exception("Part material/thickness editor is not available from the parts context menu");
+        Console.WriteLine("PASS: production settings tab, material-density table and per-part material/thickness command are available");
+        settingsObj.GetType().GetProperty("EngravePartNumbers")!.SetValue(settingsObj, true);
+        var webStateObj = type.GetField("webStateBuilder", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+        var buildPayload = webStateObj.GetType().GetMethod("BuildStatePayload")!;
+        var stateJson = System.Text.Json.JsonSerializer.Serialize(buildPayload.Invoke(webStateObj, new object?[]
+        {
+            session,
+            type.GetField("workspace", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!,
+            view,
+            settingsObj,
+            partsList,
+            type.GetField("layerMaps", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!,
+            session.Layout, 0, session.Layout.Options, 90, 1, false, false, "ok", "", "", "", false, false
+        }));
+        settingsObj.GetType().GetProperty("EngravePartNumbers")!.SetValue(settingsObj, false);
+        if (!stateJson.Contains("\"variants\"") || !stateJson.Contains("\"cut\"") || !stateJson.Contains("\"sheets\"") ||
+            !stateJson.Contains("\"num\":\"M") || !stateJson.Contains("\"engraveStatus\":\"applied\""))
+            throw new Exception("NestingWebState failed to serialize layout variants/sheets/numbering paths for WebView2");        using (var stateDoc = System.Text.Json.JsonDocument.Parse(stateJson))
+        {
+            var remsEl = stateDoc.RootElement.GetProperty("sheets")[0].GetProperty("remnants");
+            if (remsEl.GetArrayLength() == 0 || remsEl[0].GetProperty("number").GetInt32() != 1 || !remsEl[0].GetProperty("label").GetString()!.Contains("№1", StringComparison.Ordinal))
+                throw new Exception("The active sheet did not expose numbered rectangular remnants with size labels to the UI");
+        }
+
+        var firstPl = session.Layout.Sheets[0].Placements[0];
+        var fb = PlacementGeometry.PlacedCutBounds(firstPl);
+        int worldHit = (int)editorType.GetMethod("HitTestWorld")!.Invoke(view, new object[] { (fb.MinX + fb.MaxX) / 2, (fb.MinY + fb.MaxY) / 2, 2.0 })!;
+        if (worldHit != 0) throw new Exception("HitTestWorld failed on WebView2 bridge");
+        editorType.GetMethod("ApplyWorldClickSelection")!.Invoke(view, new object[] { 0, false });
+        if (!(bool)editorType.GetMethod("CommitWorldDrag")!.Invoke(view, new object[] { 5.0, 5.0 })!)
+            throw new Exception("CommitWorldDrag failed on WebView2 bridge");
+        undo.Invoke(view, null);
+
+        // Exercise the new sheet-graphics editor API: add, rectangular array, move, undo, remove and clear.
+        editorType.GetMethod("ClearHistory")!.Invoke(view, null);
+        var graphicId = Guid.NewGuid();
+        var graphic = new SheetGraphicItem(graphicId, "CUT", GraphicShapeKind.Rectangle, 25, 25, 40, 30, null, 2);
+        editorType.GetMethod("AddGraphic")!.Invoke(view, new object[] { graphic });
+        if (session.Layout.Sheets[0].Graphics.Count != 1)
+            throw new Exception("AddGraphic did not append the new sheet graphic");
+        int arrayAdded = (int)editorType.GetMethod("ArrayGraphic")!.Invoke(view,
+            new object[] { graphicId, false, 3, 2, 5d, 7d, true, 500d, 500d, 6, 360d })!;
+        if (arrayAdded != 5 || session.Layout.Sheets[0].Graphics.Count != 6)
+            throw new Exception("Rectangular graphic array did not create the expected five copies");
+        bool graphicMoved = (bool)editorType.GetMethod("MoveGraphic")!.Invoke(view,
+            new object[] { graphicId, 10d, -5d })!;
+        if (!graphicMoved || Math.Abs(session.Layout.Sheets[0].Graphics[0].X1 - 35) > 1e-8)
+            throw new Exception("MoveGraphic did not translate the selected graphic");
+        undo.Invoke(view, null);
+        if (Math.Abs(session.Layout.Sheets[0].Graphics[0].X1 - 25) > 1e-8)
+            throw new Exception("Undo did not restore the graphic's previous position");
+        bool graphicRemoved = (bool)editorType.GetMethod("RemoveGraphic")!.Invoke(view, new object[] { graphicId })!;
+        if (!graphicRemoved || session.Layout.Sheets[0].Graphics.Count != 5)
+            throw new Exception("RemoveGraphic did not remove the requested graphic");
+        int graphicsCleared = (int)editorType.GetMethod("ClearSheetGraphics")!.Invoke(view, null)!;
+        if (graphicsCleared != 5 || session.Layout.Sheets[0].Graphics.Count != 0)
+            throw new Exception("ClearSheetGraphics did not clear the remaining objects");
+        undo.Invoke(view, null);
+        if (session.Layout.Sheets[0].Graphics.Count != 5)
+            throw new Exception("Undo did not restore the cleared sheet graphics");
+        editorType.GetMethod("ClearSheetGraphics")!.Invoke(view, null);
+        Console.WriteLine("PASS: sheet graphics add, rectangular array, move, undo, remove and clear");
+        var swWeb = System.Diagnostics.Stopwatch.StartNew();
+        var webReadyField = type.GetField("webReady", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        while (!(bool)webReadyField.GetValue(form)! && swWeb.ElapsedMilliseconds < 6000)
+            await Task.Delay(50);
+        if (!(bool)webReadyField.GetValue(form)!)
+            throw new Exception("Embedded WebView2 Caramel workspace did not reach ui.ready within 6s");
+        var webField = type.GetField("webView", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var webObject = webField.GetValue(form)!;
+        var coreObject = webObject.GetType().GetProperty("CoreWebView2")!.GetValue(webObject)!;
+        var executeScript = coreObject.GetType().GetMethod("ExecuteScriptAsync")!;
+        async Task<string> EvalWeb(string script)
+        {
+            var task = (Task<string>)executeScript.Invoke(coreObject, new object[] { script })!;
+            return await task;
+        }
+        var ribbonProbe = await EvalWeb("(() => { const checks=[]; const $=id=>document.getElementById(id); $('tabRibDraw').click(); checks.push(!$('ribPaneDraw').hidden && $('ribPaneNest').hidden); $('toolRect').click(); checks.push(!$('ribbonModePill').hidden && $('toolRect').classList.contains('is-on')); $('toolSelect').click(); checks.push($('ribbonModePill').hidden); $('btnOpenShapeDialog').click(); checks.push(!$('shapeDialogBackdrop').hidden); $('btnCancelShapeDlg').click(); checks.push($('shapeDialogBackdrop').hidden); $('btnOpenRectArray').click(); checks.push(!$('arrayBackdrop').hidden && !$('arrayRectBody').hidden && $('arrayCircBody').hidden); $('btnCancelArrayDlg').click(); $('btnOpenCircArray').click(); checks.push(!$('arrayBackdrop').hidden && $('arrayRectBody').hidden && !$('arrayCircBody').hidden); $('btnCancelArrayDlg').click(); $('toolText').click(); const r=$('sheetCanvas').getBoundingClientRect(); const x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; $('sheetCanvas').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x,clientY:y})); checks.push(!$('textPromptBackdrop').hidden); $('btnCancelTextDlg').click(); $('tabRibNest').click(); return checks.every(Boolean); })()");
+        if (!string.Equals(ribbonProbe, "true", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Workspace ribbon, drawing tool state, or graphic dialogs failed browser interaction checks: " + ribbonProbe);
+        Console.WriteLine("PASS: ribbon tabs, drawing mode, shape/array dialogs and text placement prompt respond to UI clicks");
+
+        var drawProbe = await EvalWeb("(() => { const c=document.getElementById('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; document.getElementById('tabRibDraw').click(); document.getElementById('toolRect').click(); c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x-14,clientY:y-12})); window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:x+14,clientY:y+12})); document.getElementById('toolSelect').click(); return true; })()");
+        if (!string.Equals(drawProbe, "true", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Workspace rectangle drawing simulation did not execute");
+        var graphicWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count == 0 && graphicWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (session.Layout.Sheets[0].Graphics.Count != 1)
+            throw new Exception("Drawing with the ribbon did not create exactly one sheet graphic through the WebView2 bridge");
+        Console.WriteLine("PASS: canvas mouse drawing creates a sheet graphic through the live WebView2 action bridge");
+        await Task.Delay(120);
+        await EvalWeb("(() => { document.getElementById('btnDeleteGraphic').click(); return true; })()");
+        var deleteWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count != 0 && deleteWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (session.Layout.Sheets[0].Graphics.Count != 0)
+            throw new Exception("Delete Graphic button did not remove the newly drawn graphic");
+        Console.WriteLine("PASS: selected graphic can be deleted from the ribbon after live canvas drawing");
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('btnOpenShapeDialog').click(); $('selShapeMode').value='rect'; $('selShapeMode').dispatchEvent(new Event('change')); $('selShapeTarget').value='sheet'; $('selShapeTarget').dispatchEvent(new Event('change')); $('inpShapeX').value='40'; $('inpShapeY').value='50'; $('inpShapeW').value='60'; $('inpShapeH').value='30'; $('inpShapeCorner').value='4'; $('selShapeLayer').value='ENGRAVE'; $('btnApplyShapeDlg').click(); return true; })()");
+        var shapeWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count != 1 && shapeWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var parametricGraphic = session.Layout.Sheets[0].Graphics.FirstOrDefault();
+        if (parametricGraphic == null || parametricGraphic.Kind != GraphicShapeKind.Rectangle || parametricGraphic.Layer != "ENGRAVE" ||
+            Math.Abs(parametricGraphic.X1 - 40) > 1e-8 || Math.Abs(parametricGraphic.Y1 - 50) > 1e-8 ||
+            Math.Abs(parametricGraphic.X2 - 60) > 1e-8 || Math.Abs(parametricGraphic.Y2 - 30) > 1e-8)
+            throw new Exception("Parametric rectangle dialog did not create the requested ENGRAVE rectangle");
+        Console.WriteLine("PASS: parametric shape dialog creates a correctly dimensioned ENGRAVE rectangle");
+
+        await Task.Delay(180);
+        var arrayTargetProbe = await EvalWeb("(() => { document.getElementById('btnOpenRectArray').click(); return document.getElementById('arrayTargetSubtitle').textContent; })()");
+        if (!arrayTargetProbe.Contains("графика", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Parametric graphic was not selected for array creation: " + arrayTargetProbe);
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('inpArrCols').value='2'; $('inpArrRows').value='2'; $('inpArrStepX').value='5'; $('inpArrStepY').value='7'; $('btnApplyArrayDlg').click(); return true; })()");        var arrayWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count != 4 && arrayWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (session.Layout.Sheets[0].Graphics.Count != 4 || session.Layout.Sheets[0].Graphics.Any(g => g.Layer != "ENGRAVE"))
+            throw new Exception("Rectangular array dialog did not create three copies of the selected parametric graphic");
+        Console.WriteLine("PASS: rectangular array dialog duplicates selected graphic with source layer preserved");
+
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('btnOpenShapeDialog').click(); $('selShapeMode').value='disc'; $('selShapeMode').dispatchEvent(new Event('change')); $('inpShapeX').value='200'; $('inpShapeY').value='200'; $('inpShapeOuterD').value='20'; $('inpShapeInnerD').value='0'; $('btnApplyShapeDlg').click(); return true; })()");
+        var discWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count != 5 && discWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var discGraphic = session.Layout.Sheets[0].Graphics.LastOrDefault();
+        if (discGraphic == null || discGraphic.Kind != GraphicShapeKind.Circle || Math.Abs(discGraphic.X2 - 10) > 1e-8)
+            throw new Exception("Parametric disc dialog did not create the expected circle");
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('btnOpenCircArray').click(); $('inpArrCx').value='210'; $('inpArrCy').value='210'; $('inpArrCount').value='4'; $('inpArrTotalAng').value='360'; $('btnApplyArrayDlg').click(); return true; })()");
+        var circWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count != 8 && circWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (session.Layout.Sheets[0].Graphics.Count != 8)
+            throw new Exception("Circular array dialog did not create three additional copies");
+        Console.WriteLine("PASS: circular array dialog creates the requested copies around the specified center");
+
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('toolText').click(); const c=$('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x,clientY:y})); $('inpQuickText').value='Д1 850x420'; $('inpQuickTextH').value='12'; $('inpQuickTextAng').value='0'; $('btnApplyTextDlg').click(); return true; })()");
+        var textWait = System.Diagnostics.Stopwatch.StartNew();
+        while (!session.Layout.Sheets[0].Graphics.Any(g => g.Kind == GraphicShapeKind.Text) && textWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var textGraphic = session.Layout.Sheets[0].Graphics.FirstOrDefault(g => g.Kind == GraphicShapeKind.Text);
+        if (textGraphic == null || textGraphic.Text != "Д1 850x420" || Math.Abs(textGraphic.X2 - 12) > 1e-8)
+            throw new Exception("Text placement dialog did not create the requested vector text");
+        Console.WriteLine("PASS: click-to-place vector text dialog creates the requested label");
+        await EvalWeb("(() => { const $=id=>document.getElementById(id),c=$('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; $('tabRibDraw').click(); $('toolLine').click(); document.querySelector('[data-draw-layer=ENGRAVE]').click(); c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x-24,clientY:y-12})); window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:x+24,clientY:y+12})); $('toolSelect').click(); return true; })()");
+        var lineWait = System.Diagnostics.Stopwatch.StartNew();
+        while (!session.Layout.Sheets[0].Graphics.Any(g => g.Kind == GraphicShapeKind.Line) && lineWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var lineGraphic = session.Layout.Sheets[0].Graphics.FirstOrDefault(g => g.Kind == GraphicShapeKind.Line);
+        if (lineGraphic == null || lineGraphic.Layer != "ENGRAVE" || Math.Abs(lineGraphic.X2 - lineGraphic.X1) < 1)
+            throw new Exception("Line drawing tool did not create an ENGRAVE segment");
+        Console.WriteLine("PASS: line drawing tool creates a segment on the selected ENGRAVE layer");
+
+        await EvalWeb("(() => { const $=id=>document.getElementById(id),c=$('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; $('toolCircle').click(); document.querySelector('[data-draw-layer=CUT]').click(); c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x-18,clientY:y})); window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:x+18,clientY:y})); $('toolSelect').click(); return true; })()");
+        var circleWait = System.Diagnostics.Stopwatch.StartNew();
+        while (!session.Layout.Sheets[0].Graphics.Any(g => g.Kind == GraphicShapeKind.Circle && g.Layer == "CUT") && circleWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var drawnCircle = session.Layout.Sheets[0].Graphics.LastOrDefault(g => g.Kind == GraphicShapeKind.Circle && g.Layer == "CUT");
+        if (drawnCircle == null || drawnCircle.Layer != "CUT" || drawnCircle.X2 <= 0)
+            throw new Exception("Circle drawing tool did not create a CUT circle with a positive radius");
+        Console.WriteLine("PASS: circle drawing tool creates a CUT circle with a positive radius");
+
+        await EvalWeb("(() => { const $=id=>document.getElementById(id),c=$('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; $('toolRect').click(); c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x-20,clientY:y-10})); window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:x+20,clientY:y+10,shiftKey:true})); $('toolSelect').click(); return true; })()");
+        var squareWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count < 12 && squareWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var drawnSquare = session.Layout.Sheets[0].Graphics.LastOrDefault(g => g.Kind == GraphicShapeKind.Rectangle && Math.Abs(g.X2-g.Y2)<1e-5);
+        if (drawnSquare == null)
+            throw new Exception("Shift-drag rectangle did not constrain the shape to a square");
+        Console.WriteLine("PASS: Shift-drag constrains the rectangle tool to a square");
+
+        await EvalWeb("(() => { document.getElementById('btnClearGraphics').click(); return true; })()");
+        var clearWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count != 0 && clearWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (session.Layout.Sheets[0].Graphics.Count != 0)
+            throw new Exception("Clear graphics ribbon command did not remove the sheet graphics");
+        Console.WriteLine("PASS: clear graphics ribbon command removes all sheet graphics");
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('btnOpenShapeDialog').click(); $('selShapeMode').value='rect'; $('selShapeMode').dispatchEvent(new Event('change')); $('selShapeTarget').value='sheet'; $('selShapeTarget').dispatchEvent(new Event('change')); $('inpShapeX').value='300'; $('inpShapeY').value='300'; $('inpShapeW').value='80'; $('inpShapeH').value='40'; $('selShapeLayer').value='CUT'; $('btnApplyShapeDlg').click(); return true; })()");
+        var convertWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Graphics.Count != 1 && convertWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        int partCountBeforeConvert = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Count();
+        await EvalWeb("(() => { document.getElementById('btnConvertToPart').click(); return true; })()");
+        var convertPartWait = System.Diagnostics.Stopwatch.StartNew();
+        while (((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Count() == partCountBeforeConvert && convertPartWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var convertedPart = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Skip(partCountBeforeConvert).FirstOrDefault();
+        if (convertedPart == null || convertedPart.Geometry.Elements.Count == 0)
+            throw new Exception("Convert Graphics To Part did not add a valid embedded part to the project");
+        Console.WriteLine("PASS: convert selected sheet graphic to an embedded nesting part");
+
+        int partCountBeforeParametric = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Count();
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('btnOpenShapeDialog').click(); $('selShapeMode').value='rect'; $('selShapeMode').dispatchEvent(new Event('change')); $('selShapeTarget').value='part'; $('selShapeTarget').dispatchEvent(new Event('change')); $('inpShapeW').value='125'; $('inpShapeH').value='65'; $('inpShapeCorner').value='5'; $('inpShapePartName').value='Smoke Parametric Part'; $('inpShapeQty').value='2'; $('btnApplyShapeDlg').click(); return true; })()");
+        var parametricPartWait = System.Diagnostics.Stopwatch.StartNew();
+        PartDefinition? parametricPart = null;
+        while (parametricPart == null && parametricPartWait.ElapsedMilliseconds < 2500)
+        {
+            parametricPart = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Skip(partCountBeforeParametric).FirstOrDefault();
+            if (parametricPart == null) await Task.Delay(50);
+        }
+        if (parametricPart == null || parametricPart.Name != "Smoke Parametric Part" || parametricPart.Quantity != 2 ||
+            Math.Abs(parametricPart.Bounds.Width - 125) > 1e-8 || Math.Abs(parametricPart.Bounds.Height - 65) > 1e-8)
+            throw new Exception("Parametric part mode did not add the requested named part with quantity and dimensions");
+        Console.WriteLine("PASS: parametric shape dialog adds a named part with quantity to the nesting list");
+
+        // Verify square ribbon buttons, tooltip & snap bar, drag-from-parts-list, and CAD Trim/Extend/Scale/Branching
+        var uiDesignCheck = await EvalWeb("(() => { const sq=document.querySelector('#ribPaneDraw .cn-rib-sq'); const r=sq.getBoundingClientRect(); const snap=document.getElementById('snapToggleBar'); return Math.abs(r.width-40)<2 && Math.abs(r.height-40)<2 && !!sq.dataset.tipTitle && !!snap; })()");
+        if (!string.Equals(uiDesignCheck, "true", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Ribbon buttons are not 40x40 square SVG tiles or missing tooltip/snap bar: " + uiDesignCheck);
+        Console.WriteLine("PASS: ribbon uses 40x40 square SVG icon buttons with tooltips and snap controls");
+
+        type.GetMethod("EnsureEditableLayout", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+        int parametricPartIndex = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().ToList().IndexOf(parametricPart);
+        var placeRes = editorType.GetMethod("PlacePartFromList")!;
+        object[] placeArgs1 = { parametricPartIndex, 400d, 400d, true, false };
+        bool placed1 = (bool)placeRes.Invoke(view, placeArgs1)!;
+        if (!placed1 || (bool)placeArgs1[4] || ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().ElementAt(parametricPartIndex).Quantity != 2)
+            throw new Exception("First drag-drop placement of a qty=2 part should not increment quantity");
+        object[] placeArgs2 = { parametricPartIndex, 700d, 400d, true, false };
+        bool placed2 = (bool)placeRes.Invoke(view, placeArgs2)!;
+        if (!placed2 || (bool)placeArgs2[4])
+            throw new Exception("Second placement of qty=2 part should still use existing quantity");
+        object[] placeArgs3 = { parametricPartIndex, 1000d, 400d, true, false };
+        bool placed3 = (bool)placeRes.Invoke(view, placeArgs3)!;
+        var updatedParametric = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().ElementAt(parametricPartIndex);
+        if (!placed3 || !(bool)placeArgs3[4] || updatedParametric.Quantity != 3)
+            throw new Exception("Third placement when all instances are placed must auto-increment quantity to 3");
+        Console.WriteLine("PASS: placing parts from list places 1 instance when unplaced exist and auto-increments Qty when full");
+
+        // Scale one of the 3 instances -> must branch into separate PartDefinition leaving original Qty=2
+        var scaleMethod = editorType.GetMethod("ScaleSelectedPlacement")!;
+        object[] scaleArgs = { 1.5d, 1.0d, "", null!, null! };
+        bool scaledOk = (bool)scaleMethod.Invoke(view, scaleArgs)!;
+        var partListAfterBranch = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().ToList();
+        if (!scaledOk || partListAfterBranch[parametricPartIndex].Quantity != 2 || partListAfterBranch.Count != partCountBeforeParametric + 2)
+            throw new Exception("Scaling one shared placement must branch into a separate PartDefinition without mutating siblings");
+        var branchedPart = partListAfterBranch.Last();
+        if (Math.Abs(branchedPart.Bounds.Width - 187.5) > 0.2 || Math.Abs(branchedPart.Bounds.Height - 65) > 0.2)
+            throw new Exception("Branched scaled part dimensions mismatch: " + branchedPart.Bounds.Width + "x" + branchedPart.Bounds.Height);
+        Console.WriteLine("PASS: scaling one placement branches into a separate PartDefinition while preserving sibling instances");
+
+        // Trim & Extend on sheet graphics through LayoutEditorView
+        var gRect = new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Rectangle, 200, 800, 100, 50);
+        var gCutLine = new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Line, 250, 780, 250, 870);
+        editorType.GetMethod("AddGraphic")!.Invoke(view, new object[] { gRect });
+        editorType.GetMethod("AddGraphic")!.Invoke(view, new object[] { gCutLine });
+        var trimMethod = editorType.GetMethod("TrimAt")!;
+        object[] trimArgs = { 280d, 850d, 8d, "", null!, null! };
+        bool trimmedOk = (bool)trimMethod.Invoke(view, trimArgs)!;
+        if (!trimmedOk)
+            throw new Exception("TrimAt failed on intersecting rectangle edge: " + trimArgs[3]);
+        var gShort = new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Line, 1200, 800, 1240, 800);
+        var gTarget = new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Line, 1300, 760, 1300, 840);
+        editorType.GetMethod("AddGraphic")!.Invoke(view, new object[] { gShort });
+        editorType.GetMethod("AddGraphic")!.Invoke(view, new object[] { gTarget });
+        var extendMethod = editorType.GetMethod("ExtendAt")!;
+        object[] extArgs = { 1238d, 800d, 8d, "", null! };
+        bool extendedOk = (bool)extendMethod.Invoke(view, extArgs)!;
+        if (!extendedOk || Math.Abs(session.Layout.Sheets[0].Graphics.First(x => x.Id == gShort.Id).X2 - 1300) > 1e-6)
+            throw new Exception("ExtendAt did not pull line endpoint to target boundary");
+        Console.WriteLine("PASS: CAD TrimAt (with auto-explode of rectangle) and ExtendAt succeed via LayoutEditorView");
+
+        // SplitPlacementByLineAt via live WebView2 splitAt -> auto-exits split tool, separates halves, selects only one, and both halves drag independently
+        int partsBeforeSplit = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Count();
+        int plsBeforeSplit = session.Layout.Sheets[0].Placements.Count;
+        var splitTargetPl = session.Layout.Sheets[0].Placements[0];
+        var splitPb = PlacementGeometry.PlacedCutBounds(splitTargetPl);
+        double splitX = (splitPb.MinX + splitPb.MaxX) * 0.5;
+        double splitY = (splitPb.MinY + splitPb.MaxY) * 0.5;
+        var splitLineG = new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Line, splitX, splitPb.MinY - 10, splitX, splitPb.MaxY + 10);
+        editorType.GetMethod("AddGraphic")!.Invoke(view, new object[] { splitLineG });
+        type.GetMethod("UpdateView", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+        await Task.Delay(150);
+        var splitBridgeOk = await EvalWeb($@"(() => {{
+            document.getElementById('tabRibDraw').click();
+            document.getElementById('toolSplit').click();
+            const c = document.getElementById('sheetCanvas');
+            const r = c.getBoundingClientRect();
+            const sw = {session.Layout.Options.SheetWidthMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const sh = {session.Layout.Options.SheetHeightMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const baseScale = Math.min((r.width - 48) / sw, (r.height - 36 - 64) / sh);
+            const ox = (r.width - sw * baseScale) / 2;
+            const oy = 36 + (r.height - 36 - 64 - sh * baseScale) / 2;
+            const sx = r.left + ox + {splitX.ToString(System.Globalization.CultureInfo.InvariantCulture)} * baseScale;
+            const sy = r.top + oy + (sh - {(splitPb.MinY - 5).ToString(System.Globalization.CultureInfo.InvariantCulture)}) * baseScale;
+            c.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, button: 0, clientX: sx, clientY: sy }}));
+            return true;
+        }})()");
+        if (!string.Equals(splitBridgeOk, "true", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Live WebView2 splitAt trigger did not execute");
+        var splitWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Placements.Count != plsBeforeSplit + 1 && splitWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (session.Layout.Sheets[0].Placements.Count != plsBeforeSplit + 1 ||
+            ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().Count() != partsBeforeSplit + 2)
+            throw new Exception("SplitPlacementByLineAt via WebView2 did not split placement into 2 independent parts");
+        var selAfterSplit = (IReadOnlyList<int>)editorType.GetProperty("SelectedIndices")!.GetValue(view)!;
+        if (selAfterSplit.Count != 1)
+            throw new Exception($"Expected 1 selected part after split so halves are not glued, got {selAfterSplit.Count}");
+        var h0Bounds = PlacementGeometry.PlacedCutBounds(session.Layout.Sheets[0].Placements[0]);
+        var h1Bounds = PlacementGeometry.PlacedCutBounds(session.Layout.Sheets[0].Placements[^1]);
+        double gapBetweenHalves = Math.Max(h1Bounds.MinX - h0Bounds.MaxX, h0Bounds.MinX - h1Bounds.MaxX);
+        if (gapBetweenHalves < 1.5)
+            throw new Exception($"Split halves must have a physical gap instead of touching at 0 mm (gap={gapBetweenHalves})");
+        await Task.Delay(120);
+        var selectToolRestored = await EvalWeb("document.getElementById('toolSelect').classList.contains('is-on')");
+        if (!string.Equals(selectToolRestored, "true", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("Split action must automatically restore Select tool so user can drag split parts immediately");
+
+        // Drag the last split half alone via WebView2 mouse events without moving the other half
+        int halfIdx = session.Layout.Sheets[0].Placements.Count - 1;
+        double half0OrigX = session.Layout.Sheets[0].Placements[0].OriginX;
+        double half1OrigX = session.Layout.Sheets[0].Placements[halfIdx].OriginX;
+        var half1CenterX = (h1Bounds.MinX + h1Bounds.MaxX) * 0.5;
+        var half1CenterY = (h1Bounds.MinY + h1Bounds.MaxY) * 0.5;
+        await EvalWeb($@"(() => {{
+            const c = document.getElementById('sheetCanvas');
+            const r = c.getBoundingClientRect();
+            const sw = {session.Layout.Options.SheetWidthMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const sh = {session.Layout.Options.SheetHeightMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const baseScale = Math.min((r.width - 48) / sw, (r.height - 36 - 64) / sh);
+            const ox = (r.width - sw * baseScale) / 2;
+            const oy = 36 + (r.height - 36 - 64 - sh * baseScale) / 2;
+            const sx = r.left + ox + {half1CenterX.ToString(System.Globalization.CultureInfo.InvariantCulture)} * baseScale;
+            const sy = r.top + oy + (sh - {half1CenterY.ToString(System.Globalization.CultureInfo.InvariantCulture)}) * baseScale;
+            c.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, button: 0, clientX: sx, clientY: sy }}));
+            window.dispatchEvent(new MouseEvent('mousemove', {{ bubbles: true, clientX: sx + 35, clientY: sy }}));
+            window.dispatchEvent(new MouseEvent('mouseup', {{ bubbles: true, clientX: sx + 35, clientY: sy }}));
+            return true;
+        }})()");
+        var halfDragWait = System.Diagnostics.Stopwatch.StartNew();
+        while (Math.Abs(session.Layout.Sheets[0].Placements[halfIdx].OriginX - half1OrigX) < 1 && halfDragWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (Math.Abs(session.Layout.Sheets[0].Placements[halfIdx].OriginX - half1OrigX) < 1)
+            throw new Exception("Could not drag split half independently in WebView2 after split");
+        if (Math.Abs(session.Layout.Sheets[0].Placements[0].OriginX - half0OrigX) > 0.1)
+            throw new Exception("Dragging one split half unexpectedly moved the other half!");
+
+        undo.Invoke(view, null); // undo move
+        undo.Invoke(view, null); // undo split
+        if (session.Layout.Sheets[0].Placements.Count != plsBeforeSplit)
+            throw new Exception("Undo after SplitPlacementByLineAt did not restore original placement count");
+        Console.WriteLine("PASS: split by line auto-restores Select, separates halves, and lets each half drag independently");
+
+        // Test live WebView2 canvas mouse drag on a placed part (sync state first via UpdateView)
+        type.GetMethod("UpdateView", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+        await Task.Delay(150);
+        var plDragTarget = session.Layout.Sheets[0].Placements[0];
+        double origPlX = plDragTarget.OriginX, origPlY = plDragTarget.OriginY;
+        var plDragBounds = PlacementGeometry.PlacedCutBounds(plDragTarget);
+        double targetWorldX = (plDragBounds.MinX + plDragBounds.MaxX) * 0.5;
+        double targetWorldY = (plDragBounds.MinY + plDragBounds.MaxY) * 0.5;
+        var dragDiag = await EvalWeb($@"(() => {{
+            const c = document.getElementById('sheetCanvas');
+            const r = c.getBoundingClientRect();
+            const sw = {session.Layout.Options.SheetWidthMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const sh = {session.Layout.Options.SheetHeightMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const padX = 48, padTop = 36, padBottom = 64;
+            const baseScale = Math.min((r.width - padX) / sw, (r.height - padTop - padBottom) / sh);
+            const ox = (r.width - sw * baseScale) / 2;
+            const oy = padTop + (r.height - padTop - padBottom - sh * baseScale) / 2;
+            const sx = r.left + ox + {targetWorldX.ToString(System.Globalization.CultureInfo.InvariantCulture)} * baseScale;
+            const sy = r.top + oy + (sh - {targetWorldY.ToString(System.Globalization.CultureInfo.InvariantCulture)}) * baseScale;
+            document.getElementById('tabRibNest').click();
+            c.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, button: 0, clientX: sx, clientY: sy }}));
+            window.dispatchEvent(new MouseEvent('mousemove', {{ bubbles: true, clientX: sx + 40, clientY: sy - 20 }}));
+            window.dispatchEvent(new MouseEvent('mouseup', {{ bubbles: true, clientX: sx + 40, clientY: sy - 20 }}));
+            return JSON.stringify({{ sx, sy, w: r.width, h: r.height, cursor: c.style.cursor }});
+        }})()");
+        var webDragWait = System.Diagnostics.Stopwatch.StartNew();
+        while (Math.Abs(session.Layout.Sheets[0].Placements[0].OriginX - origPlX) < 1 && webDragWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (Math.Abs(session.Layout.Sheets[0].Placements[0].OriginX - origPlX) < 1)
+            throw new Exception("Live WebView2 canvas mouse drag did not move the placed part! diag=" + dragDiag);
+        Console.WriteLine("PASS: live WebView2 canvas mouse drag moves placed part");
+
+        // Verify live WebView2 drag-and-drop from partsList onto sheetCanvas
+        await Task.Delay(120);
+        int countBeforeJsDrop = session.Layout.Sheets[0].Placements.Count;
+        var jsDropOk = await EvalWeb("(() => { const items=document.querySelectorAll('.cn-part-item'); const item=items[items.length-1]; const c=document.getElementById('sheetCanvas'); if(!item||!c)return false; const ir=item.getBoundingClientRect(),cr=c.getBoundingClientRect(); item.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:ir.left+10,clientY:ir.top+10})); window.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:cr.left+cr.width*0.65,clientY:cr.top+cr.height*0.5})); window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:cr.left+cr.width*0.65,clientY:cr.top+cr.height*0.5})); return true; })()");
+        if (!string.Equals(jsDropOk, "true", StringComparison.OrdinalIgnoreCase))
+            throw new Exception("WebView2 parts-list drag-drop simulation did not execute");
+        var dropWait = System.Diagnostics.Stopwatch.StartNew();
+        while (session.Layout.Sheets[0].Placements.Count <= countBeforeJsDrop && dropWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        if (session.Layout.Sheets[0].Placements.Count <= countBeforeJsDrop)
+            throw new Exception("WebView2 drag-and-drop from parts list did not place a part on the sheet");
+        Console.WriteLine("PASS: live WebView2 drag-and-drop from parts list places part onto sheet");
+
+        // Verify ruler tool (measure) renders overlays with zero JS errors + edge-to-grid snapping (step = GapMm * multiple)
+        await EvalWeb("window.__jsErrors = []; window.addEventListener('error', e => window.__jsErrors.push(e.message));");
+        var rulerDiag = await EvalWeb(@"(() => {
+            const btn = document.getElementById('ribBtnMeasure');
+            const c = document.getElementById('sheetCanvas');
+            if (!btn || !c) return 'missing';
+            btn.click();
+            const r = c.getBoundingClientRect();
+            const x1 = r.left + r.width * 0.35, y1 = r.top + r.height * 0.45;
+            const x2 = r.left + r.width * 0.65, y2 = r.top + r.height * 0.45;
+            window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x1, clientY: y1 }));
+            c.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: x1, clientY: y1 }));
+            window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x2, clientY: y2 }));
+            c.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: x2, clientY: y2 }));
+            const status = (document.getElementById('statusMessage') || {}).textContent || '';
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            const selectBack = document.getElementById('toolSelect').classList.contains('is-on');
+            return JSON.stringify({ status, selectBack, errs: window.__jsErrors });
+        })()");
+        if (string.IsNullOrWhiteSpace(rulerDiag) || !rulerDiag.Contains("Линейка: L =", StringComparison.Ordinal) || !rulerDiag.Contains("selectBack", StringComparison.Ordinal) || !rulerDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+            throw new Exception("Ruler tool failed or threw JS rendering error: " + rulerDiag);
+        Console.WriteLine("PASS: ruler tool draws snap markers and dashed distance line with zero JS errors");
+
+        // Verify ruler diameter measurement on a circle and edge-to-grid snapping (multiple of GapMm)
+        var measCircle = new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Circle, 2200, 900, 40, 0);
+        editorType.GetMethod("AddGraphic")!.Invoke(view, new object[] { measCircle });
+        settingsObj.GetType().GetProperty("ShowGrid")!.SetValue(settingsObj, true);
+        settingsObj.GetType().GetProperty("SnapToGrid")!.SetValue(settingsObj, true);
+        settingsObj.GetType().GetProperty("GridMultiple")!.SetValue(settingsObj, 5);
+        type.GetMethod("UpdateView", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+        await Task.Delay(150);
+        var diamDiag = await EvalWeb($@"(() => {{
+            document.getElementById('ribBtnMeasure').click();
+            const c = document.getElementById('sheetCanvas');
+            const r = c.getBoundingClientRect();
+            const sw = {session.Layout.Options.SheetWidthMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const sh = {session.Layout.Options.SheetHeightMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const baseScale = Math.min((r.width - 48) / sw, (r.height - 36 - 64) / sh);
+            const ox = (r.width - sw * baseScale) / 2;
+            const oy = 36 + (r.height - 36 - 64 - sh * baseScale) / 2;
+            const sx = r.left + ox + 2240 * baseScale;
+            const sy = r.top + oy + (sh - 900) * baseScale;
+            window.dispatchEvent(new MouseEvent('mousemove', {{ bubbles: true, clientX: sx, clientY: sy }}));
+            c.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, button: 0, clientX: sx, clientY: sy }}));
+            const status = (document.getElementById('statusMessage') || {{}}).textContent || '';
+            const hasGridCtrls = !!(document.getElementById('btnGridToggle') && document.getElementById('btnSnapGrid') && document.getElementById('chkShowGrid') && document.getElementById('inpGridMultiple') && document.getElementById('chkSnapToGrid'));
+            window.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true }}));
+            return JSON.stringify({{ status, hasGridCtrls, errs: window.__jsErrors }});
+        }})()");
+        if (string.IsNullOrWhiteSpace(diamDiag) || !diamDiag.Contains("Ø = 80", StringComparison.Ordinal) || !diamDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+            throw new Exception("Ruler diameter measurement or grid controls verification failed: " + diamDiag);
+
+        // Drag placement near a grid node (origin = MarginMm, step = GapMm * 5) and verify its edge snaps to exact grid line
+        var gridPl = session.Layout.Sheets[0].Placements[0];
+        var gridPbBefore = PlacementGeometry.PlacedCutBounds(gridPl);
+        double gridMargin = session.Layout.Options.MarginMm;
+        double gridStep = session.Layout.Options.GapMm * 5.0;
+        double targetGridLineX = gridMargin + Math.Ceiling((gridPbBefore.MinX + 60.0 - gridMargin) / gridStep) * gridStep;
+        double unalignedDeltaMm = (targetGridLineX - gridPbBefore.MinX) + 3.2; // 3.2 mm off-grid -> should snap back to targetGridLineX!
+        double gpcx = (gridPbBefore.MinX + gridPbBefore.MaxX) * 0.5;
+        double gpcy = (gridPbBefore.MinY + gridPbBefore.MaxY) * 0.5;
+        await EvalWeb($@"(() => {{
+            document.getElementById('tabRibNest').click();
+            const c = document.getElementById('sheetCanvas');
+            const r = c.getBoundingClientRect();
+            const sw = {session.Layout.Options.SheetWidthMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const sh = {session.Layout.Options.SheetHeightMm.ToString(System.Globalization.CultureInfo.InvariantCulture)};
+            const baseScale = Math.min((r.width - 48) / sw, (r.height - 36 - 64) / sh);
+            const ox = (r.width - sw * baseScale) / 2;
+            const oy = 36 + (r.height - 36 - 64 - sh * baseScale) / 2;
+            const sx = r.left + ox + {gpcx.ToString(System.Globalization.CultureInfo.InvariantCulture)} * baseScale;
+            const sy = r.top + oy + (sh - {gpcy.ToString(System.Globalization.CultureInfo.InvariantCulture)}) * baseScale;
+            const dxPx = {unalignedDeltaMm.ToString(System.Globalization.CultureInfo.InvariantCulture)} * baseScale;
+            c.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, button: 0, clientX: sx, clientY: sy }}));
+            window.dispatchEvent(new MouseEvent('mousemove', {{ bubbles: true, clientX: sx + dxPx, clientY: sy }}));
+            window.dispatchEvent(new MouseEvent('mouseup', {{ bubbles: true, clientX: sx + dxPx, clientY: sy }}));
+            return true;
+        }})()");
+        var gridSnapWait = System.Diagnostics.Stopwatch.StartNew();
+        while (Math.Abs(PlacementGeometry.PlacedCutBounds(session.Layout.Sheets[0].Placements[0]).MinX - gridPbBefore.MinX) < 1 && gridSnapWait.ElapsedMilliseconds < 2500)
+            await Task.Delay(50);
+        var gridPbAfter = PlacementGeometry.PlacedCutBounds(session.Layout.Sheets[0].Placements[0]);
+        double remMinX = Math.Abs(((gridPbAfter.MinX - gridMargin) % session.Layout.Options.GapMm + session.Layout.Options.GapMm) % session.Layout.Options.GapMm);
+        remMinX = Math.Min(remMinX, session.Layout.Options.GapMm - remMinX);
+        double remMaxX = Math.Abs(((gridPbAfter.MaxX - gridMargin) % session.Layout.Options.GapMm + session.Layout.Options.GapMm) % session.Layout.Options.GapMm);
+        remMaxX = Math.Min(remMaxX, session.Layout.Options.GapMm - remMaxX);
+        if (Math.Min(remMinX, remMaxX) > 0.05)
+            throw new Exception($"Part edge did not snap to gap-multiple grid line! MinX={gridPbAfter.MinX:0.###}, MaxX={gridPbAfter.MaxX:0.###}, margin={gridMargin}, gap={session.Layout.Options.GapMm}");
+        Console.WriteLine("PASS: ruler measures circle diameter (Ø) and part edges snap cleanly to gap-multiple grid lines");
+
+        // Verify Laser CAM ribbon tab, combine/ungroup placements, cut sequence sort, CAM settings dialog, and zero-error trajectory rendering
+        if (session.Layout.Sheets[0].Placements.Count >= 2)
+        {
+            editorType.GetMethod("ResetSelection")!.Invoke(view, null);
+            editorType.GetMethod("ApplyWorldClickSelection")!.Invoke(view, new object[] { 0, true });
+            editorType.GetMethod("ApplyWorldClickSelection")!.Invoke(view, new object[] { 1, true });
+            type.GetMethod("SendWebState", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+            await Task.Delay(120);
+
+            var camUiDiag = await EvalWeb(@"(() => {
+                const tab = document.getElementById('tabRibCam');
+                if (!tab) return 'missing-tab';
+                tab.click();
+                document.getElementById('ribBtnCombine').click();
+                document.getElementById('ribBtnCamDialog').click();
+                const camCardBg = getComputedStyle(document.querySelector('#camBackdrop .cu-card')).backgroundColor;
+                document.getElementById('chkCamKerf').checked = true;
+                document.getElementById('chkCamLead').checked = true;
+                document.getElementById('chkCamMj').checked = true;
+                document.getElementById('chkCamMjLeadIn').checked = false;
+                document.getElementById('chkCamShowOverlay').checked = true;
+                document.getElementById('btnApplyCamDlg').click();
+                document.getElementById('ribBtnSortSmart').click();
+                return JSON.stringify({ paneVisible: !document.getElementById('ribPaneCam').hidden, camCardBg, errs: window.__jsErrors });
+            })()");
+            await Task.Delay(200);
+            if (string.IsNullOrWhiteSpace(camUiDiag) || !camUiDiag.Contains("paneVisible", StringComparison.Ordinal) || !camUiDiag.Contains("errs\\\":[]", StringComparison.Ordinal) || camUiDiag.Contains("rgba(0, 0, 0, 0)", StringComparison.Ordinal))
+                throw new Exception("Laser CAM UI tab, modal card background, or overlay rendering failed: " + camUiDiag);
+
+            // Verify Coedge (common-edge joining at 2*kerf) via ribBtnCoedge
+            editorType.GetMethod("ResetSelection")!.Invoke(view, null);
+            editorType.GetMethod("ApplyWorldClickSelection")!.Invoke(view, new object[] { 0, true });
+            editorType.GetMethod("ApplyWorldClickSelection")!.Invoke(view, new object[] { 1, true });
+            type.GetMethod("SendWebState", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+            await Task.Delay(120);
+            await EvalWeb(@"document.getElementById('ribBtnCoedge').click()");
+            await Task.Delay(180);
+            int coedgeCount = session.Layout.Sheets[0].Placements.Count(p => p.GroupId != null && p.Cam?.CoedgeGapMm is > 0);
+            if (coedgeCount < 2)
+                throw new Exception($"ribBtnCoedge failed to join parts with CoedgeGapMm (coedgeCount={coedgeCount})");
+
+            int groupedCount = session.Layout.Sheets[0].Placements.Count(p => p.GroupId != null);
+            if (groupedCount < 2)
+                throw new Exception($"ribBtnCombine + ribBtnSortSmart failed to keep combined group (grouped={groupedCount})");
+
+            await EvalWeb(@"document.getElementById('ribBtnUngroup').click()");
+            await Task.Delay(150);
+            if (session.Layout.Sheets[0].Placements.Any(p => p.GroupId != null))
+                throw new Exception("ribBtnUngroup failed to clear combined GroupId");
+
+            // Verify Laser Cutting Simulation bar and hiding/showing CAM trajectory while simulation is active
+            var simStartDiag = await EvalWeb(@"(() => {
+                if (!document.getElementById('ribBtnShowCamOverlay').classList.contains('is-on'))
+                    document.getElementById('ribBtnShowCamOverlay').click();
+                document.getElementById('ribBtnSimulate').click();
+                const barOpen = !document.getElementById('simBar').hidden;
+                const simOn = document.getElementById('ribBtnSimulate').classList.contains('is-on');
+                const timeTxt = document.getElementById('simTimeText').textContent;
+                return JSON.stringify({ barOpen, simOn, timeTxt, errs: window.__jsErrors });
+            })()");
+            await Task.Delay(150);
+            if (string.IsNullOrWhiteSpace(simStartDiag) || !simStartDiag.Contains("barOpen\\\":true", StringComparison.Ordinal) || !simStartDiag.Contains("simOn\\\":true", StringComparison.Ordinal) || !simStartDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+                throw new Exception("Laser cutting simulation bar failed to start: " + simStartDiag);
+
+            const string CheckCutOrderBadgeScript = @"(() => {
+                const proto = CanvasRenderingContext2D.prototype;
+                const origFillText = proto.fillText;
+                let badgeDrawn = false;
+                proto.fillText = function (text) {
+                    if (typeof text === 'string' && /^#\d+$/.test(text)) badgeDrawn = true;
+                    return origFillText.apply(this, arguments);
+                };
+                try {
+                    const slider = document.getElementById('simSlider');
+                    slider.dispatchEvent(new Event('input', { bubbles: true }));
+                } finally {
+                    proto.fillText = origFillText;
+                }
+                return JSON.stringify({
+                    badgeDrawn,
+                    overlayBtnOn: document.getElementById('ribBtnShowCamOverlay').classList.contains('is-on'),
+                    simBarOpen: !document.getElementById('simBar').hidden,
+                    errs: window.__jsErrors
+                });
+            })()";
+
+            var simOverlayOnDiag = await EvalWeb(CheckCutOrderBadgeScript);
+            if (string.IsNullOrWhiteSpace(simOverlayOnDiag) || !simOverlayOnDiag.Contains("badgeDrawn\\\":true", StringComparison.Ordinal) || !simOverlayOnDiag.Contains("overlayBtnOn\\\":true", StringComparison.Ordinal) || !simOverlayOnDiag.Contains("simBarOpen\\\":true", StringComparison.Ordinal))
+                throw new Exception("CAM trajectory badges were not drawn during active simulation with overlay ON: " + simOverlayOnDiag);
+
+            // Toggle overlay OFF while simulation is active and verify trajectory badges are no longer drawn
+            await EvalWeb(@"document.getElementById('ribBtnShowCamOverlay').click()");
+            await Task.Delay(150);
+            var simOverlayOffDiag = await EvalWeb(CheckCutOrderBadgeScript);
+            if (string.IsNullOrWhiteSpace(simOverlayOffDiag) || !simOverlayOffDiag.Contains("badgeDrawn\\\":false", StringComparison.Ordinal) || !simOverlayOffDiag.Contains("overlayBtnOn\\\":false", StringComparison.Ordinal) || !simOverlayOffDiag.Contains("simBarOpen\\\":true", StringComparison.Ordinal))
+                throw new Exception("CAM trajectory remained visible after toggling overlay OFF during active simulation: " + simOverlayOffDiag);
+
+            // Toggle overlay back ON while simulation is active and verify trajectory badges reappear
+            await EvalWeb(@"document.getElementById('ribBtnShowCamOverlay').click()");
+            await Task.Delay(150);
+            var simOverlayReOnDiag = await EvalWeb(CheckCutOrderBadgeScript);
+            if (string.IsNullOrWhiteSpace(simOverlayReOnDiag) || !simOverlayReOnDiag.Contains("badgeDrawn\\\":true", StringComparison.Ordinal) || !simOverlayReOnDiag.Contains("overlayBtnOn\\\":true", StringComparison.Ordinal) || !simOverlayReOnDiag.Contains("simBarOpen\\\":true", StringComparison.Ordinal))
+                throw new Exception("CAM trajectory did not reappear after toggling overlay ON during active simulation: " + simOverlayReOnDiag);
+
+            // Stop simulation and toggle overlay OFF for the subsequent remnant tests
+            var simStopDiag = await EvalWeb(@"(() => {
+                document.getElementById('btnSimStop').click();
+                const barClosed = document.getElementById('simBar').hidden;
+                const simOff = !document.getElementById('ribBtnSimulate').classList.contains('is-on');
+                document.getElementById('ribBtnShowCamOverlay').click();
+                return JSON.stringify({ barClosed, simOff, errs: window.__jsErrors });
+            })()");
+            await Task.Delay(150);
+            if (string.IsNullOrWhiteSpace(simStopDiag) || !simStopDiag.Contains("barClosed\\\":true", StringComparison.Ordinal) || !simStopDiag.Contains("simOff\\\":true", StringComparison.Ordinal) || !simStopDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+                throw new Exception("Laser cutting simulation bar failed to stop cleanly: " + simStopDiag);
+
+            // Verify show/export remnants toggles and remnant inclusion in simulation paths
+            var remUiDiag = await EvalWeb(@"(() => {
+                const bShow = document.getElementById('ribBtnShowRemnants');
+                const bExp = document.getElementById('ribBtnExportRemnants');
+                if (!bShow || !bExp) return 'missing-remnant-btns';
+                const initShow = bShow.classList.contains('is-on');
+                const initExp = bExp.classList.contains('is-on');
+                bShow.click();
+                bExp.click();
+                return JSON.stringify({ initShow, initExp, errs: window.__jsErrors });
+            })()");
+            await Task.Delay(180);
+            if (string.IsNullOrWhiteSpace(remUiDiag) || remUiDiag.Contains("missing", StringComparison.Ordinal) || !remUiDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+                throw new Exception("Remnant show/export toggles failed: " + remUiDiag);
+            // Restore both flags back ON
+            await EvalWeb(@"document.getElementById('ribBtnShowRemnants').click(); document.getElementById('ribBtnExportRemnants').click();");
+            await Task.Delay(150);
+
+            if (await EvalWeb(@"JSON.stringify(window.__jsErrors)") != "\"[]\"")
+                throw new Exception("JS errors after CAM workflow & simulation");
+            Console.WriteLine("PASS: Laser CAM ribbon tab, opaque CAM dialog, Coedge joining, cutting simulation, and remnant show/export toggles work cleanly");
+        }
+
+        Console.WriteLine("PASS: WebView2 Caramel UI loaded, injected palettes, built vector JSON state, and ran bridge");
+        {
+            static async Task AssertViewportAsync(string label, Func<string, Task<string?>> evalFn)
+            {
+                var raw = await evalFn(@"(() => {
+                    const s = document.querySelector('.cn-shell').getBoundingClientRect();
+                    const t = document.querySelector('.cn-topbar').getBoundingClientRect();
+                    const f = document.querySelector('.cn-foot-status').getBoundingClientRect();
+                    return JSON.stringify({
+                        sy: window.scrollY,
+                        dst: document.documentElement.scrollTop,
+                        ih: window.innerHeight,
+                        sTop: s.top,
+                        sH: s.height,
+                        tTop: t.top,
+                        fBottom: f.bottom
+                    });
+                })()");
+                var inner = System.Text.Json.JsonSerializer.Deserialize<string>(raw!)!;
+                using var doc = System.Text.Json.JsonDocument.Parse(inner);
+                var r = doc.RootElement;
+                double sy = r.GetProperty("sy").GetDouble();
+                double dst = r.GetProperty("dst").GetDouble();
+                double ih = r.GetProperty("ih").GetDouble();
+                double sTop = r.GetProperty("sTop").GetDouble();
+                double sH = r.GetProperty("sH").GetDouble();
+                double tTop = r.GetProperty("tTop").GetDouble();
+                double fBottom = r.GetProperty("fBottom").GetDouble();
+                if (Math.Abs(sy) > 0.5 || Math.Abs(dst) > 0.5 || Math.Abs(sTop) > 1.5 ||
+                    Math.Abs(tTop) > 2.5 || Math.Abs(sH - ih) > 2.5 || Math.Abs(fBottom - ih) > 14.0)
+                    throw new Exception($"WebView2 viewport broken on {label}: {inner}");
+            }
+
+            form.WindowState = FormWindowState.Maximized;
+            await Task.Delay(380);
+            await AssertViewportAsync("Maximized", EvalWeb);
+            form.WindowState = FormWindowState.Normal;
+            await Task.Delay(380);
+            await AssertViewportAsync("Restored", EvalWeb);
+            Console.WriteLine("PASS: WebView2 viewport stays locked cleanly across Maximize and Restore");
+
+            // Verify #chkMirrorAll toggles AllowAutoMirror for all parts, tracks indeterminate state, and disables cleanly
+            string ReadMirrorAllDiagScript = @"(() => {
+                const all = document.getElementById('chkMirrorAll');
+                const rows = Array.from(document.querySelectorAll('[data-part-mirror]'));
+                return JSON.stringify({
+                    exists: !!all,
+                    checked: !!all?.checked,
+                    indeterminate: !!all?.indeterminate,
+                    rowStates: rows.map(r => !!r.checked),
+                    errs: window.__jsErrors
+                });
+            })()";
+            await EvalWeb("document.getElementById('inpPartSearch').value = ''; document.getElementById('inpPartSearch').dispatchEvent(new Event('input', { bubbles: true }));");
+            await Task.Delay(120);
+            await EvalWeb("(() => { const el = document.getElementById('chkMirrorAll'); el.checked = true; el.dispatchEvent(new Event('change', { bubbles: true })); })()");
+            await Task.Delay(250);
+            var mirAllOn = System.Text.Json.JsonSerializer.Deserialize<string>((await EvalWeb(ReadMirrorAllDiagScript))!)!;
+            var allPartsRef = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().ToList();
+            if (allPartsRef.Count < 2 || !allPartsRef.All(p => p.AllowAutoMirror) ||
+                !mirAllOn.Contains("\"checked\":true", StringComparison.Ordinal) ||
+                !mirAllOn.Contains("\"indeterminate\":false", StringComparison.Ordinal))
+                throw new Exception("chkMirrorAll ON did not enable AllowAutoMirror for all parts: " + mirAllOn);
+
+            await EvalWeb("(() => { const r = document.querySelector('[data-part-mirror]'); r.checked = false; r.dispatchEvent(new Event('change', { bubbles: true })); })()");
+            await Task.Delay(250);
+            var mirMixed = System.Text.Json.JsonSerializer.Deserialize<string>((await EvalWeb(ReadMirrorAllDiagScript))!)!;
+            if (!mirMixed.Contains("\"checked\":false", StringComparison.Ordinal) ||
+                !mirMixed.Contains("\"indeterminate\":true", StringComparison.Ordinal))
+                throw new Exception("chkMirrorAll did not enter indeterminate state when mixed: " + mirMixed);
+
+            await EvalWeb("(() => { const el = document.getElementById('chkMirrorAll'); el.checked = false; el.dispatchEvent(new Event('change', { bubbles: true })); })()");
+            await Task.Delay(250);
+            var mirAllOff = System.Text.Json.JsonSerializer.Deserialize<string>((await EvalWeb(ReadMirrorAllDiagScript))!)!;
+            allPartsRef = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().ToList();
+            if (allPartsRef.Any(p => p.AllowAutoMirror) ||
+                !mirAllOff.Contains("\"checked\":false", StringComparison.Ordinal) ||
+                !mirAllOff.Contains("\"indeterminate\":false", StringComparison.Ordinal) ||
+                !mirAllOff.Contains("\"errs\":[]", StringComparison.Ordinal))
+                throw new Exception("chkMirrorAll OFF did not disable AllowAutoMirror for all parts: " + mirAllOff);
+            Console.WriteLine("PASS: chkMirrorAll toggles all parts ON/OFF and tracks indeterminate state cleanly");
+        }
+        if(!(bool)hasUnsaved.Invoke(form,null)!)throw new Exception("Modified project should report HasUnsavedChanges=true.");
+        Console.WriteLine("PASS: Unsaved project dirty tracking verified");
     }
     catch(Exception ex){error=ex.ToString();Console.WriteLine("MAIN ERR "+error);}
     finally{finished=true;form.Close();}

@@ -142,7 +142,7 @@ proposal: only the window can do that.
 {
   "mcpServers": {
     "consysto-nesting": {
-      "command": "D:\\PROJECTS\\ConsystoNesting\\build\\preview-0.1.11\\mcp\\Consysto.Nesting.Mcp.exe"
+      "command": "D:\\PROJECTS\\ConsystoNesting\\build\\preview-0.1.57\\mcp\\Consysto.Nesting.Mcp.exe"
     }
   }
 }

@@ -1,0 +1,202 @@
+﻿using System.Text.Json;
+using Consysto.Nesting.Core;
+
+namespace Consysto.Nesting.Desktop;
+
+internal sealed record SheetPreset(string Name, double WidthMm, double HeightMm);
+
+internal sealed class UiSettings
+{
+    private static readonly string SettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Consysto", "Nesting", "ui-settings.json");
+
+    public List<SheetPreset> SheetPresets { get; set; } = DefaultPresets();
+    public string? DefaultPresetName { get; set; } = "1500 × 3000 мм";
+    public bool MergeIdenticalPartsOnImport { get; set; } = true;
+    public bool MergeAllDxfLayersToCut { get; set; } = true;
+    public bool SoftDxfImport { get; set; } = true;
+    public bool ColorByPart { get; set; } = false;
+    public double ContourStitchToleranceMm { get; set; } = DxfLayerMapping.DefaultMicroGapStitchMm;
+    public double DuplicateGeometryToleranceMm { get; set; } = 0.05;
+    public PackingCornerPreference DefaultPackingCorner { get; set; } = PackingCornerPreference.Auto;
+    public string ThemeMode { get; set; } = "system";
+    public string Language { get; set; } = "auto";
+    public int LeftPanelWidthPx { get; set; } = 376;
+    public bool EngravePartNumbers { get; set; } = false;
+    public double EngraveMinSideMm { get; set; } = 15.0;
+    public double EngraveTextHeightMm { get; set; } = 7.0;
+    public bool LxdsRotateToPortrait { get; set; } = true;
+    public int LxdsEngraveChannelPort { get; set; } = 2;
+    public Dictionary<string, double> MaterialDensitiesKgM3 { get; set; } = ProductionSettings.Default.MaterialDensitiesKgM3.ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
+    public double CutSpeedMmPerMin { get; set; } = 3000;
+    public double EngraveSpeedMmPerMin { get; set; } = 6000;
+    public double PierceSeconds { get; set; } = 0.5;
+    public double KerfAllowanceMm { get; set; } = 1;
+    public double MinimumRemnantDimensionMm { get; set; } = 100;
+    public bool ShowRemnants { get; set; } = true;
+    public bool CutRemnants { get; set; } = true;
+    public bool ShowGrid { get; set; } = true;
+    public int GridMultiple { get; set; } = 5;
+    public bool SnapToGrid { get; set; } = true;
+
+    // Laser CAM preparation settings (CypCut .lxds)
+    public bool CamShowOverlay { get; set; } = false;
+    public CamCutSortMode CamSortMode { get; set; } = CamCutSortMode.SmartNestedFirst;
+    public bool CamEnableKerf { get; set; } = false;
+    public double CamOuterKerfMm { get; set; } = 0.20;
+    public double CamInnerKerfMm { get; set; } = 0.15;
+    public bool CamEnableLead { get; set; } = false;
+    public CamLeadStyle CamLeadStyle { get; set; } = CamLeadStyle.LineAndArc;
+    public double CamLeadLengthMm { get; set; } = 3.0;
+    public double CamLeadAngleDeg { get; set; } = 90.0;
+    public double CamCircleLeadAngleDeg { get; set; } = 45.0;
+    public double CamLeadArcRadiusMm { get; set; } = 1.0;
+    public double CamLeadOutLengthMm { get; set; } = 0.0;
+    public double CamOvercutMm { get; set; } = 0.5;
+    public bool CamEnableMicrojoints { get; set; } = false;
+    public double CamMicrojointSizeMm { get; set; } = 2.0;
+    public int CamMicrojointsPerContour { get; set; } = 1;
+    public double CamMicrojointSpacingMm { get; set; } = 0.0;
+    public double CamMicrojointMaxPartSizeMm { get; set; } = 0.0;
+    public bool CamExportBlocks { get; set; } = true;
+    public bool CamMicrojointLeadIn { get; set; } = true;
+
+    // Cutting cost calculator & price list
+    public string CostCurrencySymbol { get; set; } = "₽";
+    public MetalCostMode CostMetalMode { get; set; } = MetalCostMode.PartMass;
+    public bool CostIncludeBends { get; set; } = false;
+    public double CostDefaultBendPrice { get; set; } = 30.0;
+    public double CostMarkupPercent { get; set; } = 0.0;
+    public List<CuttingPriceRate> CostPriceList { get; set; } = CostCalculatorSettings.Default.PriceList.ToList();
+
+    // File name metadata analyzer
+    public bool AutoParseFileNames { get; set; } = true;
+    public List<string> FileNameTemplates { get; set; } = FileNameMetadataParser.DefaultTemplates.ToList();
+
+    public PartNumberingOptions ToNumberingOptions() =>
+        new(EngravePartNumbers, EngraveMinSideMm, EngraveTextHeightMm);
+
+    public LaserCamOptions ToLaserCamOptions() => new(
+        CamEnableKerf,
+        Math.Clamp(CamOuterKerfMm, 0, 5),
+        Math.Clamp(CamInnerKerfMm, 0, 5),
+        CamEnableLead,
+        CamLeadStyle,
+        Math.Clamp(CamLeadLengthMm, 0.2, 50),
+        Math.Clamp(CamLeadAngleDeg, 10, 90),
+        Math.Clamp(CamCircleLeadAngleDeg, 10, 90),
+        Math.Clamp(CamLeadArcRadiusMm, 0, 25),
+        Math.Clamp(CamLeadOutLengthMm, 0, 50),
+        Math.Clamp(CamOvercutMm, 0, 10),
+        CamEnableMicrojoints,
+        Math.Clamp(CamMicrojointSizeMm, 0.2, 20),
+        Math.Clamp(CamMicrojointsPerContour, 0, 32),
+        Math.Clamp(CamMicrojointSpacingMm, 0, 5000),
+        Math.Clamp(CamMicrojointMaxPartSizeMm, 0, 10000),
+        CamExportBlocks,
+        CamMicrojointLeadIn);
+
+    public LxdsExportOptions ToLxdsOptions() =>
+        new(Math.Clamp(LxdsEngraveChannelPort, 1, 15), LxdsRotateToPortrait, ToLaserCamOptions());
+    public ProductionSettings ToProductionSettings() => new(MaterialDensitiesKgM3, CutSpeedMmPerMin, EngraveSpeedMmPerMin, PierceSeconds, KerfAllowanceMm, MinimumRemnantDimensionMm);
+    public CostCalculatorSettings ToCostCalculatorSettings() => new(
+        string.IsNullOrWhiteSpace(CostCurrencySymbol) ? "₽" : CostCurrencySymbol.Trim(),
+        Enum.IsDefined(CostMetalMode) ? CostMetalMode : MetalCostMode.PartMass,
+        CostIncludeBends,
+        Math.Clamp(CostDefaultBendPrice, 0, 1_000_000),
+        Math.Clamp(CostMarkupPercent, -99, 1000),
+        (CostPriceList != null && CostPriceList.Count > 0 ? CostPriceList : CostCalculatorSettings.Default.PriceList).ToArray());
+    public RemnantCutOptions ToRemnantCutOptions() => new(ShowRemnants && CutRemnants, KerfAllowanceMm, MinimumRemnantDimensionMm, Math.Max(8.0, EngraveTextHeightMm));
+
+    public static List<SheetPreset> DefaultPresets() => DefaultPresets(false);
+
+    public static List<SheetPreset> DefaultPresets(bool english)
+    {
+        string u = english ? "mm" : "мм";
+        return new()
+        {
+            new SheetPreset($"1250 × 2500 {u}", 2500, 1250),
+            new SheetPreset($"1500 × 3000 {u}", 3000, 1500),
+            new SheetPreset($"1500 × 6000 {u}", 6000, 1500),
+            new SheetPreset($"2000 × 6000 {u}", 6000, 2000)
+        };
+    }
+
+    public static UiSettings Load()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+            {
+                var json = File.ReadAllText(SettingsPath);
+                var loaded = JsonSerializer.Deserialize<UiSettings>(json);
+                if (loaded != null && loaded.SheetPresets.Count > 0)
+                {
+                    loaded.ContourStitchToleranceMm = Math.Clamp(loaded.ContourStitchToleranceMm, 0.0, 0.5);
+                    loaded.DuplicateGeometryToleranceMm = Math.Clamp(loaded.DuplicateGeometryToleranceMm, 0.0, 2.0);
+                    if (!Enum.IsDefined(loaded.DefaultPackingCorner))
+                        loaded.DefaultPackingCorner = PackingCornerPreference.Auto;
+                    if (loaded.ThemeMode is not ("system" or "light" or "dark"))
+                        loaded.ThemeMode = "system";
+                    if (loaded.Language is not ("auto" or "ru" or "en"))
+                        loaded.Language = "auto";
+                    loaded.LeftPanelWidthPx = Math.Clamp(loaded.LeftPanelWidthPx, 310, 620);
+                    loaded.EngraveMinSideMm = Math.Clamp(loaded.EngraveMinSideMm, 0.0, 2000.0);
+                    loaded.EngraveTextHeightMm = Math.Clamp(loaded.EngraveTextHeightMm, 3.0, 40.0);
+                    loaded.LxdsEngraveChannelPort = Math.Clamp(loaded.LxdsEngraveChannelPort, 1, 15);
+                    loaded.MaterialDensitiesKgM3 ??= ProductionSettings.Default.MaterialDensitiesKgM3.ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
+                    loaded.MaterialDensitiesKgM3 = new Dictionary<string, double>(loaded.MaterialDensitiesKgM3, StringComparer.OrdinalIgnoreCase);
+                    loaded.CutSpeedMmPerMin = Math.Clamp(loaded.CutSpeedMmPerMin, 1, 1000000);
+                    loaded.EngraveSpeedMmPerMin = Math.Clamp(loaded.EngraveSpeedMmPerMin, 1, 1000000);
+                    loaded.PierceSeconds = Math.Clamp(loaded.PierceSeconds, 0, 3600);
+                    loaded.KerfAllowanceMm = Math.Clamp(loaded.KerfAllowanceMm, 0, 20);
+                    loaded.MinimumRemnantDimensionMm = Math.Clamp(loaded.MinimumRemnantDimensionMm, 0, 10000);
+                    loaded.GridMultiple = Math.Clamp(loaded.GridMultiple, 1, 50);
+                    loaded.CamOuterKerfMm = Math.Clamp(loaded.CamOuterKerfMm, 0, 5);
+                    loaded.CamInnerKerfMm = Math.Clamp(loaded.CamInnerKerfMm, 0, 5);
+                    loaded.CamLeadLengthMm = Math.Clamp(loaded.CamLeadLengthMm, 0.2, 50);
+                    loaded.CamLeadAngleDeg = Math.Clamp(loaded.CamLeadAngleDeg, 10, 90);
+                    loaded.CamCircleLeadAngleDeg = Math.Clamp(loaded.CamCircleLeadAngleDeg, 10, 90);
+                    loaded.CamLeadArcRadiusMm = Math.Clamp(loaded.CamLeadArcRadiusMm, 0, 25);
+                    loaded.CamLeadOutLengthMm = Math.Clamp(loaded.CamLeadOutLengthMm, 0, 50);
+                    loaded.CamOvercutMm = Math.Clamp(loaded.CamOvercutMm, 0, 10);
+                    loaded.CamMicrojointSizeMm = Math.Clamp(loaded.CamMicrojointSizeMm, 0.2, 20);
+                    loaded.CamMicrojointsPerContour = Math.Clamp(loaded.CamMicrojointsPerContour, 0, 32);
+                    loaded.CamMicrojointSpacingMm = Math.Clamp(loaded.CamMicrojointSpacingMm, 0, 5000);
+                    loaded.CamMicrojointMaxPartSizeMm = Math.Clamp(loaded.CamMicrojointMaxPartSizeMm, 0, 10000);
+                    if (string.IsNullOrWhiteSpace(loaded.CostCurrencySymbol))
+                        loaded.CostCurrencySymbol = "₽";
+                    if (!Enum.IsDefined(loaded.CostMetalMode))
+                        loaded.CostMetalMode = MetalCostMode.PartMass;
+                    loaded.CostDefaultBendPrice = Math.Clamp(loaded.CostDefaultBendPrice, 0, 1_000_000);
+                    loaded.CostMarkupPercent = Math.Clamp(loaded.CostMarkupPercent, -99, 1000);
+                    if (loaded.CostPriceList == null || loaded.CostPriceList.Count == 0)
+                        loaded.CostPriceList = CostCalculatorSettings.Default.PriceList.ToList();
+                    if (loaded.FileNameTemplates == null || loaded.FileNameTemplates.Count == 0)
+                        loaded.FileNameTemplates = FileNameMetadataParser.DefaultTemplates.ToList();
+                    return loaded;
+                }
+            }
+        }
+        catch { /* Fallback to defaults on corrupt settings file. */ }
+        return new UiSettings();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(SettingsPath)!;
+            Directory.CreateDirectory(dir);
+            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(SettingsPath, json);
+        }
+        catch { /* Ignore IO errors when persisting non-critical UI preferences. */ }
+    }
+}
+
+
+
+
+

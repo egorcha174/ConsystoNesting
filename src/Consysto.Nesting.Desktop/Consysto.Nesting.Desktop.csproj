@@ -1,7 +1,43 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>WinExe</OutputType><TargetFramework>net8.0-windows</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms><Version>0.1.11</Version><FileVersion>0.1.11.0</FileVersion><AssemblyVersion>0.1.11.0</AssemblyVersion><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Version>0.5.4</Version>
+    <FileVersion>0.5.4.0</FileVersion>
+    <AssemblyVersion>0.5.4.0</AssemblyVersion>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="..\Consysto.Nesting.Core\Consysto.Nesting.Core.csproj" /><ProjectReference Include="..\Consysto.Nesting.Ipc\Consysto.Nesting.Ipc.csproj" /></ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4191.47" />
+    <ProjectReference Include="..\Consysto.Nesting.Core\Consysto.Nesting.Core.csproj" />
+    <ProjectReference Include="..\Consysto.Nesting.Ipc\Consysto.Nesting.Ipc.csproj" />
+    <ProjectReference Include="..\Consysto.Nesting.InventorBridge\Consysto.Nesting.InventorBridge.csproj" ReferenceOutputAssembly="false" />
+    <Compile Include="..\..\..\ConsystoCore\shared\ui\caramel\dist\*.cs" LinkBase="Shared\Caramel" />
+    <Compile Include="..\..\..\ConsystoStore\src\Consysto.Licensing\*.cs" LinkBase="Shared\Licensing" />
+    <AssemblyMetadata Include="BuildDate" Value="$([System.DateTime]::UtcNow.ToString('o'))" />
+    <EmbeddedResource Include="..\..\..\ConsystoCore\shared\ui\caramel\dist\caramel-inline.html" LogicalName="caramel-inline.html" />
+    <EmbeddedResource Include="Ui\Workspace.html" LogicalName="Nesting.Workspace.html" />
+    <EmbeddedResource Include="Ui\workspace.css" LogicalName="Nesting.workspace.css" />
+    <EmbeddedResource Include="Ui\i18n.js" LogicalName="Nesting.i18n.js" />
+    <EmbeddedResource Include="Ui\workspace.js" LogicalName="Nesting.workspace.js" />
+    <Content Include="Help\Consysto-Nesting-Help.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Help\Consysto-Nesting-Help-en.html" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CopyInventorBridgeToBuild" AfterTargets="Build">
+    <ItemGroup>
+      <InventorBridgeFiles Include="..\Consysto.Nesting.InventorBridge\bin\$(Configuration)\net10.0-windows\*" />
+    </ItemGroup>
+    <MakeDir Directories="$(OutDir)inventor-bridge" />
+    <Copy SourceFiles="@(InventorBridgeFiles)" DestinationFolder="$(OutDir)inventor-bridge" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyInventorBridgeToPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <InventorBridgePublishFiles Include="..\Consysto.Nesting.InventorBridge\bin\$(Configuration)\net10.0-windows\*" />
+    </ItemGroup>
+    <MakeDir Directories="$(PublishDir)inventor-bridge" />
+    <Copy SourceFiles="@(InventorBridgePublishFiles)" DestinationFolder="$(PublishDir)inventor-bridge" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

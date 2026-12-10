@@ -1,10 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.1.11</Version>
+    <Version>0.1.57</Version>
+    <FileVersion>0.1.57.0</FileVersion>
+    <AssemblyVersion>0.1.57.0</AssemblyVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Consysto.Nesting.Ipc\Consysto.Nesting.Ipc.csproj" />

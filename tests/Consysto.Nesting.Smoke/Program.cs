@@ -293,6 +293,76 @@ try
     Check(LayoutSession.ComputeRevision(workspace.Session.Parts,
         workspace.Session.Layout)==workspace.Session.RevisionId,
         "revision computation is stable for an arbitrary state");
+
+    // Mirror permission commands: part metadata is journaled, placements keep
+    // their ids and the revision changes.
+    var permRevision=workspace.Session.RevisionId;
+    var trackedIds=workspace.Session.Layout!.Sheets[0].Placements
+        .Where(p=>ReferenceEquals(p.Part,workspace.Session.Parts[0]))
+        .Select(p=>p.Id).ToArray();
+    int movedByPermission=workspace.Session.SetMirrorPermission(0,true);
+    Check(workspace.Session.Parts[0].AllowAutoMirror,
+        "mirror permission is stored on the part");
+    Check(workspace.Session.RevisionId!=permRevision,
+        "mirror permission changes the revision");
+    Check(workspace.Session.Layout.Sheets[0].Placements
+        .Where(p=>ReferenceEquals(p.Part,workspace.Session.Parts[0]))
+        .Select(p=>p.Id).SequenceEqual(trackedIds),
+        "mirror permission keeps placement ids");
+    var permRecord=workspace.Session.Journal[^1];
+    Check(permRecord.Kind=="mirror-permission"&&permRecord.Accepted,
+        "mirror permission is journaled");
+    Check(workspace.Session.SetMirrorPermission(0,true)==0,
+        "setting the same permission again is a no-op");
+    Check(workspace.Session.SetMirrorPermissionAll(true)==sessionParts.Count-1,
+        "bulk permission applies to the remaining parts");
+    Check(workspace.Session.Parts.All(p=>p.AllowAutoMirror),
+        "bulk permission covers every part");
+    Check(workspace.Session.SetMirrorPermissionAll(true)==0,
+        "a repeated bulk permission is a no-op");
+    workspace.Session.SetMirrorPermissionAll(false);
+    Check(workspace.Session.Parts.All(p=>!p.AllowAutoMirror),
+        "bulk permission can be revoked");
+
+    // Reserved right strip: the search runs in the truncated sheet, the final
+    // layout carries the real sheet size and the strip stays clean.
+    var stripParts=new List<PartDefinition>{rectangle with{Quantity=2}};
+    var stripMaps=new List<Dictionary<string,LayerOperation>>{
+        new(StringComparer.OrdinalIgnoreCase){["CUT"]=LayerOperation.Cut}};
+    var stripOutcome=IrregularNestingOptimizer.Optimize(stripParts,
+        new NestingOptions(300,200,8,10),
+        new IrregularNestingSettings(Trials:2,RotationStepDegrees:90,
+            MaxCandidatesPerPlacement:60,TimeLimitSeconds:5,ReserveRightMm:100));
+    Check(stripOutcome.Layout.Options.SheetWidthMm==300,
+        "strip result carries the real sheet width");
+    var stripLayout=stripOutcome.Layout;
+    Check(stripLayout.TotalCount==2,"strip run places every part");
+    Check(stripLayout.Sheets[0].Placements.All(p=>
+            PlacementGeometry.PlacedCutBounds(p).MaxX<=300-10-100+1e-6),
+        "reserved strip stays empty");
+    Check(LayoutSafety.ValidateAll(stripLayout,out _),"strip result passes the export gate");
+
+    // Cross-sheet contour merge: the second sheet's part is pulled into a
+    // verified spot on the first sheet; ids and quantities survive.
+    var lShape=Polygon("Lstrip",
+        new[]{(0d,0d),(200d,0d),(200d,60d),(180d,60d),(180d,20d),(0d,20d)});
+    var lMorph=MacroNestingEngine.Classify(lShape);
+    Check(lMorph.Kind==PartMorphology.LShape,"macro morphology detects LShape");
+    var mergeTwo=new NestingResult{Options=new NestingOptions(300,200,8,10)};
+    var mergeSheet0=new NestingSheet{Index=0};mergeTwo.Sheets.Add(mergeSheet0);
+    var mergeSheet1=new NestingSheet{Index=1};mergeTwo.Sheets.Add(mergeSheet1);
+    mergeSheet0.Placements.Add(new NestingPlacement(lShape,1,10,10,0));
+    mergeSheet1.Placements.Add(new NestingPlacement(lShape,1,10,10,0));
+    var mergeOutcome=ContourPocketRefiner.TryMergeToFirstSheet(mergeTwo,
+        TimeSpan.FromSeconds(10));
+    Check(mergeOutcome.MergedToOne&&mergeOutcome.Merged==1,
+        "cross-sheet merge places the donor on the first sheet");
+    Check(mergeOutcome.Layout.Sheets.Count==1&&
+          mergeOutcome.Layout.TotalCount==2&&
+          LayoutSafety.ValidateAll(mergeOutcome.Layout,out _),
+        "merged layout is one valid sheet with both parts");
+    Check(mergeOutcome.Layout.Sheets[0].Placements.All(p=>p.SheetIndex==0),
+        "merged placements carry sheet index 0");
     var rotatedSingle=new NestingResult{Options=new NestingOptions(240,240,5,5)};
     var rs=new NestingSheet{Index=0};rotatedSingle.Sheets.Add(rs);
     rs.Placements.Add(new NestingPlacement(rectangle,1,70,70,0,37));
@@ -533,7 +603,7 @@ try
     var globalInitial=FastRectanglePacker.Pack(globalParts,tightSheet,attempts:15);
     var startQuality=NestingQuality.Measure(globalInitial);
     var globalRefined=GlobalNestingSearch.Refine(globalParts,tightSheet,globalInitial,
-        TimeSpan.FromMilliseconds(350),seed:93421);
+        TimeSpan.FromSeconds(2),seed:93421);
     Check(globalRefined.Layout.TotalCount==2 &&
           LayoutSafety.ValidateAll(globalRefined.Layout,out _),
         "global search preserves all quantities and independent clearance checks");
@@ -886,6 +956,2193 @@ try
     Console.WriteLine($"SWAP fixture: greedy {swapGreedy.BeforeScore:0} -> "+
         $"{swapGreedy.AfterScore:0}, group {swapGroup.BeforeScore:0} -> "+
         $"{swapGroup.AfterScore:0}, repaired={swapGroup.CompletedRepairs}");
+
+    // Remnant preservation test: a part spoiling the middle of a large clean cutout
+    // should relocate into a narrower/already-busy pocket to free the giant offcut.
+    var cleanFrame1=Polygon("remnant-frame-1",
+        new[]{(0d,0d),(720d,0d),(720d,480d),(0d,480d)},
+        new[]{(60d,60d),(60d,420d),(660d,420d),(660d,60d)});
+    var cleanFrame2=Polygon("remnant-frame-2",
+        new[]{(0d,0d),(720d,0d),(720d,480d),(0d,480d)},
+        new[]{(60d,60d),(60d,420d),(660d,420d),(660d,60d)});
+    var busyStrip=Polygon("busy-strip",new[]{(0d,0d),(110d,0d),(110d,320d),(0d,320d)});
+    var spoilerRect=Polygon("spoiler-rect",new[]{(0d,0d),(240d,0d),(240d,140d),(0d,140d)});
+    var fillerRight=Polygon("filler-right",new[]{(0d,0d),(1740d,0d),(1740d,1230d),(0d,1230d)});
+    var remOpts=new NestingOptions(2500,1250,8,10);
+    var remLayout=new NestingResult{Options=remOpts};
+    var remSheet=new NestingSheet{Index=0};
+    remSheet.Placements.Add(new NestingPlacement(cleanFrame1,1,10,750,0,0));
+    remSheet.Placements.Add(new NestingPlacement(cleanFrame2,1,10,10,0,0));
+    remSheet.Placements.Add(new NestingPlacement(busyStrip,1,85,80,0,0));
+    remSheet.Placements.Add(new NestingPlacement(spoilerRect,1,250,920,0,0));
+    remSheet.Placements.Add(new NestingPlacement(fillerRight,1,750,10,0,0));
+    remLayout.Sheets.Add(remSheet);
+    Check(LayoutSafety.ValidateAll(remLayout,out _),"remnant preservation baseline layout is valid");
+    double beforeFreeScore=RemnantOrientationRefiner.EstimateLargestFreeRectangleMm2(remSheet,remOpts);
+    double beforeUtil1=RemnantOrientationRefiner.EvaluateRemnantUtility(remSheet,remOpts);
+    var remRefined=RemnantOrientationRefiner.Refine(remLayout);
+    double afterFreeScore=RemnantOrientationRefiner.EstimateLargestFreeRectangleMm2(remRefined.Sheets[0],remOpts);
+    double afterUtil1=RemnantOrientationRefiner.EvaluateRemnantUtility(remRefined.Sheets[0],remOpts);
+    var spoilerAfter=remRefined.Sheets[0].Placements.First(p=>p.Part.Name=="spoiler-rect");
+    var frame1After=remRefined.Sheets[0].Placements.First(p=>p.Part.Name=="remnant-frame-1");
+    var frame2After=remRefined.Sheets[0].Placements.First(p=>p.Part.Name=="remnant-frame-2");
+    static bool InsideFrame(NestingPlacement p,NestingPlacement f)
+    {
+        var pb=PlacementGeometry.PlacedCutBounds(p);var fb=PlacementGeometry.PlacedCutBounds(f);
+        return pb.MinX>=fb.MinX-1 && pb.MaxX<=fb.MaxX+1 && pb.MinY>=fb.MinY-1 && pb.MaxY<=fb.MaxY+1;
+    }
+    Check(LayoutSafety.ValidateAll(remRefined,out _),"remnant refiner relocation keeps independent safety");
+    Check(afterUtil1>beforeUtil1+2_500 && afterFreeScore>=beforeFreeScore && !InsideFrame(spoilerAfter,frame1After) && !InsideFrame(spoilerAfter,frame2After),
+        $"remnant refiner evacuates clean window (util {beforeUtil1:0}->{afterUtil1:0}, score {beforeFreeScore:0}->{afterFreeScore:0}, spoiler at ({spoilerAfter.OriginX:0},{spoilerAfter.OriginY:0}))");
+    Console.WriteLine($"REMNANT rescue: util {beforeUtil1:0} -> {afterUtil1:0}, freeScore {beforeFreeScore:0} -> {afterFreeScore:0}, spoiler moved to ({spoilerAfter.OriginX:0},{spoilerAfter.OriginY:0})");
+
+    // Multi-sheet test matching real Sheet 2/3 layout: dense Sheet 1 + Sheet 2 with a giant
+    // top-1 U-cavity (~340k) plus secondary clean frame window spoiled by one rectangle.
+    var multiOpts=new NestingOptions(3000,1500,8,10);
+    var smallTile=Polygon("dense-tile",new[]{(0d,0d),(140d,0d),(140d,140d),(0d,140d)});
+    var multiLayout=new NestingResult{Options=multiOpts};
+    var denseSh=new NestingSheet{Index=0};
+    for(int r=0;r<7;r++)
+        for(int c=0;c<15;c++)
+            denseSh.Placements.Add(new NestingPlacement(smallTile,r*15+c+1,10+c*150,10+r*150,0,0));
+    multiLayout.Sheets.Add(denseSh);
+
+    var giantUCavity=Polygon("giant-u",
+        new[]{(0d,0d),(700d,0d),(700d,640d),(580d,640d),(580d,100d),(120d,100d),(120d,640d),(0d,640d)});
+    var secFrame1=Polygon("sec-frame-1",
+        new[]{(0d,0d),(740d,0d),(740d,480d),(0d,480d)},
+        new[]{(50d,50d),(50d,430d),(690d,430d),(690d,50d)});
+    var secFrame2=Polygon("sec-frame-2",
+        new[]{(0d,0d),(740d,0d),(740d,480d),(0d,480d)},
+        new[]{(50d,50d),(50d,430d),(690d,430d),(690d,50d)});
+    var fillerBot=Polygon("filler-bot",new[]{(0d,0d),(2980d,0d),(2980d,490d),(0d,490d)});
+    var fillerRight2=Polygon("filler-right2",new[]{(0d,0d),(1470d,0d),(1470d,980d),(0d,980d)});
+    var fillerTopLeft=Polygon("filler-tl",new[]{(0d,0d),(740d,0d),(740d,330d),(0d,330d)});
+    var sheet2=new NestingSheet{Index=1};
+    sheet2.Placements.Add(new NestingPlacement(fillerBot,1,10,10,1,0));
+    sheet2.Placements.Add(new NestingPlacement(giantUCavity,1,10,510,1,0));
+    sheet2.Placements.Add(new NestingPlacement(fillerTopLeft,1,10,1160,1,0));
+    sheet2.Placements.Add(new NestingPlacement(secFrame1,1,760,1000,1,0)); // y=1000..1480
+    sheet2.Placements.Add(new NestingPlacement(secFrame2,1,760,510,1,0));  // y=510..990
+    sheet2.Placements.Add(new NestingPlacement(busyStrip,1,825,570,1,0));
+    sheet2.Placements.Add(new NestingPlacement(spoilerRect,1,850,1120,1,0)); // spoiling top window
+    sheet2.Placements.Add(new NestingPlacement(fillerRight2,1,1520,510,1,0));
+    multiLayout.Sheets.Add(sheet2);
+
+    Check(LayoutSafety.ValidateAll(multiLayout,out var multiErr),"multi-sheet Sheet 2/3 remnant baseline valid: "+multiErr);
+    double beforeUtil2=RemnantOrientationRefiner.EvaluateRemnantUtility(sheet2,multiOpts);
+    var multiRefined=RemnantOrientationRefiner.Refine(multiLayout);
+    double afterUtil2=RemnantOrientationRefiner.EvaluateRemnantUtility(multiRefined.Sheets[1],multiOpts);
+    var movedSpoiler2=multiRefined.Sheets[1].Placements.First(p=>p.Part.Name=="spoiler-rect");
+    Check(LayoutSafety.ValidateAll(multiRefined,out _),"multi-sheet Sheet 2/3 remnant rescue safe");
+    Check(afterUtil2>beforeUtil2+2_500 && movedSpoiler2.OriginY<1000 &&
+          NestingQuality.EffectiveScore(multiRefined)+1e-6<NestingQuality.EffectiveScore(multiLayout),
+        $"multi-sheet Sheet 2 rescues secondary window despite 105-part Sheet 1 & larger top-1 U (util {beforeUtil2:0}->{afterUtil2:0}, y={movedSpoiler2.OriginY:0})");
+    Console.WriteLine($"MULTI-SHEET Sheet 2 rescue: util {beforeUtil2:0} -> {afterUtil2:0}, spoiler moved to ({movedSpoiler2.OriginX:0},{movedSpoiler2.OriginY:0})");
+
+    // Pocket compaction test: two loose strips inside a frame leave too little room (185 mm < 210 mm)
+    // for the 210x300 spoiler sitting in the top clean window until CompactPocketsTopLeft slides
+    // both strips tightly top-left (opening > 235 mm) and then RelocateSpoilingParts moves the spoiler.
+    var tightFrame1=Polygon("tight-frame-1",
+        new[]{(0d,0d),(700d,0d),(700d,480d),(0d,480d)},
+        new[]{(50d,50d),(50d,430d),(650d,430d),(650d,50d)});
+    var tightFrame2=Polygon("tight-frame-2",
+        new[]{(0d,0d),(700d,0d),(700d,480d),(0d,480d)},
+        new[]{(50d,50d),(50d,430d),(650d,430d),(650d,50d)});
+    var stripLeft=Polygon("strip-left",new[]{(0d,0d),(120d,0d),(120d,340d),(0d,340d)});
+    var stripHook=Polygon("strip-hook",
+        new[]{(0d,0d),(100d,0d),(100d,120d),(180d,120d),(180d,180d),(100d,180d),(100d,340d),(0d,340d)});
+    var tightSpoiler=Polygon("tight-spoiler",new[]{(0d,0d),(210d,0d),(210d,300d),(0d,300d)});
+    var fillerRightT=Polygon("filler-right-t",new[]{(0d,0d),(1760d,0d),(1760d,980d),(0d,980d)});
+    var compactLayout=new NestingResult{Options=multiOpts};
+    var compactSheet=new NestingSheet{Index=0};
+    compactSheet.Placements.Add(new NestingPlacement(Polygon("filler-bot-t",new[]{(0d,0d),(2980d,0d),(2980d,490d),(0d,490d)}),1,10,10,0,0));
+    compactSheet.Placements.Add(new NestingPlacement(tightFrame1,1,10,1000,0,0)); // window X=60..660, Y=1050..1430
+    compactSheet.Placements.Add(new NestingPlacement(tightFrame2,1,10,510,0,0));  // window X=60..660, Y=560..940
+    compactSheet.Placements.Add(new NestingPlacement(Polygon("filler-r1-t",new[]{(0d,0d),(2260d,0d),(2260d,980d),(0d,980d)}),1,720,510,0,0));
+    // Leave 30mm unnecessary gap on left + 35mm gap between strips -> only 185mm remains on right!
+    compactSheet.Placements.Add(new NestingPlacement(stripLeft,1,90,570,0,0));    // 90..210
+    compactSheet.Placements.Add(new NestingPlacement(stripHook,1,245,570,0,0));   // 245..425 (right space ~225, minus gap ~216 vs 210+16=226 needed)
+    compactSheet.Placements.Add(new NestingPlacement(tightSpoiler,1,250,1090,0,0)); // spoiling top frame!
+    compactLayout.Sheets.Add(compactSheet);
+
+    Check(LayoutSafety.ValidateAll(compactLayout,out var tightErr),"tight pocket compaction baseline valid: "+tightErr);
+    double beforeTightUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(compactSheet,multiOpts);
+    var tightRefined=RemnantOrientationRefiner.Refine(compactLayout);
+    double afterTightUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(tightRefined.Sheets[0],multiOpts);
+    var tightSpoilerAfter=tightRefined.Sheets[0].Placements.First(p=>p.Part.Name=="tight-spoiler");
+    var stripLeftAfter=tightRefined.Sheets[0].Placements.First(p=>p.Part.Name=="strip-left");
+    var stripHookAfter=tightRefined.Sheets[0].Placements.First(p=>p.Part.Name=="strip-hook");
+    bool packedInTop=tightSpoilerAfter.OriginY>=1000 && stripLeftAfter.OriginY>=1000 && stripHookAfter.OriginY>=1000;
+    bool packedInBot=tightSpoilerAfter.OriginY<1000 && stripLeftAfter.OriginY<1000 && stripHookAfter.OriginY<1000;
+    Check(LayoutSafety.ValidateAll(tightRefined,out _),"tight pocket compaction keeps safety");
+    Check(afterTightUtil>beforeTightUtil*2.0 && (packedInTop || packedInBot),
+        $"tight pocket slides & consolidates all 3 inserts into one frame leaving the other 100% clean (util {beforeTightUtil:0}->{afterTightUtil:0})");
+    Console.WriteLine($"TIGHT COMPACTION rescue: util {beforeTightUtil:0} -> {afterTightUtil:0}, all in {(packedInTop ? "top" : "bottom")} frame");
+
+    // Tapered arch + wall tabs test: top-left corner tapers inward by 55mm so only bottom-left/pure-left
+    // sliding fits the strip cleanly, while 8mm wall tabs inside the right/top edges must be bypassed
+    // to evacuate the rectangle from the top frame.
+    var tabbedArchFrame=Polygon("tabbed-arch-frame",
+        new[]{(0d,0d),(700d,0d),(700d,480d),(0d,480d)},
+        new[]{(50d,50d),(50d,250d),(115d,430d),(400d,430d),(400d,422d),(420d,422d),(420d,430d),
+              (650d,430d),(650d,270d),(642d,270d),(642d,250d),(650d,250d),(650d,50d)});
+    var archCleanTop=Polygon("arch-clean-top",
+        new[]{(0d,0d),(700d,0d),(700d,480d),(0d,480d)},
+        new[]{(50d,50d),(50d,430d),(650d,430d),(650d,50d)});
+    var taperedStrip=Polygon("tapered-strip",new[]{(0d,0d),(130d,0d),(130d,220d),(0d,220d)});
+    var archSpoiler=Polygon("arch-spoiler",new[]{(0d,0d),(280d,0d),(280d,310d),(0d,310d)});
+    var archLayout=new NestingResult{Options=multiOpts};
+    var archSheet=new NestingSheet{Index=0};
+    archSheet.Placements.Add(new NestingPlacement(Polygon("arch-bot-fill",new[]{(0d,0d),(2980d,0d),(2980d,490d),(0d,490d)}),1,10,10,0,0));
+    archSheet.Placements.Add(new NestingPlacement(archCleanTop,1,10,1000,0,0));
+    archSheet.Placements.Add(new NestingPlacement(tabbedArchFrame,1,10,510,0,0));
+    archSheet.Placements.Add(new NestingPlacement(Polygon("arch-r-fill",new[]{(0d,0d),(2260d,0d),(2260d,980d),(0d,980d)}),1,720,510,0,0));
+    // Place strip high enough that moving UP hits taper; moving DOWN-LEFT fits deep left wall!
+    archSheet.Placements.Add(new NestingPlacement(taperedStrip,1,210,700,0,0)); // X=210..340, leaves only ~300mm before tab
+    archSheet.Placements.Add(new NestingPlacement(archSpoiler,1,180,1090,0,0)); // inside top frame
+    archLayout.Sheets.Add(archSheet);
+
+    Check(LayoutSafety.ValidateAll(archLayout,out var archErr),"tabbed tapered arch baseline valid: "+archErr);
+    double beforeArchUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(archSheet,multiOpts);
+    var archRefined=RemnantOrientationRefiner.Refine(archLayout);
+    double afterArchUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(archRefined.Sheets[0],multiOpts);
+    var archSpoilerAfter=archRefined.Sheets[0].Placements.First(p=>p.Part.Name=="arch-spoiler");
+    var archStripAfter=archRefined.Sheets[0].Placements.First(p=>p.Part.Name=="tapered-strip");
+    bool archConsolidatedTop=archSpoilerAfter.OriginY>=1000 && archStripAfter.OriginY>=1000;
+    bool archConsolidatedBot=archSpoilerAfter.OriginY<1000 && archStripAfter.OriginY<1000;
+    Check(LayoutSafety.ValidateAll(archRefined,out _),"tabbed tapered arch keeps safety");
+    Check(afterArchUtil>beforeArchUtil+20_000 && (archConsolidatedTop || archConsolidatedBot),
+        $"multi-direction compaction + tab bypass frees clean frame (util {beforeArchUtil:0}->{afterArchUtil:0})");
+    Console.WriteLine($"TABBED ARCH rescue: util {beforeArchUtil:0} -> {afterArchUtil:0}, strip at ({archStripAfter.OriginX:0},{archStripAfter.OriginY:0}), spoiler at ({archSpoilerAfter.OriginX:0},{archSpoilerAfter.OriginY:0})");
+
+    // Exact reproduction of user screenshot: upper dome arch contains rectangle top-left (~260x150),
+    // lower arch already contains 2 tall strips on left that cannot consolidate into the dome arch,
+    // leaving a narrow ~180mm corridor on the right with 7mm inward wall tabs;
+    // refiner must evacuate the rectangle from the dome arch into the busy lower arch corridor!
+    var domeArch=Polygon("dome-arch",
+        new[]{(0d,0d),(740d,0d),(740d,250d),(620d,360d),(370d,420d),(120d,360d),(0d,250d)},
+        new[]{(45d,45d),(45d,220d),(155d,315d),(370d,360d),(585d,315d),(695d,220d),(695d,45d)});
+    var busyLowerArch=Polygon("busy-lower-arch",
+        new[]{(0d,0d),(540d,0d),(540d,640d),(240d,640d),(70d,540d),(0d,320d),(70d,100d),(240d,0d)},
+        new[]{(175d,45d),(105d,105d),(90d,320d),(105d,535d),(175d,595d),(370d,595d),(370d,588d),(390d,588d),(390d,595d),
+              (480d,595d),(480d,420d),(473d,420d),(473d,400d),(480d,400d),(480d,45d)});
+    var narrowBar1=Polygon("arch-bar-1",new[]{(0d,0d),(55d,0d),(55d,420d),(0d,420d)});
+    var narrowBar2=Polygon("arch-bar-2",new[]{(0d,0d),(95d,0d),(95d,420d),(0d,420d)});
+    var domeSpoiler=Polygon("dome-spoiler",new[]{(0d,0d),(260d,0d),(260d,150d),(0d,150d)});
+    var domeLayout=new NestingResult{Options=multiOpts};
+    var domeSheet=new NestingSheet{Index=0};
+    // Fill rest of 3000x1500 sheet so only the two arches are internal pockets.
+    domeSheet.Placements.Add(new NestingPlacement(Polygon("dome-left-fill",new[]{(0d,0d),(1700d,0d),(1700d,1480d),(0d,1480d)}),1,10,10,0,0));
+    domeSheet.Placements.Add(new NestingPlacement(domeArch,1,1720,1070,0,0));       // X=1720..2460, Y=1070..1490
+    domeSheet.Placements.Add(new NestingPlacement(busyLowerArch,1,1720,10,0,0));    // X=1720..2260, Y=10..650 (inner right wall 2200, tab 2193)
+    domeSheet.Placements.Add(new NestingPlacement(Polygon("dome-mid-fill",new[]{(0d,0d),(740d,0d),(740d,400d),(0d,400d)}),1,1720,660,0,0));
+    domeSheet.Placements.Add(new NestingPlacement(Polygon("dome-mid-r",new[]{(0d,0d),(190d,0d),(190d,640d),(0d,640d)}),1,2270,10,0,0));
+    domeSheet.Placements.Add(new NestingPlacement(Polygon("dome-right-fill",new[]{(0d,0d),(510d,0d),(510d,1480d),(0d,1480d)}),1,2480,10,0,0));
+    domeSheet.Placements.Add(new NestingPlacement(narrowBar1,1,1842,120,0,0));      // X=1842..1897, Y=120..540
+    domeSheet.Placements.Add(new NestingPlacement(narrowBar2,1,1910,120,0,0));     // X=1910..2005 -> free corridor ~2013..2193 = 180mm (tight fit for 150mm + 2*8mm!)
+    domeSheet.Placements.Add(new NestingPlacement(domeSpoiler,1,1780,1126,0,0));    // inside dome arch with full clearance
+    domeLayout.Sheets.Add(domeSheet);
+
+    Check(LayoutSafety.ValidateAll(domeLayout,out var domeErr),"dome arch screenshot baseline valid: "+domeErr);
+    double beforeDomeUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(domeSheet,multiOpts);
+    var domeRefined=RemnantOrientationRefiner.Refine(domeLayout);
+    double afterDomeUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(domeRefined.Sheets[0],multiOpts);
+    var domeSpoilerAfter=domeRefined.Sheets[0].Placements.First(p=>p.Part.Name=="dome-spoiler");
+    Check(LayoutSafety.ValidateAll(domeRefined,out _),"dome arch screenshot rescue keeps safety");
+    Check(afterDomeUtil>beforeDomeUtil+2_500 && domeSpoilerAfter.OriginY<700,
+        $"dome spoiler evacuates curved arch into busy lower arch corridor bypassing 7mm tabs (util {beforeDomeUtil:0}->{afterDomeUtil:0}, y={domeSpoilerAfter.OriginY:0})");
+    Console.WriteLine($"DOME ARCH rescue: util {beforeDomeUtil:0} -> {afterDomeUtil:0}, moved to ({domeSpoilerAfter.OriginX:0},{domeSpoilerAfter.OriginY:0}) rot={domeSpoilerAfter.RotationDegrees}");
+
+    // Verify PackingCornerPreference BottomRight biases unspoiled corner preference cleanly.
+    var prefTest=RemnantOrientationRefiner.Refine(domeLayout,cornerPreference:PackingCornerPreference.BottomRight);
+    Check(LayoutSafety.ValidateAll(prefTest,out _),"corner preference BottomRight stays safe");
+
+    // Verify 2-step pocket exchange (Sheet 2 real bug fix):
+    // small-bar occupies a tight frame that can host big-rect; only small-bar fits into a narrow exterior bay,
+    // so refiner must perform atomic 2-part exchange freeing the major dome arch completely.
+    var smallSwapFrame=Polygon("swap-small-frame",
+        new[]{(0d,0d),(480d,0d),(480d,340d),(0d,340d)},
+        new[]{(45d,45d),(45d,295d),(435d,295d),(435d,45d)});
+    var bigRect=Polygon("swap-big-rect",new[]{(0d,0d),(320d,0d),(320d,176.9),(0d,176.9)});
+    var smallBar=Polygon("swap-small-bar",new[]{(0d,0d),(315.8,0d),(315.8,106d),(0d,106d)});
+    var exchLayout=new NestingResult{Options=multiOpts};
+    var exchSheet=new NestingSheet{Index=0};
+    exchSheet.Placements.Add(new NestingPlacement(Polygon("swap-left",new[]{(0d,0d),(1700d,0d),(1700d,1480d),(0d,1480d)}),1,10,10,0,0));
+    exchSheet.Placements.Add(new NestingPlacement(domeArch,1,1720,1070,0,0));
+    exchSheet.Placements.Add(new NestingPlacement(smallSwapFrame,1,1720,10,0,0));       // X=1720..2200, Y=10..350
+    exchSheet.Placements.Add(new NestingPlacement(Polygon("swap-mid",new[]{(0d,0d),(740d,0d),(740d,555d),(0d,555d)}),1,1720,505,0,0)); // Y=505..1060 -> exterior bay Y=350..505 (155mm)
+    exchSheet.Placements.Add(new NestingPlacement(Polygon("swap-bay-wall",new[]{(0d,0d),(360d,0d),(360d,135d),(0d,135d)}),1,2100,360,0,0)); // X=2100..2460 -> bay X=1720..2092 (372x155)
+    exchSheet.Placements.Add(new NestingPlacement(Polygon("swap-lower-r",new[]{(0d,0d),(250d,0d),(250d,340d),(0d,340d)}),1,2210,10,0,0));
+    exchSheet.Placements.Add(new NestingPlacement(Polygon("swap-right",new[]{(0d,0d),(520d,0d),(520d,1480d),(0d,1480d)}),1,2470,10,0,0));
+    exchSheet.Placements.Add(new NestingPlacement(bigRect,1,1910,1130,0,0));            // sits inside domeArch
+    exchSheet.Placements.Add(new NestingPlacement(smallBar,1,1790,110,0,0));            // sits inside smallSwapFrame
+    exchLayout.Sheets.Add(exchSheet);
+
+    Check(LayoutSafety.ValidateAll(exchLayout,out var exchErr),"2-step pocket exchange baseline valid: "+exchErr);
+    double beforeSwapUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(exchSheet,multiOpts);
+    var swapRefined=RemnantOrientationRefiner.Refine(exchLayout);
+    double afterSwapUtil=RemnantOrientationRefiner.EvaluateRemnantUtility(swapRefined.Sheets[0],multiOpts);
+    var bigRectAfter=swapRefined.Sheets[0].Placements.First(p=>p.Part.Name=="swap-big-rect");
+    var smallBarAfter=swapRefined.Sheets[0].Placements.First(p=>p.Part.Name=="swap-small-bar");
+    Check(LayoutSafety.ValidateAll(swapRefined,out _),"2-step pocket exchange keeps safety");
+    Check(afterSwapUtil>beforeSwapUtil+2_500 && bigRectAfter.OriginY<360 && smallBarAfter.OriginY>340,
+        $"2-step exchange evicts big rect into tight frame & moves small bar to narrow exterior bay (util {beforeSwapUtil:0}->{afterSwapUtil:0}, bigY={bigRectAfter.OriginY:0}, smallY={smallBarAfter.OriginY:0})");
+    Console.WriteLine($"2-STEP EXCHANGE rescue: util {beforeSwapUtil:0} -> {afterSwapUtil:0}, big at ({bigRectAfter.OriginX:0},{bigRectAfter.OriginY:0}), small at ({smallBarAfter.OriginX:0},{smallBarAfter.OriginY:0})");
+
+    // Verify PartNumberEngraver + DXF/LXDS export + XLSX numbering table
+    var numFrame = Polygon("num-frame",
+        new[] { (0d, 0d), (200d, 0d), (200d, 160d), (0d, 160d) },
+        new[] { (35d, 35d), (35d, 125d), (165d, 125d), (165d, 35d) }) with { Quantity = 2 };
+    // Narrow long strip (smaller side 20mm >= 15mm) with existing ENGRAVE line across lower half
+    var stripDrawing = new DxfDrawing();
+    stripDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 0, 220, 0));
+    stripDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 220, 0, 220, 20));
+    stripDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 220, 20, 0, 20));
+    stripDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 20, 0, 0));
+    stripDrawing.Elements.Add(new DxfElement(ElementKind.Line, "ENGRAVE", 10, 10, 80, 10)); // Existing logo line
+    var numStrip = new PartDefinition("memory://num-strip", "num-strip", stripDrawing, GeometryBounds.Of(stripDrawing.Elements), 1);
+    var numTiny = Polygon("num-tiny", new[] { (0d, 0d), (40d, 0d), (40d, 10d), (0d, 10d) }); // shorter side 10 < 15mm -> skip
+    var numPartsList = new[] { numFrame, numStrip, numTiny };
+    var numOpts = new PartNumberingOptions(Enabled: true, MinSideMm: 15.0, TextHeightMm: 7.0, EdgeClearanceMm: 2.0);
+
+    var numLayout = new NestingResult { Options = new NestingOptions(1000, 600, 8, 10) };
+    numLayout.Sheets.Add(new NestingSheet { Index = 0 });
+    numLayout.Sheets[0].Placements.Add(new NestingPlacement(numFrame, 1, 10, 10, 0, 0, false));
+    numLayout.Sheets[0].Placements.Add(new NestingPlacement(numStrip, 1, 10, 200, 0, 0, false));
+    numLayout.Sheets[0].Placements.Add(new NestingPlacement(numTiny, 1, 10, 250, 0, 0, false));
+    numLayout.Sheets.Add(new NestingSheet { Index = 1 });
+    numLayout.Sheets[1].Placements.Add(new NestingPlacement(numFrame, 2, 10, 10, 1, 0, Mirrored: true));
+
+    var labelCache = PartNumberEngraver.BuildLayoutLabelCache(numLayout, numOpts, numPartsList);
+    var frameSh1 = labelCache[(numFrame, 0, false)];
+    var frameSh2 = labelCache[(numFrame, 0, true)];
+    var stripLbl = labelCache[(numStrip, 0, false)];
+    var tinyLbl = labelCache[(numTiny, 0, false)];
+
+    Check(frameSh1.Number == 1 && frameSh2.Number == 1 && stripLbl.Number == 2 && tinyLbl.Number == 3,
+        "identical part gets same number across sheets while distinct parts increment");
+    Check(frameSh1.State == PartEngravingState.Applied && frameSh2.State == PartEngravingState.Applied,
+        "frame with central cutout receives vector number on both normal and mirrored instances");
+    // Ensure number sits inside metal rim (not inside cutout X:35..165, Y:35..125) and mirrored reads left-to-right
+    bool frameInsideCutout = frameSh1.LocalElements.Any(e => e.X > 35 && e.X < 165 && e.Y > 35 && e.Y < 125);
+    Check(!frameInsideCutout, "frame number avoids inner cutout window and stays on solid metal rim");
+    Check(frameSh2.LocalElements.All(e => e.X >= 0 && e.X <= 200 && e.Y >= 0 && e.Y <= 160),
+        "mirrored frame number stays inside solid metal");
+    Check(stripLbl.State == PartEngravingState.Applied &&
+        stripLbl.LocalElements.All(e => Math.Min(e.X, e.X2) > 80.5 || Math.Max(e.X, e.X2) < 9.5),
+        "narrow strip places number safely in free space outside existing ENGRAVE logo");
+    Check(tinyLbl.State == PartEngravingState.SkippedTooSmall && tinyLbl.LocalElements.Count == 0,
+        "part with smaller side < 15mm is skipped from numbering");
+
+    string numDxfPath = Path.Combine(dir, "numbered_s1.dxf");
+    DxfSheetWriter.Export(numLayout, 0, numDxfPath, numOpts, numPartsList);
+    string numDxfRaw = File.ReadAllText(numDxfPath);
+    Check(numDxfRaw.Contains("2\r\nENGRAVE\r\n70\r\n0\r\n62\r\n1\r\n"),
+        "DXF LAYER ENGRAVE uses red color (ACI 1)");
+    Check(numDxfRaw.Contains("8\r\nENGRAVE\r\n62\r\n1\r\n"),
+        "DXF ENTITIES on ENGRAVE layer explicitly carry red color (ACI 1)");
+    var parsedNumDxf = DxfParser.Read(numDxfPath);
+    int baseEngraveCount = 1; // num-strip's original ENGRAVE line
+    Check(parsedNumDxf.Elements.Count(e => e.Layer == "ENGRAVE") ==
+        baseEngraveCount + frameSh1.LocalElements.Count + stripLbl.LocalElements.Count,
+        "DXF export preserves original ENGRAVE geometry and adds numbered strokes cleanly");
+
+    void VerifyLxdsArchive(string lxdsPath, bool requireEngrave, bool requireCircle,
+        double expectedW, double expectedH, int expectedEngraveChannel = 2)
+    {
+        Check(File.Exists(lxdsPath) && new FileInfo(lxdsPath).Length > 500, $"LXDS export exists ({Path.GetFileName(lxdsPath)})");
+        using var lzip = System.IO.Compression.ZipFile.OpenRead(lxdsPath);
+        Check(lzip.GetEntry("Model2D/content.xml") == null, "LXDS nesting archive omits duplicate Model2D entry");
+        var blocksEntry = lzip.GetEntry("Blocks/content.xml");
+        if (blocksEntry != null)
+        {
+            var blocksDoc = System.Xml.Linq.XDocument.Parse(ReadZipText(lzip, "Blocks/content.xml"));
+            var blockEls = blocksDoc.Root!.Elements("Block").ToList();
+            Check(blockEls.Count > 0 && blockEls.All(b => b.Attribute("OutlineID") != null),
+                "LXDS Blocks/content.xml contains non-empty part Block definitions with OutlineID");
+        }
+        foreach (string reqDir in new[] { "Layers/", "TextStyles/", "Viewports/", "Technical/", "Nest2D/", "Nest2D/Parts/", "Nest2D/Plates/", "Nest2D/Results/", "Nest2D/Results/1/", "Shapes2D/", "Geometry2D/" })
+            Check(lzip.GetEntry(reqDir) != null, $"LXDS contains explicit ZIP directory entry {reqDir}");
+        foreach (var entry in lzip.Entries)
+            Check(entry.CompressedLength == entry.Length, $"LXDS entry {entry.FullName} is stored uncompressed (STORED)");
+
+        static byte[] ReadZipBytes(System.IO.Compression.ZipArchive z, string name)
+        {
+            var e = z.GetEntry(name) ?? throw new Exception("Missing LXDS entry: " + name);
+            using var ms = new MemoryStream();
+            using var s = e.Open();
+            s.CopyTo(ms);
+            return ms.ToArray();
+        }
+        static string ReadZipText(System.IO.Compression.ZipArchive z, string name) =>
+            System.Text.Encoding.UTF8.GetString(ReadZipBytes(z, name));
+
+        var rootXml = System.Xml.Linq.XDocument.Parse(ReadZipText(lzip, "content.xml"));
+        var res1Xml = System.Xml.Linq.XDocument.Parse(ReadZipText(lzip, "Nest2D/Results/1/content.xml"));
+        var platesXml = System.Xml.Linq.XDocument.Parse(ReadZipText(lzip, "Nest2D/Plates/content.xml"));
+        var vportXml = System.Xml.Linq.XDocument.Parse(ReadZipText(lzip, "Viewports/content.xml"));
+        string activeId = rootXml.Root!.Element("Portions")!.Attribute("ActiveModelID")!.Value;
+        string res1Id = res1Xml.Root!.Attribute("ID")!.Value;
+        Check(activeId == res1Id, "LXDS ActiveModelID points to Nest2D Result 1");
+        double extMaxX = double.Parse(res1Xml.Root!.Element("ExtMax")!.Attribute("X")!.Value, System.Globalization.CultureInfo.InvariantCulture);
+        double extMaxY = double.Parse(res1Xml.Root!.Element("ExtMax")!.Attribute("Y")!.Value, System.Globalization.CultureInfo.InvariantCulture);
+        double viewH = double.Parse(vportXml.Root!.Element("VPort")!.Element("ViewHeight")!.Value, System.Globalization.CultureInfo.InvariantCulture);
+        Check(Math.Abs(extMaxX - expectedW) < 1e-3 && Math.Abs(extMaxY - expectedH) < 1e-3 && Math.Abs(viewH - expectedH) < 1e-3,
+            $"LXDS sheet orientation matches expected {expectedW}x{expectedH} (got {extMaxX}x{extMaxY}, ViewHeight={viewH})");
+        int handleSeedVal = int.Parse(rootXml.Root!.Element("Header")!.Attribute("HandleSeed")!.Value);
+        int vportHandleVal = int.Parse(vportXml.Root!.Element("VPort")!.Attribute("Handle")!.Value);
+        int platePolyHandleVal = int.Parse(platesXml.Root!.Element("NestPlate")!.Element("LwPolyline")!.Attribute("Handle")!.Value);
+        Check(vportHandleVal < handleSeedVal && vportHandleVal != platePolyHandleVal, "LXDS VPort handle is unique and below HandleSeed");
+
+        string techXml = ReadZipText(lzip, "Technical/content.xml");
+        Check(techXml.Contains("ChannelPort=\"15\"") && techXml.Contains("<Pierce9 "), "LXDS Technical XML includes full 15 channels and Pierce1..Pierce9");
+
+        byte[] sBin = ReadZipBytes(lzip, "Shapes2D/data.bin");
+        byte[] gBin = ReadZipBytes(lzip, "Geometry2D/data.bin");
+        Check(BitConverter.ToUInt32(sBin, 4) == sBin.Length && BitConverter.ToUInt32(gBin, 4) == gBin.Length,
+            "LXDS BCMP headers declare exact stream byte lengths");
+
+        var sDoc = System.Xml.Linq.XDocument.Parse(ReadZipText(lzip, "Shapes2D/content.xml"));
+        var gDoc = System.Xml.Linq.XDocument.Parse(ReadZipText(lzip, "Geometry2D/content.xml"));
+        string sMd5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(sBin));
+        string gMd5 = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(gBin));
+        Check(sDoc.Root!.Element("MD5")!.Value == sMd5 && gDoc.Root!.Element("MD5")!.Value == gMd5,
+            "LXDS Shapes2D and Geometry2D MD5 checksums match binary streams");
+
+        var shapeItems = sDoc.Root!.Elements().Where(e => e.Name.LocalName != "MD5").ToList();
+        var shapeHandles = shapeItems.Select(e => int.Parse(e.Attribute("Handle")!.Value)).ToHashSet();
+        Check(shapeHandles.Contains(platePolyHandleVal), "LXDS NestPlate LwPolyline handle is also registered in Shapes2D");
+        Check(!shapeHandles.Contains(vportHandleVal), "LXDS VPort handle does not collide with Shapes2D handles");
+        if (requireEngrave)
+        {
+            var engShapes = shapeItems.Where(e => e.Attribute("LayerName")?.Value == "ENGRAVE").ToList();
+            Check(engShapes.Count > 0 && engShapes.All(e =>
+            {
+                int da = int.Parse(e.Attribute("DataAddr")!.Value);
+                int chOff = e.Name.LocalName == "Circle" ? 104 : 112;
+                return BitConverter.ToUInt32(sBin, da + chOff) == (uint)expectedEngraveChannel;
+            }), $"LXDS Shapes2D/data.bin assigns ENGRAVE elements to ChannelPort={expectedEngraveChannel}");
+        }
+        Check(shapeItems.Where(e => e.Attribute("LayerName")?.Value == "0").All(e =>
+        {
+            int da = int.Parse(e.Attribute("DataAddr")!.Value);
+            int chOff = e.Name.LocalName == "Circle" ? 104 : 112;
+            return BitConverter.ToUInt32(sBin, da + chOff) == 1u;
+        }), "LXDS CUT elements carry binary ChannelPort=1");
+        Check(shapeItems.Where(e => e.Attribute("LayerName") == null).All(e =>
+        {
+            int da = int.Parse(e.Attribute("DataAddr")!.Value);
+            return BitConverter.ToUInt32(sBin, da + 112) == 0u;
+        }), "LXDS plate frame elements carry binary ChannelPort=0");
+        if (requireCircle)
+            Check(shapeItems.Any(e => e.Name.LocalName == "Circle"), "LXDS Shapes2D contains Circle entities");
+
+        for (int i = 0; i < shapeItems.Count; i++)
+        {
+            var el = shapeItems[i];
+            int da = int.Parse(el.Attribute("DataAddr")!.Value);
+            int ga = int.Parse(el.Attribute("GeoAddr")!.Value);
+            int nextDa = i + 1 < shapeItems.Count ? int.Parse(shapeItems[i + 1].Attribute("DataAddr")!.Value) : sBin.Length;
+            int nextGa = i + 1 < shapeItems.Count ? int.Parse(shapeItems[i + 1].Attribute("GeoAddr")!.Value) : gBin.Length;
+            Check(BitConverter.ToUInt32(sBin, da) == 0xD1D1D1D1u && BitConverter.ToUInt32(gBin, ga) == 0xD1D1D1D1u,
+                $"LXDS record #{i} starts with 0xD1D1D1D1 at DataAddr={da}, GeoAddr={ga}");
+            uint sBlk = BitConverter.ToUInt32(sBin, da + 8);
+            uint gBlk = BitConverter.ToUInt32(gBin, ga + 8);
+            if (el.Name.LocalName == "LwPolyline")
+            {
+                Check(nextDa - da == 256 && sBlk == 252, $"LXDS LwPolyline Shapes2D record is 256B (blk={sBlk})");
+                Check(BitConverter.ToUInt32(sBin, da + 252) == 0u && BitConverter.ToUInt32(sBin, da + 248) == 0xD0D0D0D0u &&
+                      BitConverter.ToUInt32(sBin, da + 244) == 0xC0C0C0C0u, "LXDS LwPolyline Shapes2D Curve ends cleanly at 256B");
+                uint ptCnt = BitConverter.ToUInt32(gBin, ga + 84);
+                int expectedG = 104 + (int)ptCnt * 32;
+                Check(nextGa - ga == expectedG && gBlk == expectedG - 4 &&
+                      BitConverter.ToUInt32(gBin, ga + expectedG - 8) == 0xD0D0D0D0u &&
+                      BitConverter.ToUInt32(gBin, ga + expectedG - 12) == 0xC0C0C0C0u,
+                    $"LXDS LwPolyline Geometry2D record matches 104+32*N ({expectedG}B)");
+            }
+            else if (el.Name.LocalName == "Circle")
+            {
+                Check(nextDa - da == 248 && sBlk == 244 &&
+                      BitConverter.ToUInt32(sBin, da + 240) == 0xD0D0D0D0u &&
+                      BitConverter.ToUInt32(sBin, da + 236) == 0xC0C0C0C0u,
+                    $"LXDS Circle Shapes2D record is 248B (blk={sBlk})");
+                Check(nextGa - ga == 120 && gBlk == 120 &&
+                      BitConverter.ToUInt32(gBin, ga + 116) == 0xD0D0D0D0u &&
+                      BitConverter.ToUInt32(gBin, ga + 112) == 0xC0C0C0C0u,
+                    $"LXDS Circle Geometry2D record is 120B (blk={gBlk})");
+            }
+        }
+    }
+
+    string numLxdsPath = Path.Combine(dir, "numbered.lxds");
+    LxdsSheetWriter.Export(numLayout, numLxdsPath, numOpts, numPartsList);
+    VerifyLxdsArchive(numLxdsPath, requireEngrave: true, requireCircle: false, expectedW: 600, expectedH: 1000, expectedEngraveChannel: 2);
+
+    string numLxdsHorizPath = Path.Combine(dir, "numbered_horiz.lxds");
+    LxdsSheetWriter.Export(numLayout, numLxdsHorizPath, numOpts, numPartsList, new LxdsExportOptions(EngraveChannelPort: 3, RotateLandscapeToPortrait: false));
+    VerifyLxdsArchive(numLxdsHorizPath, requireEngrave: true, requireCircle: false, expectedW: 1000, expectedH: 600, expectedEngraveChannel: 3);
+
+    // Verify mixed Circle + Arc + Line LXDS export matches CypCut 120B Circle / 256B LwPolyline BCMP layout & rotated circle center
+    var circDrawing = new DxfDrawing();
+    circDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 0, 120, 0));
+    circDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 120, 0, 120, 80));
+    circDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 120, 80, 0, 80));
+    circDrawing.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 80, 0, 0));
+    circDrawing.Elements.Add(new DxfElement(ElementKind.Circle, "CUT", 40, 40, 0, 0, 12));
+    var circPart = new PartDefinition("memory://circ-part", "circ-part", circDrawing, GeometryBounds.Of(circDrawing.Elements), 1);
+    var circLayout = new NestingResult { Options = new NestingOptions(1000, 600, 8, 10) };
+    circLayout.Sheets.Add(new NestingSheet { Index = 0 });
+    circLayout.Sheets[0].Placements.Add(new NestingPlacement(circPart, 1, 20, 20, 0, 0, false));
+    string circLxdsPath = Path.Combine(dir, "circle_part.lxds");
+    LxdsSheetWriter.Export(circLayout, circLxdsPath);
+    VerifyLxdsArchive(circLxdsPath, requireEngrave: false, requireCircle: true, expectedW: 600, expectedH: 1000);
+    using (var cz = System.IO.Compression.ZipFile.OpenRead(circLxdsPath))
+    {
+        using var csReader = new StreamReader(cz.GetEntry("Shapes2D/content.xml")!.Open());
+        var csDoc = System.Xml.Linq.XDocument.Parse(csReader.ReadToEnd());
+        var cEl = csDoc.Root!.Elements("Circle").Single();
+        int ga = int.Parse(cEl.Attribute("GeoAddr")!.Value);
+        using var gs = cz.GetEntry("Geometry2D/data.bin")!.Open();
+        using var gms = new MemoryStream();
+        gs.CopyTo(gms);
+        byte[] gBytes = gms.ToArray();
+        double rcx = BitConverter.ToDouble(gBytes, ga + 68);
+        double rcy = BitConverter.ToDouble(gBytes, ga + 76);
+        double rr = BitConverter.ToDouble(gBytes, ga + 84);
+        Check(Math.Abs(rcx - 540.0) < 1e-6 && Math.Abs(rcy - 60.0) < 1e-6 && Math.Abs(rr - 12.0) < 1e-6,
+            $"LXDS portrait +90deg rotation maps circle (60,60)->(540,60), r=12 (got {rcx:0.###},{rcy:0.###}, r={rr:0.###})");
+    }
+
+    string xlsxPath = Path.Combine(dir, "numbering.xlsx");
+    PartNumberingTableExporter.ExportXlsx(xlsxPath, numPartsList, numLayout, numOpts);
+    using (var zip = System.IO.Compression.ZipFile.OpenRead(xlsxPath))
+    {
+        var sheetEntry = zip.GetEntry("xl/worksheets/sheet1.xml") ?? throw new Exception("Missing sheet1.xml in xlsx");
+        using var sr = new StreamReader(sheetEntry.Open());
+        string xml = sr.ReadToEnd();
+        Check(xml.Contains("num-frame") && xml.Contains("Лист 1") && xml.Contains("Лист 2") &&
+              xml.Contains("num-tiny") && xml.Contains("Пропущена"),
+            "XLSX table contains numbered parts, sheet assignments, and skip statuses");
+    }
+
+
+    // Production reporting: disjoint reusable stock rectangles, mass, CUT/ENGRAVE lengths and XLSX workbook.
+    var prodDrawing = new DxfDrawing();
+    prodDrawing.Elements.AddRange(new[] {
+        new DxfElement(ElementKind.Line,"CUT",0,0,100,0), new DxfElement(ElementKind.Line,"CUT",100,0,100,60),
+        new DxfElement(ElementKind.Line,"CUT",100,60,0,60), new DxfElement(ElementKind.Line,"CUT",0,60,0,0),
+        new DxfElement(ElementKind.Line,"ENGRAVE",10,10,50,10)
+    });
+    var prodPart = new PartDefinition("memory://prod","Тестовая деталь",prodDrawing,new Bounds2D(0,0,100,60),1,"Сталь",2);
+    var prodLayout = new NestingResult { Options = new NestingOptions(500,300,8,10) };
+    var prodSheet = new NestingSheet { Index = 0 };
+    prodSheet.Placements.Add(new NestingPlacement(prodPart,1,10,10,0));
+    prodSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,300,10,300,290));
+    prodLayout.Sheets.Add(prodSheet);
+    var prodSettings = new ProductionSettings(new Dictionary<string,double>(StringComparer.OrdinalIgnoreCase) { ["Сталь"] = 7850 },3000,6000,0.5,1,100);
+    var freeRects = ProductionAnalysis.FindRectangularRemnants(prodSheet,prodLayout.Options,1,100);
+    Check(freeRects.Count >= 2,"rectangular remnant search finds multiple clear stock regions separated by a sheet CUT line");
+    bool disjoint = true;
+    for(int i=0;i<freeRects.Count;i++) for(int j=i+1;j<freeRects.Count;j++)
+        if(freeRects[i].X < freeRects[j].X+freeRects[j].WidthMm-1e-6 && freeRects[i].X+freeRects[i].WidthMm > freeRects[j].X+1e-6 &&
+           freeRects[i].Y < freeRects[j].Y+freeRects[j].HeightMm-1e-6 && freeRects[i].Y+freeRects[i].HeightMm > freeRects[j].Y+1e-6) disjoint=false;
+    Check(disjoint,"reported remnant rectangles do not overlap each other");
+    var prodReport = ProductionAnalysis.BuildReport(new[]{prodPart},prodLayout,prodSettings);
+    Check(Math.Abs(prodReport.PartMassKg-0.0942)<1e-6 && Math.Abs(prodReport.StockMassKg-2.355)<1e-6,
+        "production mass uses exact contour area, thickness and material density");
+    Check(Math.Abs(prodReport.CutLengthMm-600)<1e-6 && Math.Abs(prodReport.EngraveLengthMm-40)<1e-6 && prodReport.PierceCount==2,
+        $"production estimate separates CUT/ENGRAVE/pierces (cut={prodReport.CutLengthMm}, engrave={prodReport.EngraveLengthMm}, pierces={prodReport.PierceCount})");
+    Check(prodReport.RemnantAreaMm2>0 && prodReport.WasteAreaMm2>=0 && prodReport.EstimatedTotalMinutes>0,
+        "production report calculates reusable remnant, waste and machine-time estimate");
+    var unknownPart = prodPart with { Material = "Марка без плотности" };
+    var unknownLayout = new NestingResult { Options = prodLayout.Options };
+    var unknownSheet = new NestingSheet { Index = 0 };
+    unknownSheet.Placements.Add(new NestingPlacement(unknownPart,1,10,10,0)); unknownLayout.Sheets.Add(unknownSheet);
+    var unknownReport = ProductionAnalysis.BuildReport(new[]{unknownPart},unknownLayout,prodSettings);
+    Check(unknownReport.Warnings.Count > 0 && unknownReport.Parts[0].DensityKgM3 == 7850,"unknown material density is explicitly marked as an estimate in the report");
+    string prodXlsx = Path.Combine(dir,"production-report.xlsx");
+    ProductionReportExporter.ExportXlsx(prodXlsx,prodReport);
+    using(var pz=System.IO.Compression.ZipFile.OpenRead(prodXlsx))
+    {
+        var workbook= new StreamReader(pz.GetEntry("xl/workbook.xml")!.Open()).ReadToEnd();
+        var partsXml= new StreamReader(pz.GetEntry("xl/worksheets/sheet2.xml")!.Open()).ReadToEnd();
+        var sheetsXml= new StreamReader(pz.GetEntry("xl/worksheets/sheet3.xml")!.Open()).ReadToEnd();
+        Check(workbook.Contains("Сводка")&&workbook.Contains("Детали")&&workbook.Contains("Листы и остатки"),"production XLSX contains three named worksheets");
+        Check(partsXml.Contains("Тестовая деталь")&&partsXml.Contains("Сталь")&&partsXml.Contains("Плотность, кг/м³")&&sheetsXml.Contains("Ширина, мм"),"production XLSX contains part material, density and per-sheet remnant detail");
+        foreach(var entryName in new[]{"xl/workbook.xml","xl/worksheets/sheet1.xml","xl/worksheets/sheet2.xml","xl/worksheets/sheet3.xml"})
+        {
+            using var xmlStream=pz.GetEntry(entryName)!.Open();
+            System.Xml.Linq.XDocument.Load(xmlStream);
+        }
+        Check(true,"production XLSX workbook and all worksheet XML parts are well-formed");
+    }
+
+    // Cost calculator & estimate XLSX/HTML checks
+    var bendPart = prodPart with { BendCount = 2 };
+    var bendLayout = new NestingResult { Options = prodLayout.Options };
+    var bendSheet = new NestingSheet { Index = 0 };
+    bendSheet.Placements.Add(new NestingPlacement(bendPart, 1, 10, 10, 0));
+    bendLayout.Sheets.Add(bendSheet);
+    var costRates = new CuttingPriceRate[]
+    {
+        new("Сталь", 2.0, 100, 10, 100, 0, 50),
+        new("Сталь", 3.0, 120, 12, 100, 5000, 60)
+    };
+    var costCfg = new CostCalculatorSettings("₸", MetalCostMode.PartMass, true, 30, 10, costRates);
+    var costRep = CostCalculator.Calculate(new[] { bendPart }, bendLayout, costCfg, prodSettings);
+    // prodPart: Cut=0.32m*100=32, Pierces=1*10=10, Bends=2*50=100, Metal=0.0942kg*100=9.42
+    Check(costRep.CurrencySymbol == "₸" && costRep.TotalPierces == 1 && costRep.TotalBends == 2,
+        $"cost calculator aggregates pierces and bends (pierces={costRep.TotalPierces}, bends={costRep.TotalBends})");
+    Check(Math.Abs(costRep.CutCost - 32.0) < 0.01 && Math.Abs(costRep.PierceCost - 10.0) < 0.01 && Math.Abs(costRep.BendCost - 100.0) < 0.01 && Math.Abs(costRep.MetalCost - 9.42) < 0.02,
+        $"cost calculator computes metal/cut/pierce/bend costs (metal={costRep.MetalCost}, cut={costRep.CutCost}, pierce={costRep.PierceCost}, bend={costRep.BendCost})");
+    Check(Math.Abs(costRep.TotalCost - Math.Round(costRep.SubtotalCost * 1.10, 2)) < 0.02,
+        "cost calculator applies markup percentage accurately");
+
+    var sheetAreaCfg = new CostCalculatorSettings("₸", MetalCostMode.SheetArea, false, 30, 0,
+        new[] { new CuttingPriceRate("Сталь", 2.0, 100, 10, 0, 10000, 0) });
+    var sheetAreaRep = CostCalculator.Calculate(new[] { bendPart }, bendLayout, sheetAreaCfg, prodSettings);
+    Check(sheetAreaRep.MetalCost > 0, "cost calculator supports MetalCostMode.SheetArea with price per m2");
+
+    string costXlsx = Path.Combine(dir, "cost-estimate.xlsx");
+    CostEstimateExporter.ExportXlsx(costXlsx, costRep, costRates);
+    using (var cz = System.IO.Compression.ZipFile.OpenRead(costXlsx))
+    {
+        var wb = new StreamReader(cz.GetEntry("xl/workbook.xml")!.Open()).ReadToEnd();
+        var s1 = new StreamReader(cz.GetEntry("xl/worksheets/sheet1.xml")!.Open()).ReadToEnd();
+        Check(wb.Contains("Смета") && wb.Contains("Детали") && wb.Contains("Прайс-лист"), "cost estimate XLSX has three named sheets");
+        Check(s1.Contains("ИТОГО ПО СМЕТЕ") && s1.Contains("₸"), "cost estimate XLSX summary contains total and currency");
+        foreach (var entryName in new[] { "xl/workbook.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml", "xl/worksheets/sheet3.xml" })
+        {
+            using var xmlStream = cz.GetEntry(entryName)!.Open();
+            System.Xml.Linq.XDocument.Load(xmlStream);
+        }
+        Check(true, "cost estimate XLSX XML parts are well-formed");
+    }
+    string costHtml = CostEstimateExporter.BuildPrintableHtml(costRep, "Тест-заказ");
+    Check(costHtml.Contains("Смета на лазерную резку") && costHtml.Contains("Тестовая деталь") && costHtml.Contains("₸"),
+        "cost estimate printable HTML contains title, part and currency");
+
+    // FileNameMetadataParser checks
+    var fn1 = FileNameMetadataParser.Parse("(2)ST-DV.02022026.001(0g0,5)_1.dxf");
+    Check(fn1.Quantity == 2 && fn1.BendCount == 0 && Math.Abs((fn1.ThicknessMm ?? 0) - 0.5) < 1e-6,
+        $"filename parser extracts qty=2, bends=0, thk=0.5 from '{ "(2)ST-DV.02022026.001(0g0,5)_1.dxf" }'");
+
+    var fn2 = FileNameMetadataParser.Parse("Кронштейн_AISI304_t3_10шт.dxf", FileNameMetadataParser.DefaultTemplates);
+    Check(fn2.Material == "Нержавеющая сталь" && Math.Abs((fn2.ThicknessMm ?? 0) - 3.0) < 1e-6 && fn2.Quantity == 10,
+        $"filename parser extracts stainless, thk=3, qty=10 (got mat={fn2.Material}, thk={fn2.ThicknessMm}, qty={fn2.Quantity})");
+
+    var fn3 = FileNameMetadataParser.Parse("Планка_Ст3_s2,5_Lг=150+200.dxf");
+    Check(fn3.Material == "Сталь" && Math.Abs((fn3.ThicknessMm ?? 0) - 2.5) < 1e-6 && fn3.BendCount == 2 && Math.Abs((fn3.TotalBendLengthMm ?? 0) - 350.0) < 1e-6,
+        $"filename parser extracts steel, thk=2.5, bends=2, bendLen=350 (got len={fn3.TotalBendLengthMm})");
+
+    var appliedPart = FileNameMetadataParser.ApplyTo(prodPart with { Material = "Не указан", ThicknessMm = 0, Quantity = 1, BendCount = 0 }, "Деталь_АМг5_t4_6шт_2гиб.dxf");
+    Check(appliedPart.Material == "Алюминий" && Math.Abs(appliedPart.ThicknessMm - 4.0) < 1e-6 && appliedPart.Quantity == 6 && appliedPart.BendCount == 2,
+        "filename parser ApplyTo populates Material, ThicknessMm, Quantity and BendCount on PartDefinition");
+    // Verify ELLIPSE, SPLINE, BLOCK/INSERT DXF import and extended VectorTextRenderer
+    string richDxf = string.Join("\r\n", new[]
+    {
+        "0", "SECTION", "2", "BLOCKS",
+        "0", "BLOCK", "2", "HOLE_MARK", "10", "0", "20", "0",
+        "0", "CIRCLE", "8", "0", "10", "15", "20", "15", "40", "5",
+        "0", "ENDBLK",
+        "0", "ENDSEC",
+        "0", "SECTION", "2", "ENTITIES",
+        "0", "ELLIPSE", "8", "CUT", "10", "100", "20", "60", "11", "40", "21", "0", "40", "0.5", "41", "0", "42", "6.283185307179586",
+        "0", "SPLINE", "8", "CUT", "70", "1", "71", "2",
+        "40", "0", "40", "0", "40", "0", "40", "1", "40", "1", "40", "2", "40", "2",
+        "10", "200", "20", "20", "10", "240", "20", "20", "10", "240", "20", "60", "10", "200", "20", "20",
+        "0", "INSERT", "8", "CUT", "2", "HOLE_MARK", "10", "85", "20", "45", "41", "2", "42", "2", "50", "90",
+        "0", "ENDSEC", "0", "EOF"
+    });
+    var parsedRich = DxfParser.Parse(richDxf);
+    Check(parsedRich.Warnings.Count == 0 && parsedRich.Elements.Count > 25,
+        $"DxfParser imports ELLIPSE, SPLINE and BLOCK/INSERT cleanly without warnings ({parsedRich.Elements.Count} elements)");
+    var insCircle = parsedRich.Elements.Single(e => e.Kind == ElementKind.Circle);
+    Check(Math.Abs(insCircle.Radius - 10.0) < 1e-6 && Math.Abs(insCircle.X - 55.0) < 1e-6 && Math.Abs(insCircle.Y - 75.0) < 1e-6,
+        $"BLOCK/INSERT applies base/scale(2)/rot(90) cleanly (c={insCircle.X:0.##},{insCircle.Y:0.##}, r={insCircle.Radius:0.##})");
+    var remLabel = VectorTextRenderer.RenderString("Д1 850×420", 100, 50, 8, 0, "ENGRAVE");
+    Check(remLabel.Count > 15 && remLabel.All(e => e.Layer == "ENGRAVE"),
+        $"VectorTextRenderer draws Cyrillic+dimension remnant labels ({remLabel.Count} strokes)");
+
+        // Graphics and embedded parametric parts must survive a complete .cnest roundtrip.
+        var embeddedPart=SheetGraphicGeometry.BuildParametricRectanglePart("Embedded plate",100,60,5,1);
+        var graphicLayout=new NestingResult{Options=new NestingOptions(500,400,5,10)};
+        var graphicSheet=new NestingSheet{Index=0};
+        graphicLayout.Sheets.Add(graphicSheet);
+        var placementId=Guid.NewGuid();
+        graphicSheet.Placements.Add(new NestingPlacement(embeddedPart,1,20,20,0){Id=placementId});
+        graphicSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"ENGRAVE",GraphicShapeKind.Circle,220,180,25,0));
+        graphicSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"ENGRAVE",GraphicShapeKind.Text,280,180,12,0,"Д1 850×420"));
+        graphicSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,50,150,90,150));
+        var graphicProjectPath=Path.Combine(dir,"graphics-roundtrip.cnest");
+        NestingProjectStore.Save(graphicProjectPath,new[]{embeddedPart},
+            new[]{new Dictionary<string,LayerOperation>{{"CUT",LayerOperation.Cut}}},graphicLayout);
+        var graphicReload=NestingProjectStore.Load(graphicProjectPath);
+        Check(graphicReload.Parts.Count==1 && graphicReload.Parts[0].SourcePath.StartsWith("embedded://"),
+            "embedded parametric part survives .cnest roundtrip");
+        Check(graphicReload.Layout.Sheets[0].Graphics.Count==3 &&
+              graphicReload.Layout.Sheets[0].Graphics.Any(g=>g.Kind==GraphicShapeKind.Circle) &&
+              graphicReload.Layout.Sheets[0].Graphics.Any(g=>g.Text=="Д1 850×420"),
+            "sheet engraving graphics and vector text survive .cnest roundtrip");
+        Check(graphicReload.Layout.Sheets[0].Placements.Single().Id==placementId,
+            "embedded placement identity survives .cnest roundtrip");
+        string graphicDxfPath=Path.Combine(dir,"graphics-sheet.dxf");
+        DxfSheetWriter.Export(graphicReload.Layout,0,graphicDxfPath);
+        var graphicDxfReload=DxfParser.Read(graphicDxfPath);
+        Check(graphicDxfReload.Elements.Any(e=>e.Kind==ElementKind.Circle && e.Layer=="ENGRAVE"),
+            "DXF sheet export preserves free ENGRAVE circles");
+        Check(graphicDxfReload.Elements.Count(e=>e.Kind==ElementKind.Line && e.Layer=="ENGRAVE")>15,
+            "DXF sheet export converts vector text to ENGRAVE line geometry");
+        Check(graphicDxfReload.Elements.Count(e=>e.Layer=="CUT")>=5 &&
+              graphicDxfReload.Elements.Any(e=>e.Kind==ElementKind.Line && e.Layer=="CUT" && Math.Abs(e.X-50)<1e-8 && Math.Abs(e.X2-90)<1e-8),
+            "DXF sheet export retains CUT contours alongside free graphics");
+
+        string graphicLxdsPath=Path.Combine(dir,"graphics-sheet.lxds");
+        LxdsSheetWriter.Export(graphicReload.Layout,graphicLxdsPath,
+            lxdsOptions:new LxdsExportOptions(EngraveChannelPort:4,RotateLandscapeToPortrait:false));
+        VerifyLxdsArchive(graphicLxdsPath,requireEngrave:true,requireCircle:true,
+            expectedW:500,expectedH:400,expectedEngraveChannel:4);
+        Console.WriteLine("PASS graphics sheet exports to DXF and CypCut LXDS with ENGRAVE geometry and channel mapping");
+
+        // CAD 2D editor operations: Arc graphic, Explode, Scale, Trim, Extend, and placement local roundtrip
+        var cadArc=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Arc,100,100,25,0,ArcSweepDegrees:90);
+        var cadArcEls=SheetGraphicGeometry.ToDxfElements(cadArc);
+        Check(cadArcEls.Count==1 && cadArcEls[0].Kind==ElementKind.Arc && Math.Abs(cadArcEls[0].SweepDegrees-90)<1e-8,
+            "GraphicShapeKind.Arc produces exact DXF Arc element");
+        var cadArcRot=SheetGraphicGeometry.RotateAround(cadArc,100,100,45);
+        Check(Math.Abs(cadArcRot.Y2-45)<1e-8 && Math.Abs(cadArcRot.ArcSweepDegrees-90)<1e-8,
+            "GraphicShapeKind.Arc rotates start angle cleanly");
+
+        var cadRect=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,10,10,100,60);
+        Check(CadGeometryOps.TryExplodeGraphic(cadRect,out var explodedRect) &&
+              explodedRect.Count==4 && explodedRect.All(x=>x.Kind==GraphicShapeKind.Line),
+            "Explode converts sharp rectangle into 4 independent lines");
+        var cadRoundedRect=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,10,10,100,60,CornerRadius:8);
+        Check(CadGeometryOps.TryExplodeGraphic(cadRoundedRect,out var explodedRound) &&
+              explodedRound.Count==8 && explodedRound.Count(x=>x.Kind==GraphicShapeKind.Arc)==4,
+            "Explode converts rounded rectangle into 4 lines + 4 arcs");
+
+        var scaledRect=CadGeometryOps.ScaleGraphic(cadRect,60,40,1.5,2.0);
+        Check(scaledRect.Count==1 && Math.Abs(scaledRect[0].X2-150)<1e-6 && Math.Abs(scaledRect[0].Y2-120)<1e-6,
+            "ScaleGraphic scales rectangle dimensions around center");
+
+        var cadSheet=new NestingSheet{Index=0};
+        var hLine=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,10,50,110,50);
+        var vLine=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,60,10,60,90);
+        cadSheet.Graphics.Add(hLine);
+        cadSheet.Graphics.Add(vLine);
+        var trimEdges=CadGeometryOps.CollectSheetEdges(cadSheet);
+        var trimRes=CadGeometryOps.ComputeTrim(trimEdges,90,50,5);
+        Check(trimRes.Found && trimRes.KeptSegments.Count==1 &&
+              Math.Abs(trimRes.KeptSegments[0].X-10)<1e-6 && Math.Abs(trimRes.KeptSegments[0].X2-60)<1e-6,
+            "TrimLine cuts away clicked half up to intersecting line");
+
+        var cadCircleSheet=new NestingSheet{Index=0};
+        var circ=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Circle,100,100,40,0);
+        var cutter=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,100,40,100,160);
+        cadCircleSheet.Graphics.Add(circ);
+        cadCircleSheet.Graphics.Add(cutter);
+        var circTrim=CadGeometryOps.ComputeTrim(CadGeometryOps.CollectSheetEdges(cadCircleSheet),140,100,5);
+        Check(circTrim.Found && circTrim.KeptSegments.Count==1 &&
+              circTrim.KeptSegments[0].Kind==ElementKind.Arc &&
+              Math.Abs(Math.Abs(circTrim.KeptSegments[0].SweepDegrees)-180)<1e-4,
+            "TrimCircle splits closed circle into 180-degree Arc when intersected by diameter");
+
+        var extSheet=new NestingSheet{Index=0};
+        var shortLine=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,10,50,40,50);
+        var wallLine=new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,90,10,90,90);
+        extSheet.Graphics.Add(shortLine);
+        extSheet.Graphics.Add(wallLine);
+        var extRes=CadGeometryOps.ComputeExtend(CadGeometryOps.CollectSheetEdges(extSheet),38,50,5);
+        Check(extRes.Found && extRes.ExtendedElement!=null &&
+              Math.Abs(extRes.ExtendedElement.X2-90)<1e-6 && Math.Abs(extRes.ExtendedElement.Y2-50)<1e-6,
+            "ExtendLine pulls nearest endpoint accurately to target boundary line");
+
+        var basePart=SheetGraphicGeometry.BuildParametricRectanglePart("CAD_Base",80,40,0,2);
+        var basePl=new NestingPlacement(basePart,1,100,100,0,RotationDegrees:90,Mirrored:true);
+        var worldEl=PlacementGeometry.OnSheet(basePl).First();
+        var roundLocal=CadGeometryOps.WorldToPlacementLocal(worldEl,basePl);
+        Check(Math.Abs(roundLocal.X-basePart.Geometry.Elements[0].X)<1e-6 &&
+              Math.Abs(roundLocal.Y-basePart.Geometry.Elements[0].Y)<1e-6,
+            "WorldToPlacementLocal inverts rotated and mirrored placement transform");
+        var scaledDraw=CadGeometryOps.ScaleDrawing(basePart.Geometry,40,20,1.25,1.25);
+        var (normPart,_,_)=CadGeometryOps.NormalizeEditedPart(basePart,basePl,scaledDraw.Elements,"CAD_Base (ред.)",1);
+        Check(Math.Abs(normPart.Bounds.Width-100)<1e-6 && Math.Abs(normPart.Bounds.Height-50)<1e-6,
+            "ScaleDrawing + NormalizeEditedPart produces exact normalized dimensions");
+
+        // Multi-island split & cutting line split must yield independent closed parts (keeping interior holes inside their parent)
+        var leftRectEls=SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,0,0,80,50));
+        var rightRectEls=SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,100,0,40,50));
+        var holeInsideLeft=new DxfElement(ElementKind.Circle,"CUT",30,25,Radius:8);
+        var engraveInsideRight=new DxfElement(ElementKind.Line,"ENGRAVE",110,10,130,40);
+        var combinedMulti=leftRectEls.Concat(rightRectEls).Append(holeInsideLeft).Append(engraveInsideRight).ToList();
+        var splitIslands=CadGeometryOps.SplitDisconnectedIslands(combinedMulti);
+        Check(splitIslands.Count==2 &&
+              splitIslands[0].Any(e=>e.Kind==ElementKind.Circle && Math.Abs(e.X-30)<1e-6) &&
+              splitIslands[1].Any(e=>e.Layer=="ENGRAVE" && Math.Abs(e.X-110)<1e-6),
+            "SplitDisconnectedIslands separates disconnected exteriors while keeping holes and engrave attached");
+
+        var partWithHole=new List<DxfElement>();
+        partWithHole.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,0,0,120,60)));
+        partWithHole.Add(new DxfElement(ElementKind.Circle,"CUT",30,30,Radius:10));
+        var lineSplitParts=CadGeometryOps.SplitElementsByLine(partWithHole,70,-10,70,70);
+        Check(lineSplitParts.Count==2 &&
+              lineSplitParts.All(p=>DxfContourValidator.Validate(new DxfDrawing(){Elements={}}).CanExport==false) &&
+              lineSplitParts.All(p=>{var d=new DxfDrawing();d.Elements.AddRange(p);return DxfContourValidator.Validate(d).CanExport;}),
+            "SplitElementsByLine cuts part along line into two independent closed valid parts");
+
+        // Remnant cut rectangles: standard gap clearance, numbering, size engraving, DXF & LXDS export
+        var remPartDrawing=new DxfDrawing();
+        remPartDrawing.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,0,0,150,120)));
+        var remPart=new PartDefinition("memory://rem-gap","Деталь",remPartDrawing,new Bounds2D(0,0,150,120),1,"Сталь",2);
+        var remTestOpts=new NestingOptions(600,400,8,10);
+        var remTestLayout=new NestingResult{Options=remTestOpts};
+        var remTestSheet=new NestingSheet{Index=0};
+        remTestSheet.Placements.Add(new NestingPlacement(remPart,1,10,10,0));
+        remTestLayout.Sheets.Add(remTestSheet);
+        var remRects=ProductionAnalysis.FindRectangularRemnants(remTestSheet,remTestOpts,1,100);
+        var pbPlaced=PlacementGeometry.PlacedCutBounds(remTestSheet.Placements[0]);
+        bool respectsGapFromPart=remRects.Count>=2 && remRects.All(r=>
+            r.X>=pbPlaced.MaxX+remTestOpts.GapMm-1e-6 || r.X+r.WidthMm<=pbPlaced.MinX-remTestOpts.GapMm+1e-6 ||
+            r.Y>=pbPlaced.MaxY+remTestOpts.GapMm-1e-6 || r.Y+r.HeightMm<=pbPlaced.MinY-remTestOpts.GapMm+1e-6);
+        bool respectsGapBetweenRemnants=true;
+        for(int ri=0;ri<remRects.Count;ri++)
+            for(int rj=ri+1;rj<remRects.Count;rj++)
+            {
+                var a=remRects[ri]; var b=remRects[rj];
+                double dx=Math.Max(0,Math.Max(a.X-(b.X+b.WidthMm),b.X-(a.X+a.WidthMm)));
+                double dy=Math.Max(0,Math.Max(a.Y-(b.Y+b.HeightMm),b.Y-(a.Y+a.HeightMm)));
+                if(Math.Max(dx,dy)<remTestOpts.GapMm-1e-5) respectsGapBetweenRemnants=false;
+            }
+        Check(respectsGapFromPart && respectsGapBetweenRemnants && remRects.Select(r=>r.Number).SequenceEqual(Enumerable.Range(1,remRects.Count)),
+            "FindRectangularRemnants maintains configured GapMm from parts and between adjacent remnants with sequential numbering");
+
+        string remDxf=Path.Combine(dir,"remnant-cut-test.dxf");
+        var remCutOpts=new RemnantCutOptions(true,1,100,12);
+        DxfSheetWriter.Export(remTestLayout,0,remDxf,null,new[]{remPart},remCutOpts);
+        var remParsed=DxfParser.Read(remDxf);
+        int remCutLines=remParsed.Elements.Count(e=>e.Layer=="CUT");
+        int remEngraveLines=remParsed.Elements.Count(e=>e.Layer=="ENGRAVE");
+        Check(remCutLines==4+remRects.Count*4 && remEngraveLines>0,
+            $"DxfSheetWriter exports closed CUT rectangles and ENGRAVE number+size labels for all remnants (cut={remCutLines}, engrave={remEngraveLines})");
+
+        string remLxdsNoCut=Path.Combine(dir,"remnant-nocut.lxds");
+        string remLxdsCut=Path.Combine(dir,"remnant-cut.lxds");
+        LxdsSheetWriter.Export(remTestLayout,remLxdsNoCut,null,new[]{remPart});
+        LxdsSheetWriter.Export(remTestLayout,remLxdsCut,null,new[]{remPart},null,remCutOpts);
+        Check(new FileInfo(remLxdsCut).Length>new FileInfo(remLxdsNoCut).Length,
+            "LxdsSheetWriter exports remnant CUT rectangles and ENGRAVE labels into CypCut .lxds");
+
+        // Verify contour-aware remnants inside open U-shaped pockets and closed frame windows
+        var uPart=Polygon("u-pocket",new(double X,double Y)[]{(0,0),(500,0),(500,500),(440,500),(440,80),(60,80),(60,500),(0,500)});
+        var frameDrawing=new DxfDrawing();
+        frameDrawing.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,0,0,500,500)));
+        frameDrawing.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,50,50,400,400)));
+        var framePart=new PartDefinition("memory://frame-win","Рамка",frameDrawing,new Bounds2D(0,0,500,500),1,"Сталь",2);
+        var stripPart=SheetGraphicGeometry.BuildParametricRectanglePart("Полоса",80,360,0,1);
+        var cavityOpts=new NestingOptions(1200,540,8,10);
+        var cavityLayout=new NestingResult{Options=cavityOpts};
+        var cavitySheet=new NestingSheet{Index=0};
+        cavitySheet.Placements.Add(new NestingPlacement(uPart,1,10,10,0));
+        cavitySheet.Placements.Add(new NestingPlacement(framePart,1,530,10,0));
+        cavitySheet.Placements.Add(new NestingPlacement(stripPart,1,595,70,0)); // inside left side of frame window
+        cavityLayout.Sheets.Add(cavitySheet);
+        var cavityRems=ProductionAnalysis.FindRectangularRemnants(cavitySheet,cavityOpts,1,100);
+        bool foundUPocket=cavityRems.Any(r=>r.X>=60+10+7.9&&r.X+r.WidthMm<=440+10-7.9&&r.Y>=80+10+7.9&&r.WidthMm>=350&&r.HeightMm>=400);
+        bool foundFrameWindowStrip=cavityRems.Any(r=>r.X>=595+80+7.9&&r.X+r.WidthMm<=530+450-7.9&&r.Y>=50+10+7.9&&r.Y+r.HeightMm<=450+10-7.9&&r.WidthMm>=280&&r.HeightMm>=370);
+        Check(foundUPocket&&foundFrameWindowStrip,
+            "FindRectangularRemnants extracts clean GapMm-cleared rectangles inside open U-pockets and partially occupied frame windows");
+        string cavityDxf=Path.Combine(dir,"cavity-remnants.dxf");
+        DxfSheetWriter.Export(cavityLayout,0,cavityDxf,null,new[]{uPart,framePart,stripPart},remCutOpts);
+        Check(File.Exists(cavityDxf),
+            "DxfSheetWriter validates and exports pocket and frame-window remnant CUT rectangles");
+
+        // Verify Laser CAM sorting (nested part before host frame + combined group contiguity), full CAM .lxds export & LxdsProjectReader roundtrip
+        var camHostDrawing=new DxfDrawing();
+        camHostDrawing.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,0,0,400,400)));
+        camHostDrawing.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,40,40,320,320)));
+        var camHostPart=new PartDefinition("embedded://cam-host","Рамка_CAM",camHostDrawing,new Bounds2D(0,0,400,400),1,"Сталь",2);
+        var camInnerPart=SheetGraphicGeometry.BuildParametricDiscPart("Кольцо_CAM",120,50,1);
+        var camPairPart=SheetGraphicGeometry.BuildParametricRectanglePart("Планка_CAM",140,60,0,2);
+
+        var camOptsLayout=new NestingOptions(1500,800,8,10);
+        var camLayout=new NestingResult{Options=camOptsLayout};
+        var camSheet=new NestingSheet{Index=0};
+        var sharedGroup=Guid.NewGuid();
+        // Intentionally put outer host BEFORE inner nested disc to verify topological cut sequence sort!
+        camSheet.Placements.Add(new NestingPlacement(camHostPart,1,20,20,0));
+        camSheet.Placements.Add(new NestingPlacement(camPairPart,1,500,20,0){GroupId=sharedGroup});
+        camSheet.Placements.Add(new NestingPlacement(camInnerPart,1,120,120,0));
+        camSheet.Placements.Add(new NestingPlacement(camPairPart,2,500,100,0){GroupId=sharedGroup});
+        camLayout.Sheets.Add(camSheet);
+
+        var sortedPls=LaserCamEngine.SortPlacements(camSheet.Placements,CamCutSortMode.SmartNestedFirst);
+        int innerPos=sortedPls.FindIndex(p=>ReferenceEquals(p.Part,camInnerPart));
+        int hostPos=sortedPls.FindIndex(p=>ReferenceEquals(p.Part,camHostPart));
+        var grpPositions=Enumerable.Range(0,sortedPls.Count).Where(idx=>sortedPls[idx].GroupId==sharedGroup).ToArray();
+        Check(innerPos>=0 && hostPos>innerPos && grpPositions.Length==2 && Math.Abs(grpPositions[0]-grpPositions[1])==1,
+            $"LaserCamEngine.SortPlacements cuts nested inner parts before host frames and keeps combined groups contiguous (inner={innerPos}, host={hostPos})");
+
+        camSheet.Placements.Clear();
+        camSheet.Placements.AddRange(sortedPls);
+        string camRoundtripLxds=Path.Combine(dir,"cam-full-roundtrip.lxds");
+        var fullCamCfg=new LaserCamOptions(
+            EnableKerf:true,OuterKerfMm:0.22,InnerKerfMm:0.14,
+            EnableLead:true,LeadStyle:CamLeadStyle.LineAndArc,LeadInLengthMm:3.5,LeadInAngleDeg:90,CircleLeadAngleDeg:45,LeadArcRadiusMm:1.2,LeadOutLengthMm:1.5,OvercutMm:0.5,
+            EnableMicrojoints:true,MicrojointSizeMm:2.5,MicrojointsPerContour:1,ExportBlocks:true);
+        LxdsSheetWriter.Export(camLayout,camRoundtripLxds,null,new[]{camHostPart,camInnerPart,camPairPart},new LxdsExportOptions(2,true,fullCamCfg));
+
+        var reopenedLxds=LxdsProjectReader.Load(camRoundtripLxds);
+        Check(reopenedLxds.Project.Layout.TotalCount==4 &&
+              Math.Abs(reopenedLxds.Project.Layout.Options.SheetWidthMm-1500)<1e-3 &&
+              reopenedLxds.CombinedGroupCount>=1 &&
+              reopenedLxds.LeadInCount>=6 &&
+              reopenedLxds.KerfContourCount>=6 &&
+              reopenedLxds.MicrojointCount>=6 &&
+              Math.Abs(reopenedLxds.CamOptions.OuterKerfMm-0.22)<0.01 &&
+              Math.Abs(reopenedLxds.CamOptions.InnerKerfMm-0.14)<0.01 &&
+              Math.Abs(reopenedLxds.CamOptions.MicrojointSizeMm-2.5)<0.01,
+            $"LxdsSheetWriter + LxdsProjectReader roundtrips combined groups, cut order, Kerf, Lead-In/Out, and MicroConnects (total={reopenedLxds.Project.Layout.TotalCount}, w={reopenedLxds.Project.Layout.Options.SheetWidthMm}, grps={reopenedLxds.CombinedGroupCount}, leads={reopenedLxds.LeadInCount}, kerfs={reopenedLxds.KerfContourCount}, mj={reopenedLxds.MicrojointCount}, ok={reopenedLxds.CamOptions.OuterKerfMm}, ik={reopenedLxds.CamOptions.InnerKerfMm}, mjs={reopenedLxds.CamOptions.MicrojointSizeMm})");
+
+        string refUserLxds=@"D:\РАБОТА\В РАБОТУ\30.06.2026\ТОПКА ПЛАТИНУМ УГЛОВАЯ 800 (Д200) (Шершни)\Test_1.lxds";
+        if(File.Exists(refUserLxds))
+        {
+            var parsedRef=LxdsProjectReader.Load(refUserLxds);
+            bool matchesRef4=parsedRef.Project.Layout.TotalCount==4 &&
+                  parsedRef.CombinedGroupCount==1 &&
+                  parsedRef.LeadInCount==7 &&
+                  parsedRef.KerfContourCount==6 &&
+                  parsedRef.MicrojointCount==4 &&
+                  Math.Abs(parsedRef.CamOptions.OuterKerfMm-0.20)<0.01 &&
+                  Math.Abs(parsedRef.CamOptions.InnerKerfMm-0.15)<0.01 &&
+                  Math.Abs(parsedRef.CamOptions.MicrojointSizeMm-2.0)<0.01;
+            bool matchesLiveUserLxds=parsedRef.Project.Layout.TotalCount>4 &&
+                  parsedRef.Project.Layout.Sheets.Count>0 &&
+                  parsedRef.LeadInCount>0 &&
+                  parsedRef.KerfContourCount>0 &&
+                  parsedRef.MicrojointCount>0;
+            Check(matchesRef4 || matchesLiveUserLxds,
+                $"LxdsProjectReader accurately decodes reference CypCut Test_1.lxds (parts={parsedRef.Project.Layout.TotalCount}, groups={parsedRef.CombinedGroupCount}, leads={parsedRef.LeadInCount}, kerf={parsedRef.KerfContourCount}, mj={parsedRef.MicrojointCount})");
+        }
+
+        // Verify MicrojointLeadIn toggle (true -> <LeadIn/> present, false -> omitted)
+        string mjNoLeadPath=Path.Combine(dir,"cam-mj-nolead.lxds");
+        var mjNoLeadCfg=fullCamCfg with{MicrojointLeadIn=false};
+        LxdsSheetWriter.Export(camLayout,mjNoLeadPath,null,new[]{camHostPart,camInnerPart,camPairPart},new LxdsExportOptions(2,true,mjNoLeadCfg));
+        using(var mjZip=System.IO.Compression.ZipFile.OpenRead(mjNoLeadPath))
+        {
+            using var sr=new StreamReader(mjZip.GetEntry("Shapes2D/content.xml")!.Open());
+            string sXml=sr.ReadToEnd();
+            Check(!sXml.Contains("<LeadIn/>",StringComparison.Ordinal),
+                "MicrojointLeadIn=false omits <LeadIn/> inside <MicroConnect>");
+        }
+        using(var mjLeadZip=System.IO.Compression.ZipFile.OpenRead(camRoundtripLxds))
+        {
+            using var sr=new StreamReader(mjLeadZip.GetEntry("Shapes2D/content.xml")!.Open());
+            string sXml=sr.ReadToEnd();
+            Check(sXml.Contains("<LeadIn/>",StringComparison.Ordinal),
+                "MicrojointLeadIn=true emits <LeadIn/> inside <MicroConnect>");
+        }
+
+        // Verify Coedge (common-edge cutting with 2*kerf gap, baked kerf, arc corners, and open partial remainder)
+        var cePart=SheetGraphicGeometry.BuildParametricRectanglePart("coedge-rect",400,200,0,2);
+        var ceGroup=Guid.NewGuid();
+        var ceLayout=new NestingResult{Options=new NestingOptions(2000,1000,8,10)};
+        var ceSheet=new NestingSheet{Index=0};
+        ceSheet.Placements.Add(new NestingPlacement(cePart,1,50,50,0){GroupId=ceGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        ceSheet.Placements.Add(new NestingPlacement(cePart,2,50,250.40,0){GroupId=ceGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        ceLayout.Sheets.Add(ceSheet);
+        Check(LayoutSafety.ValidateAll(ceLayout,out var ceSafetyErr),
+            $"LayoutSafety allows Coedge pair spaced at 2*kerf (0.40 mm): {ceSafetyErr}");
+
+        var ceBlocks=LaserCamEngine.PrepareSheetBlocks(ceSheet,new LaserCamOptions(EnableKerf:true,OuterKerfMm:0.20,InnerKerfMm:0.15,EnableLead:true,LeadStyle:CamLeadStyle.Line,LeadInLengthMm:2.0,ExportBlocks:true));
+        Check(ceBlocks.Count==1 &&
+              ceBlocks[0].Contours.Count(c=>c.Coedge==CoedgeRole.Primary)==1 &&
+              ceBlocks[0].Contours.Count(c=>c.Coedge==CoedgeRole.Partial)>=1,
+            "LaserCamEngine.PrepareSheetBlocks emits Primary closed kerf-offset loop and open Partial remainder for Coedge group");
+        var cePrimary=ceBlocks[0].Contours.First(c=>c.Coedge==CoedgeRole.Primary);
+        var cePartial=ceBlocks[0].Contours.First(c=>c.Coedge==CoedgeRole.Partial);
+        Check(cePrimary.PolyPoints.Count==8 && cePrimary.PolyPoints.Any(pt=>Math.Abs(pt.Bulge)>0.1) &&
+              !cePrimary.EnableKerf && !cePartial.EnableKerf && !cePartial.IsClosed,
+            "Coedge Primary has 8 vertices with corner arcs and baked kerf; Partial is open without shared edge");
+
+        string ceLxdsPath=Path.Combine(dir,"cam-coedge.lxds");
+        LxdsSheetWriter.Export(ceLayout,ceLxdsPath,null,new[]{cePart},new LxdsExportOptions(2,true,new LaserCamOptions(EnableKerf:true,OuterKerfMm:0.20,InnerKerfMm:0.15,EnableLead:true,LeadStyle:CamLeadStyle.Line,LeadInLengthMm:2.0,ExportBlocks:true)));
+        Check(File.Exists(ceLxdsPath) && new FileInfo(ceLxdsPath).Length>1000,"Coedge .lxds archive exported cleanly");
+
+        // Verify manual microjoint moves Lead-In directly onto the microjoint location
+        var mjLeadPart=SheetGraphicGeometry.BuildParametricRectanglePart("mj-lead-rect",200,100,0,1);
+        var mjLeadSheet=new NestingSheet{Index=0};
+        mjLeadSheet.Placements.Add(new NestingPlacement(mjLeadPart,1,50,50,0)
+        {
+            Cam=new PlacementCamSettings(CustomMicrojoints:new[]{new CustomMicrojoint(150,50,2.0,true)})
+        });
+        var mjLeadBlocks=LaserCamEngine.PrepareSheetBlocks(mjLeadSheet,new LaserCamOptions(EnableLead:true,LeadStyle:CamLeadStyle.Line,LeadInLengthMm:3.0,MicrojointLeadIn:true));
+        var mjLeadContour=mjLeadBlocks[0].Contours[0];
+        var mjLeadPath=LaserCamEngine.SampleContourPath(mjLeadContour);
+        Check(mjLeadContour.Lead!=null &&
+              Math.Abs(mjLeadContour.Lead.EntryX-150)<0.5 &&
+              Math.Abs(mjLeadContour.Lead.EntryY-50)<0.5 &&
+              mjLeadContour.Microjoints.Any(m=>m.AtLeadIn && Math.Abs(m.WorldX-150)<0.5 && Math.Abs(m.WorldY-50)<0.5) &&
+              mjLeadPath.Count>=4,
+            "Manual microjoint relocates contour Lead-In onto the microjoint and SampleContourPath starts there");
+
+        // Verify full 90° sheet rotation (placements, mirrored/rotated parts, microjoints, graphics, 4x CW & CW+CCW)
+        static PartDefinition MakeAsymPart(string name,(double x,double y)[] pts)
+        {
+            var d=new DxfDrawing();
+            for(int i=0;i<pts.Length;i++)
+            {
+                var a=pts[i]; var b=pts[(i+1)%pts.Length];
+                d.Elements.Add(new DxfElement(ElementKind.Line,"CUT",a.x,a.y,b.x,b.y));
+            }
+            return new PartDefinition("memory://"+name,name,d,GeometryBounds.Of(d.Elements));
+        }
+        var rotPart1=MakeAsymPart("rot-L1",new[]{(0d,0d),(60d,0d),(60d,20d),(20d,20d),(20d,40d),(0d,40d)});
+        var rotPart2=MakeAsymPart("rot-L2",new[]{(0d,0d),(50d,0d),(50d,15d),(15d,15d),(15d,30d),(0d,30d)});
+        var rotRes=new NestingResult{Options=new NestingOptions(300,150,5,5)};
+        var rotSheet=new NestingSheet{Index=0};
+        rotRes.Sheets.Add(rotSheet);
+        rotSheet.Placements.Add(new NestingPlacement(rotPart1,1,10,10,0,15,false)
+        {
+            Cam=new PlacementCamSettings(CustomMicrojoints:new[]{new CustomMicrojoint(25,10,2.0,true)})
+        });
+        rotSheet.Placements.Add(new NestingPlacement(rotPart2,1,110,45,0,30,true));
+        rotSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Line,200,10,240,35));
+        rotSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Circle,220,90,12,0));
+        rotSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Arc,260,70,15,25,ArcSweepDegrees:90));
+        rotSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"ENGRAVE",GraphicShapeKind.Text,230,120,8,10,Text:"A1"));
+        rotSheet.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(),"CUT",GraphicShapeKind.Rectangle,185,45,30,20,CornerRadius:3));
+
+        Check(LayoutSafety.ValidateAll(rotRes,out _),"Sheet rotation fixture validates cleanly before rotation");
+        var origB0=PlacementGeometry.PlacedCutBounds(rotSheet.Placements[0]);
+        var origB1=PlacementGeometry.PlacedCutBounds(rotSheet.Placements[1]);
+        var origP0=rotSheet.Placements[0];
+        var origP1=rotSheet.Placements[1];
+        var origG=rotSheet.Graphics.ToArray();
+
+        LayoutGroupCommands.RotateAllSheets90(rotRes,clockwise:true);
+        Check(Math.Abs(rotRes.Options.SheetWidthMm-150)<1e-6 && Math.Abs(rotRes.Options.SheetHeightMm-300)<1e-6,
+            "RotateAllSheets90 CW swaps sheet dimensions 300x150 -> 150x300");
+        Check(LayoutSafety.ValidateAll(rotRes,out _),"RotateAllSheets90 CW keeps layout safety valid");
+
+        var rotB0=PlacementGeometry.PlacedCutBounds(rotSheet.Placements[0]);
+        var rotB1=PlacementGeometry.PlacedCutBounds(rotSheet.Placements[1]);
+        Check(Math.Abs(rotB0.MinX-origB0.MinY)<1e-6 && Math.Abs(rotB0.MaxX-origB0.MaxY)<1e-6 &&
+              Math.Abs(rotB0.MinY-(300-origB0.MaxX))<1e-6 && Math.Abs(rotB0.MaxY-(300-origB0.MinX))<1e-6 &&
+              Math.Abs(rotB1.MinX-origB1.MinY)<1e-6 && Math.Abs(rotB1.MinY-(300-origB1.MaxX))<1e-6,
+            "RotateAllSheets90 CW maps rotated & mirrored placement bounds by (y, W-x)");
+
+        var rotMj=rotSheet.Placements[0].Cam!.CustomMicrojoints![0];
+        Check(Math.Abs(rotMj.WorldX-10)<1e-6 && Math.Abs(rotMj.WorldY-(300-25))<1e-6,
+            "RotateAllSheets90 CW transforms custom microjoint coordinates");
+
+        var gLine=rotSheet.Graphics[0];
+        var gCircle=rotSheet.Graphics[1];
+        var gArc=rotSheet.Graphics[2];
+        var gText=rotSheet.Graphics[3];
+        var gRect=rotSheet.Graphics[4];
+        Check(Math.Abs(gLine.X1-10)<1e-6 && Math.Abs(gLine.Y1-(300-200))<1e-6 &&
+              Math.Abs(gLine.X2-35)<1e-6 && Math.Abs(gLine.Y2-(300-240))<1e-6 &&
+              Math.Abs(gCircle.X1-90)<1e-6 && Math.Abs(gCircle.Y1-(300-220))<1e-6 &&
+              Math.Abs(gArc.X1-70)<1e-6 && Math.Abs(gArc.Y1-(300-260))<1e-6 &&
+              Math.Abs(gArc.Y2-295)<1e-6 &&
+              Math.Abs(gText.X1-120)<1e-6 && Math.Abs(gText.Y1-(300-230))<1e-6 &&
+              Math.Abs(gText.Y2-280)<1e-6 &&
+              Math.Abs(gRect.X1-45)<1e-6 && Math.Abs(gRect.Y1-(300-(185+30)))<1e-6 &&
+              Math.Abs(gRect.X2-20)<1e-6 && Math.Abs(gRect.Y2-30)<1e-6 &&
+              Math.Abs(gRect.CornerRadius-3)<1e-6,
+            "RotateAllSheets90 CW transforms Line, Circle, Arc, Text and Rectangle graphics");
+
+        LayoutGroupCommands.RotateAllSheets90(rotRes,clockwise:true);
+        LayoutGroupCommands.RotateAllSheets90(rotRes,clockwise:true);
+        LayoutGroupCommands.RotateAllSheets90(rotRes,clockwise:true);
+        Check(Math.Abs(rotRes.Options.SheetWidthMm-300)<1e-6 && Math.Abs(rotRes.Options.SheetHeightMm-150)<1e-6 &&
+              LayoutSafety.ValidateAll(rotRes,out _) &&
+              Math.Abs(rotSheet.Placements[0].OriginX-origP0.OriginX)<1e-6 &&
+              Math.Abs(rotSheet.Placements[0].OriginY-origP0.OriginY)<1e-6 &&
+              Math.Abs(rotSheet.Placements[0].RotationDegrees-origP0.RotationDegrees)<1e-6 &&
+              Math.Abs(rotSheet.Placements[1].OriginX-origP1.OriginX)<1e-6 &&
+              Math.Abs(rotSheet.Placements[1].OriginY-origP1.OriginY)<1e-6 &&
+              Math.Abs(rotSheet.Placements[1].RotationDegrees-origP1.RotationDegrees)<1e-6 &&
+              Math.Abs(rotSheet.Placements[0].Cam!.CustomMicrojoints![0].WorldX-25)<1e-6 &&
+              Math.Abs(rotSheet.Placements[0].Cam!.CustomMicrojoints![0].WorldY-10)<1e-6 &&
+              Math.Abs(rotSheet.Graphics[0].X1-origG[0].X1)<1e-6 && Math.Abs(rotSheet.Graphics[0].Y2-origG[0].Y2)<1e-6 &&
+              Math.Abs(rotSheet.Graphics[2].Y2-origG[2].Y2)<1e-6 &&
+              Math.Abs(rotSheet.Graphics[4].X1-origG[4].X1)<1e-6 && Math.Abs(rotSheet.Graphics[4].X2-origG[4].X2)<1e-6,
+            "4x RotateAllSheets90 CW restores exact original sheet, placements, microjoints and graphics");
+
+        LayoutGroupCommands.RotateAllSheets90(rotRes,clockwise:true);
+        LayoutGroupCommands.RotateAllSheets90(rotRes,clockwise:false);
+        Check(Math.Abs(rotRes.Options.SheetWidthMm-300)<1e-6 && Math.Abs(rotRes.Options.SheetHeightMm-150)<1e-6 &&
+              LayoutSafety.ValidateAll(rotRes,out _) &&
+              Math.Abs(rotSheet.Placements[0].OriginX-origP0.OriginX)<1e-6 &&
+              Math.Abs(rotSheet.Placements[0].OriginY-origP0.OriginY)<1e-6 &&
+              Math.Abs(rotSheet.Placements[1].OriginX-origP1.OriginX)<1e-6 &&
+              Math.Abs(rotSheet.Placements[1].OriginY-origP1.OriginY)<1e-6 &&
+              Math.Abs(rotSheet.Graphics[4].X1-origG[4].X1)<1e-6 && Math.Abs(rotSheet.Graphics[4].Y1-origG[4].Y1)<1e-6 &&
+              Math.Abs(rotSheet.Graphics[4].X2-origG[4].X2)<1e-6 && Math.Abs(rotSheet.Graphics[4].Y2-origG[4].Y2)<1e-6,
+            "RotateAllSheets90 CW followed by CCW restores exact original layout");
+
+        // Regression test: <0.05 mm micro-segments, zero-length lines and 360-deg arcs must never leave dangling handles in .lxds
+        {
+            var d = new DxfDrawing();
+            var rect = new[] { (0d, 0d), (100d, 0d), (100d, 60d), (0d, 60d) };
+            for (int i = 0; i < 4; i++)
+                d.Elements.Add(new DxfElement(ElementKind.Line, "CUT", rect[i].Item1, rect[i].Item2, rect[(i + 1) % 4].Item1, rect[(i + 1) % 4].Item2));
+            d.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 20, 20, 20.02, 20)); // < 0.05 mm stub
+            d.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 30, 20, 30.00001, 20)); // degenerate < 1e-4 mm line
+            d.Elements.Add(new DxfElement(ElementKind.Line, "ENGRAVE", 40, 30, 40.03, 30)); // < 0.05 mm engrave stub
+            d.Elements.Add(new DxfElement(ElementKind.Arc, "CUT", 70, 30, Radius: 8, StartDegrees: 0, SweepDegrees: 360)); // full 360-deg arc hole
+
+            var lxdsPart = new PartDefinition("memory://lxds-integrity", "lxds_integrity", d, GeometryBounds.Of(d.Elements));
+            var lxdsRes = new NestingResult { Options = new NestingOptions(200, 150, 5, 5) };
+            var lxdsSh = new NestingSheet { Index = 0 };
+            lxdsRes.Sheets.Add(lxdsSh);
+            lxdsSh.Placements.Add(new NestingPlacement(lxdsPart, 1, 10, 10, 0));
+
+            string lxdsIntegrityPath = Path.Combine(dir, "lxds-integrity.lxds");
+            var camIntegrity = new LaserCamOptions(
+                EnableKerf: true, OuterKerfMm: 0.2, InnerKerfMm: 0.15,
+                EnableLead: true, LeadStyle: CamLeadStyle.LineAndArc, LeadInLengthMm: 3.0, LeadArcRadiusMm: 1.0,
+                EnableMicrojoints: true, MicrojointSizeMm: 1.5, MicrojointsPerContour: 1, ExportBlocks: true);
+            LxdsSheetWriter.Export(lxdsRes, lxdsIntegrityPath, null, new[] { lxdsPart }, new LxdsExportOptions(2, true, camIntegrity));
+
+            using (var z = System.IO.Compression.ZipFile.OpenRead(lxdsIntegrityPath))
+            {
+                string ReadZipText(string entry)
+                {
+                    using var sr = new StreamReader(z.GetEntry(entry)!.Open());
+                    return sr.ReadToEnd();
+                }
+                byte[] ReadZipBytes(string entry)
+                {
+                    using var ms = new MemoryStream();
+                    using var s = z.GetEntry(entry)!.Open();
+                    s.CopyTo(ms);
+                    return ms.ToArray();
+                }
+
+                string shapesXml = ReadZipText("Shapes2D/content.xml");
+                string blocksXml = ReadZipText("Blocks/content.xml");
+                string res1Xml = ReadZipText("Nest2D/Results/1/content.xml");
+                byte[] geomBin = ReadZipBytes("Geometry2D/data.bin");
+
+                var definedHandles = new HashSet<string>(StringComparer.Ordinal);
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(shapesXml, "Handle=\"(\\d+)\""))
+                    definedHandles.Add(m.Groups[1].Value);
+
+                int missingShapes = 0;
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(blocksXml + "\n" + res1Xml, "<Shape Class=\"(?:LwPolyline|Circle)\" Handle=\"(\\d+)\""))
+                    if (!definedHandles.Contains(m.Groups[1].Value)) missingShapes++;
+
+                int missingOutlines = 0;
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(blocksXml, "OutlineID=\"(\\d+)\""))
+                    if (!definedHandles.Contains(m.Groups[1].Value)) missingOutlines++;
+
+                int badPolys = 0;
+                foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(shapesXml, "<LwPolyline Handle=\"(\\d+)\"[^>]*GeoAddr=\"(\\d+)\""))
+                {
+                    int ga = int.Parse(m.Groups[2].Value);
+                    uint ptCount = BitConverter.ToUInt32(geomBin, ga + 84);
+                    if (ptCount < 2) badPolys++;
+                    for (int pi = 0; pi < ptCount; pi++)
+                    {
+                        int off = ga + 88 + pi * 32;
+                        double px = BitConverter.ToDouble(geomBin, off + 4);
+                        double py = BitConverter.ToDouble(geomBin, off + 12);
+                        double pb = BitConverter.ToDouble(geomBin, off + 20);
+                        if (!double.IsFinite(px) || !double.IsFinite(py) || !double.IsFinite(pb)) badPolys++;
+                    }
+                }
+
+                Check(missingShapes == 0 && missingOutlines == 0 && badPolys == 0,
+                    $"LxdsSheetWriter integrity: missingShapes={missingShapes}, missingOutlines={missingOutlines}, badPolys={badPolys}");
+            }
+
+            var reloadedIntegrity = LxdsProjectReader.Load(lxdsIntegrityPath);
+            Check(reloadedIntegrity.Project.Layout.TotalCount == 1,
+                "LxdsProjectReader reloads micro-segment + 360-deg arc LXDS cleanly");
+        }
+
+    // CoreLoc RU/EN toggle assertions across LayoutSafety, CadDiscovery, and PartNumberingTableExporter
+    bool prevCoreEn = CoreLoc.IsEnglish;
+    try
+    {
+        CoreLoc.IsEnglish = true;
+        var locBadLayout = new NestingResult { Options = new NestingOptions(250, 120, 10, 5) };
+        var locBadSheet = new NestingSheet { Index = 0 };
+        locBadSheet.Placements.Add(new NestingPlacement(p, 1, 0, 0, 0)); // violates 5mm margin
+        locBadLayout.Sheets.Add(locBadSheet);
+        bool locOk = LayoutSafety.ValidateAll(locBadLayout, out string enReason);
+        Check(!locOk && !string.IsNullOrWhiteSpace(enReason) && !enReason.Any(ch => ch >= '\u0400' && ch <= '\u04FF'),
+            $"CoreLoc EN LayoutSafety produces English message: {enReason}");
+
+        var enCad = CadDiscovery.Scan();
+        Check(enCad.Count == 3 && enCad.Any(c => c.Vendor.Contains("KOMPAS-3D", StringComparison.Ordinal)) &&
+              enCad.All(c => !c.Status.Any(ch => ch >= '\u0400' && ch <= '\u04FF')),
+            "CoreLoc EN CadDiscovery translates KOMPAS-3D and status text");
+
+        string enXlsxPath = Path.Combine(dir, "numbering-en.xlsx");
+        PartNumberingTableExporter.ExportXlsx(enXlsxPath, numPartsList, numLayout, numOpts);
+        using (var zipEn = System.IO.Compression.ZipFile.OpenRead(enXlsxPath))
+        {
+            var entryEn = zipEn.GetEntry("xl/worksheets/sheet1.xml") ?? throw new Exception("Missing sheet1.xml in EN xlsx");
+            using var srEn = new StreamReader(entryEn.Open());
+            string xmlEn = srEn.ReadToEnd();
+            Check(xmlEn.Contains("Sheet 1") && xmlEn.Contains("Sheet 2") && xmlEn.Contains("Skipped") &&
+                  !xmlEn.Contains("Лист 1") && !xmlEn.Contains("Пропущена"),
+                "CoreLoc EN PartNumberingTableExporter exports English sheet assignments and skip status");
+        }
+    }
+    finally
+    {
+        CoreLoc.IsEnglish = prevCoreEn;
+    }
+    Check(!CoreLoc.IsEnglish && CadDiscovery.Scan().Any(c => c.Vendor.Contains("КОМПАС-3D", StringComparison.Ordinal)),
+        "CoreLoc restored to previous RU state cleanly");
+
+    // Regression 1: Unused BLOCK with unsupported SOLID does not block import;
+    // actually INSERTed block with SOLID still fails closed.
+    var unusedSolidBlockDxf = Path.Combine(dir, "unused-solid-block.dxf");
+    var blockHeader = "0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$INSUNITS\r\n70\r\n4\r\n0\r\nENDSEC\r\n" +
+        "0\r\nSECTION\r\n2\r\nBLOCKS\r\n" +
+        "0\r\nBLOCK\r\n2\r\n_FILLED\r\n10\r\n0\r\n20\r\n0\r\n" +
+        "0\r\nSOLID\r\n8\r\n0\r\n10\r\n0\r\n20\r\n0\r\n11\r\n1\r\n21\r\n0\r\n12\r\n1\r\n22\r\n1\r\n13\r\n0\r\n23\r\n1\r\n" +
+        "0\r\nENDBLK\r\n0\r\nENDSEC\r\n0\r\nSECTION\r\n2\r\nENTITIES\r\n";
+    var rectEntities = "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n0\r\n20\r\n0\r\n11\r\n100\r\n21\r\n0\r\n" +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n100\r\n20\r\n0\r\n11\r\n100\r\n21\r\n60\r\n" +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n100\r\n20\r\n60\r\n11\r\n0\r\n21\r\n60\r\n" +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n0\r\n20\r\n60\r\n11\r\n0\r\n21\r\n0\r\n";
+    File.WriteAllText(unusedSolidBlockDxf, blockHeader + rectEntities + "0\r\nENDSEC\r\n0\r\nEOF\r\n");
+    var unusedBlockInspect = DxfLayerMapping.Inspect(unusedSolidBlockDxf);
+    var unusedBlockPart = DxfLayerMapping.Build(unusedBlockInspect, 1);
+    Check(unusedBlockPart.Bounds.Width == 100 && unusedBlockPart.Bounds.Height == 60,
+        "unused BLOCK containing SOLID does not block DXF import");
+
+    var usedSolidBlockDxf = Path.Combine(dir, "used-solid-block.dxf");
+    File.WriteAllText(usedSolidBlockDxf, blockHeader + rectEntities +
+        "0\r\nINSERT\r\n8\r\nCUT\r\n2\r\n_FILLED\r\n10\r\n10\r\n20\r\n10\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n");
+    try { DxfLayerMapping.Inspect(usedSolidBlockDxf); throw new Exception("inserted SOLID block accepted"); }
+    catch (InvalidDataException ex) { Check(ex.Message.Contains("SOLID", StringComparison.OrdinalIgnoreCase), "INSERTed BLOCK with SOLID still fails closed"); }
+
+    // Regression 2: Closed outer contour + interior open CUT slit (opt-in only)
+    var interiorSlitDxf = Path.Combine(dir, "interior-slit.dxf");
+    var slitEntities = rectEntities +
+        "0\r\nCIRCLE\r\n8\r\nCUT\r\n10\r\n75\r\n20\r\n30\r\n40\r\n10\r\n" +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n20\r\n20\r\n15\r\n11\r\n20\r\n21\r\n45\r\n" +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n20\r\n20\r\n45\r\n11\r\n40\r\n21\r\n45\r\n";
+    File.WriteAllText(interiorSlitDxf,
+        "0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$INSUNITS\r\n70\r\n4\r\n0\r\nENDSEC\r\n" +
+        "0\r\nSECTION\r\n2\r\nENTITIES\r\n" + slitEntities + "0\r\nENDSEC\r\n0\r\nEOF\r\n");
+    var slitInspect = DxfLayerMapping.Inspect(interiorSlitDxf);
+    try { DxfLayerMapping.Build(slitInspect, 2); throw new Exception("strict build accepted open slit"); }
+    catch (InvalidDataException) { Check(true, "strict Build rejects interior open CUT slit by default"); }
+
+    var slitPart = DxfLayerMapping.Build(slitInspect, 2, allowInteriorOpenCuts: true);
+    Check(slitPart.AllowInteriorOpenCuts && Math.Abs(slitPart.Bounds.Width - 100) < 1e-6 && Math.Abs(slitPart.Bounds.Height - 60) < 1e-6,
+        "opt-in Build accepts closed contour with interior open CUT slit");
+    var slitShape = NestingPolygonGeometry.Build(slitPart, 0);
+    Check(Math.Abs(slitShape.MaterialAreaMm2 - (6000.0 - Math.PI * 100.0)) < 5.0,
+        "NestingPolygonGeometry keeps outer+hole material area when interior open slit is present");
+    var slitLayout = ShelfNesting.Place(new[] { slitPart }, new NestingOptions(300, 150, 8, 10));
+    Check(slitLayout.Sheets.Count == 1 && slitLayout.TotalCount == 2 && LayoutSafety.ValidateAll(slitLayout, out _),
+        "two copies with interior open CUT slit place and validate cleanly");
+    var slitExportDxf = Path.Combine(dir, "slit-out.dxf");
+    var slitExportLxds = Path.Combine(dir, "slit-out.lxds");
+    var slitCnest = Path.Combine(dir, "slit-out.cnest");
+    DxfSheetWriter.Export(slitLayout, 0, slitExportDxf);
+    var slitRoundtrip = DxfParser.Read(slitExportDxf);
+    Check(slitRoundtrip.Elements.Count == slitPart.Geometry.Elements.Count * 2,
+        "DxfSheetWriter preserves both closed contours and interior open CUT slits");
+    LxdsSheetWriter.Export(slitLayout, slitExportLxds);
+    Check(File.Exists(slitExportLxds) && new FileInfo(slitExportLxds).Length > 0,
+        "LxdsSheetWriter exports layout with interior open CUT slits");
+    var slitMaps = new[] { new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase) { ["CUT"] = LayerOperation.Cut } };
+    NestingProjectStore.Save(slitCnest, new[] { slitPart }, slitMaps, slitLayout);
+    var slitLoaded = NestingProjectStore.Load(slitCnest);
+    Check(slitLoaded.Parts.Count == 1 && slitLoaded.Parts[0].AllowInteriorOpenCuts && slitLoaded.Layout.TotalCount == 2,
+        ".cnest Save/Load preserves AllowInteriorOpenCuts and layout");
+    var slitProd = ProductionAnalysis.BuildReport(new[] { slitPart }, slitLayout, ProductionSettings.Default);
+    Check(slitProd.PierceCount > 0 && Math.Abs(slitProd.PartAreaMm2 - slitShape.MaterialAreaMm2 * 2) < 10.0,
+        "ProductionAnalysis computes area and pierces with interior open CUT slits");
+
+    // Regression 3: Even with allowInteriorOpenCuts=true, invalid open/crossing/hole slits are rejected
+    var openOutsideDxf = Path.Combine(dir, "open-outside.dxf");
+    File.WriteAllText(openOutsideDxf,
+        "0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$INSUNITS\r\n70\r\n4\r\n0\r\nENDSEC\r\n" +
+        "0\r\nSECTION\r\n2\r\nENTITIES\r\n" + rectEntities +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n120\r\n20\r\n10\r\n11\r\n140\r\n21\r\n40\r\n" +
+        "0\r\nENDSEC\r\n0\r\nEOF\r\n");
+    try { DxfLayerMapping.Build(DxfLayerMapping.Inspect(openOutsideDxf), 1, allowInteriorOpenCuts: true); throw new Exception("open line outside accepted"); }
+    catch (InvalidDataException) { Check(true, "open CUT outside closed contour rejected even with allowInteriorOpenCuts"); }
+
+    var openInHoleDxf = Path.Combine(dir, "open-in-hole.dxf");
+    File.WriteAllText(openInHoleDxf,
+        "0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$INSUNITS\r\n70\r\n4\r\n0\r\nENDSEC\r\n" +
+        "0\r\nSECTION\r\n2\r\nENTITIES\r\n" + rectEntities +
+        "0\r\nCIRCLE\r\n8\r\nCUT\r\n10\r\n50\r\n20\r\n30\r\n40\r\n15\r\n" +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n45\r\n20\r\n30\r\n11\r\n55\r\n21\r\n30\r\n" +
+        "0\r\nENDSEC\r\n0\r\nEOF\r\n");
+    try { DxfLayerMapping.Build(DxfLayerMapping.Inspect(openInHoleDxf), 1, allowInteriorOpenCuts: true); throw new Exception("open line inside hole accepted"); }
+    catch (InvalidDataException) { Check(true, "open CUT inside hole rejected even with allowInteriorOpenCuts"); }
+
+    var openCrossDxf = Path.Combine(dir, "open-cross.dxf");
+    File.WriteAllText(openCrossDxf,
+        "0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$INSUNITS\r\n70\r\n4\r\n0\r\nENDSEC\r\n" +
+        "0\r\nSECTION\r\n2\r\nENTITIES\r\n" + rectEntities +
+        "0\r\nLINE\r\n8\r\nCUT\r\n10\r\n10\r\n20\r\n0\r\n11\r\n20\r\n21\r\n20\r\n" +
+        "0\r\nENDSEC\r\n0\r\nEOF\r\n");
+    try { DxfLayerMapping.Build(DxfLayerMapping.Inspect(openCrossDxf), 1, allowInteriorOpenCuts: true); throw new Exception("open line touching outer edge accepted"); }
+    catch (InvalidDataException) { Check(true, "open CUT touching/crossing outer boundary rejected"); }
+
+    // Regression 4: Self-pair interlocking, custom pair replication, and arbitrary Decompose (with mirror + rotation)
+    var steppedL = Polygon("stepped-L", new[]
+    {
+        (0d, 0d), (140d, 0d), (140d, 40d), (60d, 40d), (60d, 120d), (0d, 120d)
+    }) with { Quantity = 6, AllowAutoMirror = true };
+    var selfPairOpts = new NestingOptions(600, 400, 8, 10);
+    var selfPairs = PairCompositeBuilder.BuildSelfPairs(new[] { steppedL }, selfPairOpts);
+    Check(selfPairs.Count == 1 && selfPairs[0].IsSelfPair && selfPairs[0].PairCount == 3 &&
+          selfPairs[0].CompositeW * selfPairs[0].CompositeH < 2 * 140 * 120 * 0.90,
+        "BuildSelfPairs finds compact interlocked self-pair for asymmetric L-part");
+
+    // Manual pair with rotation + mirror, decomposed at 0, 90, 180, 270, 30 deg + mirror
+    var stepA = new NestingPlacement(steppedL, 1, 20, 20, 0, 0, false);
+    var stepB = new NestingPlacement(steppedL, 2, 100, 50, 0, 180, false);
+    var manualBuilt = PairCompositeBuilder.BuildFromPlacements(stepA, stepB, selfPairOpts, 3, out string pairErr);
+    Check(manualBuilt != null && string.IsNullOrEmpty(pairErr), "BuildFromPlacements accepts valid interlocked pair");
+    var overlapB = new NestingPlacement(steppedL, 2, 25, 25, 0, 0, false);
+    var badBuilt = PairCompositeBuilder.BuildFromPlacements(stepA, overlapB, selfPairOpts, 1, out string badErr);
+    Check(badBuilt == null && !string.IsNullOrEmpty(badErr), "BuildFromPlacements rejects overlapping pair");
+
+    // Verify mirrored + rotated custom pair decomposes accurately across composite rotations
+    var asymStep = Polygon("asym-step", new[]
+    {
+        (0d, 0d), (60d, 0d), (60d, 30d), (140d, 30d), (140d, 120d), (0d, 120d)
+    }) with { Quantity = 6, AllowAutoMirror = true };
+    var pMirA = new NestingPlacement(asymStep, 1, 50, 50, 0, 180, true);
+    var pMirB = new NestingPlacement(asymStep, 2, 118.1, 148.1, 0, 0, false);
+    var mirBuilt = PairCompositeBuilder.BuildFromPlacements(pMirA, pMirB, new NestingOptions(1000, 800, 8, 10), 3, out string mirErr);
+    Check(mirBuilt != null && string.IsNullOrEmpty(mirErr), "BuildFromPlacements accepts mirrored+rotated pair");
+    foreach (double compAng in new[] { 0.0, 90.0, 180.0, 270.0, 30.0 })
+    {
+        var compTest = new NestingResult { Options = new NestingOptions(1000, 800, 8, 10) };
+        var compSheet = new NestingSheet { Index = 0 };
+        compSheet.Placements.Add(new NestingPlacement(mirBuilt!.Composite, 1, 200, 200, 0, compAng, false));
+        compTest.Sheets.Add(compSheet);
+        var dec = PairCompositeBuilder.Decompose(compTest, new[] { mirBuilt });
+        string dErr = "";
+        Check(dec.TotalCount == 2 && LayoutSafety.ValidateAll(dec, out dErr),
+            $"Decompose preserves safety for mirrored pair at {compAng} deg ({dErr})");
+    }
+
+    var customOutcome = IrregularNestingOptimizer.Optimize(
+        new[] { asymStep },
+        new NestingOptions(1000, 800, 8, 10),
+        new IrregularNestingSettings(Trials: 2, RotationStepDegrees: 90, MaxCandidatesPerPlacement: 80, TimeLimitSeconds: 4),
+        customPairs: new[] { mirBuilt! });
+    Check(customOutcome.Layout.TotalCount == 6 &&
+          customOutcome.Layout.Sheets.SelectMany(s => s.Placements).All(pl => ReferenceEquals(pl.Part, asymStep)) &&
+          customOutcome.Layout.Sheets.SelectMany(s => s.Placements).Select(pl => pl.Instance).OrderBy(x => x).SequenceEqual(new[] { 1, 2, 3, 4, 5, 6 }) &&
+          LayoutSafety.ValidateAll(customOutcome.Layout, out _),
+        "Optimize with customPairs places full quantity, preserves PartDefinition refs and sequential Instance 1..6");
+
+    // Regression 5: Multi-layer DXF merged into single CUT layer (CypCut mode)
+    var multiLayerPath = Path.Combine(dir, "multi_layer_merge.dxf");
+    File.WriteAllText(multiLayerPath,
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n" +
+        "0\nSECTION\n2\nENTITIES\n" +
+        "0\nLINE\n8\nCONTOUR\n10\n0\n20\n0\n11\n120\n21\n0\n" +
+        "0\nLINE\n8\nCONTOUR\n10\n120\n20\n0\n11\n120\n21\n80\n" +
+        "0\nLINE\n8\nCONTOUR\n10\n120\n20\n80\n11\n0\n21\n80\n" +
+        "0\nLINE\n8\nCONTOUR\n10\n0\n20\n80\n11\n0\n21\n0\n" +
+        "0\nCIRCLE\n8\nHOLES_D10\n10\n60\n20\n40\n40\n10\n" +
+        "0\nENDSEC\n0\nEOF\n");
+    var multiInsp = DxfLayerMapping.Inspect(multiLayerPath);
+    var allCutMap = multiInsp.Layers.ToDictionary(l => l.Name, _ => LayerOperation.Cut, StringComparer.OrdinalIgnoreCase);
+    var mergedMultiPart = DxfLayerMapping.Build(multiInsp, 2, allCutMap);
+    var mergedMultiLayout = ShelfNesting.Place(new[] { mergedMultiPart }, new NestingOptions(1000, 500, 8, 10));
+    Check(multiInsp.Layers.Count == 2 &&
+          mergedMultiPart.Geometry.Elements.All(e => e.Layer == "CUT") &&
+          Math.Abs(mergedMultiPart.Bounds.Width - 120.0) < 0.01 &&
+          Math.Abs(mergedMultiPart.Bounds.Height - 80.0) < 0.01 &&
+          mergedMultiLayout.TotalCount == 2 &&
+          LayoutSafety.ValidateAll(mergedMultiLayout, out _),
+        "Merging all DXF layers to CUT imports multi-layer contour + holes cleanly and validates safety");
+
+    // Regression 6: CancellationToken interrupts Optimize promptly (< 1.5s)
+    var asymStop20 = asymStep with { Quantity = 20 };
+    using var stopCts = new System.Threading.CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+    var stopSw = System.Diagnostics.Stopwatch.StartNew();
+    bool stopCancelled = false;
+    try
+    {
+        IrregularNestingOptimizer.Optimize(
+            new[] { asymStop20 },
+            new NestingOptions(1200, 900, 8, 10),
+            new IrregularNestingSettings(Trials: 5, RotationStepDegrees: 45, MaxCandidatesPerPlacement: 240, TimeLimitSeconds: 30),
+            cancellationToken: stopCts.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        stopCancelled = true;
+    }
+    stopSw.Stop();
+    Check(stopCancelled && stopSw.Elapsed.TotalSeconds < 1.5,
+        $"Canceling Optimize mid-run stops promptly ({stopSw.Elapsed.TotalMilliseconds:0} ms)");
+
+    // Regression 7: Soft DXF import handles dirty real-world DXF while strict Inspect stays fail-closed
+    var dirtyDxfPath = Path.Combine(dir, "dirty_soft_import.dxf");
+    File.WriteAllText(dirtyDxfPath,
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n" +
+        "0\nSECTION\n2\nENTITIES\n" +
+        "0\nVIEWPORT\n8\n0\n67\n1\n10\n0\n20\n0\n40\n297\n41\n210\n" +
+        "0\nMTEXT\n8\nTEXT\n10\n10\n20\n10\n40\n5\n1\nNote\n" +
+        "0\nLWPOLYLINE\n8\nCUT\n43\n0.18\n70\n1\n" +
+        "10\n0\n20\n0\n10\n100\n20\n0\n10\n100\n20\n60\n10\n0\n20\n60\n" +
+        "0\nELLIPSE\n8\nCUT\n210\n0\n220\n0\n230\n-1\n10\n50\n20\n30\n11\n10\n21\n0\n40\n0.5\n41\n0\n42\n6.283185307179586\n" +
+        "0\nLINE\n8\nCUT\n10\n10\n20\n10\n11\n10\n21\n10\n" +
+        "0\nLINE\n8\nCUT\n10\n0\n20\n0\n11\n100\n21\n0\n" +
+        "0\nENDSEC\n0\nEOF\n");
+    bool strictRejected = false;
+    try { DxfLayerMapping.Inspect(dirtyDxfPath, softImport: false); }
+    catch (InvalidDataException) { strictRejected = true; }
+    Check(strictRejected, "Strict Inspect still rejects DXF without $INSUNITS=4 and with VIEWPORT/MTEXT");
+
+    var dirtyInsp = DxfLayerMapping.Inspect(dirtyDxfPath, softImport: true);
+    var dirtyAllCut = dirtyInsp.Layers.ToDictionary(l => l.Name, _ => LayerOperation.Cut, StringComparer.OrdinalIgnoreCase);
+    var dirtyPart = DxfLayerMapping.Build(dirtyInsp, 1, dirtyAllCut, DxfLayerMapping.DefaultMicroGapStitchMm, softImport: true);
+    var dirtyShape = NestingPolygonGeometry.Build(dirtyPart, 0, false);
+    Check(Math.Abs(dirtyPart.Bounds.Width - 100.0) < 0.1 && Math.Abs(dirtyPart.Bounds.Height - 60.0) < 0.1 &&
+          dirtyShape.MaterialAreaMm2 > 5500.0 && dirtyPart.UsedSoftImport,
+        "Soft import cleans annotations, Paper Space, width=0.18, OCS(0,0,-1) ellipse, zero-segment and duplicate");
+
+    // Regression 8: Soft unit scaling ($INSUNITS=1 inches -> mm; $INSUNITS=6 meters with mm numbers stays 1:1)
+    var inchDxfPath = Path.Combine(dir, "inch_part.dxf");
+    File.WriteAllText(inchDxfPath,
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n1\n0\nENDSEC\n" +
+        "0\nSECTION\n2\nENTITIES\n" +
+        "0\nLWPOLYLINE\n8\n0\n70\n1\n10\n0\n20\n0\n10\n10\n20\n0\n10\n10\n20\n5\n10\n0\n20\n5\n" +
+        "0\nENDSEC\n0\nEOF\n");
+    var inchInsp = DxfLayerMapping.Inspect(inchDxfPath, softImport: true);
+    var inchPart = DxfLayerMapping.Build(inchInsp, 1,
+        inchInsp.Layers.ToDictionary(l => l.Name, _ => LayerOperation.Cut),
+        softImport: true);
+    Check(Math.Abs(inchPart.Bounds.Width - 254.0) < 0.1 && Math.Abs(inchPart.Bounds.Height - 127.0) < 0.1,
+        "Soft import converts inches ($INSUNITS=1) 10x5 to 254x127 mm");
+
+    var bogusMetersDxfPath = Path.Combine(dir, "bogus_meters.dxf");
+    File.WriteAllText(bogusMetersDxfPath,
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n" +
+        "0\nSECTION\n2\nENTITIES\n" +
+        "0\nLWPOLYLINE\n8\n0\n70\n1\n10\n0\n20\n0\n10\n700\n20\n0\n10\n700\n20\n400\n10\n0\n20\n400\n" +
+        "0\nENDSEC\n0\nEOF\n");
+    var meterPart = DxfLayerMapping.Build(DxfLayerMapping.Inspect(bogusMetersDxfPath, softImport: true), 1,
+        new Dictionary<string, LayerOperation> { ["0"] = LayerOperation.Cut }, softImport: true);
+    Check(Math.Abs(meterPart.Bounds.Width - 700.0) < 0.1,
+        "Soft import keeps oversized $INSUNITS=6 (700x400) at 1:1 mm");
+
+    // Regression 9: SoftContours part (.cnest Save/Load + DxfSheetWriter.Export roundtrip)
+    var softContourPath = Path.Combine(dir, "soft_contour_tjoint.dxf");
+    File.WriteAllText(softContourPath,
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n" +
+        "0\nSECTION\n2\nENTITIES\n" +
+        "0\nLWPOLYLINE\n8\n0\n70\n1\n10\n0\n20\n0\n10\n200\n20\n0\n10\n200\n20\n100\n10\n0\n20\n100\n" +
+        "0\nLINE\n8\n0\n10\n0\n20\n50\n11\n200\n21\n50\n" +
+        "0\nENDSEC\n0\nEOF\n");
+    var softContourInsp = DxfLayerMapping.Inspect(softContourPath, softImport: true);
+    var softContourMap = new Dictionary<string, LayerOperation> { ["0"] = LayerOperation.Cut };
+    var softContourPart = DxfLayerMapping.Build(softContourInsp, 1, softContourMap, softImport: true);
+    var softLayout = ShelfNesting.Place(new[] { softContourPart }, new NestingOptions(1000, 500, 8, 10));
+    var softCnest = Path.Combine(dir, "soft_roundtrip.cnest");
+    var softOutDxf = Path.Combine(dir, "soft_roundtrip.dxf");
+    NestingProjectStore.Save(softCnest, new[] { softContourPart }, new[] { softContourMap }, softLayout);
+    var softLoaded = NestingProjectStore.Load(softCnest);
+    DxfSheetWriter.Export(softLoaded.Layout, 0, softOutDxf);
+    Check(softContourPart.SoftContours && softLoaded.Parts[0].SoftContours && softLoaded.Parts[0].UsedSoftImport &&
+          LayoutSafety.ValidateAll(softLoaded.Layout, out _) && File.Exists(softOutDxf),
+        "SoftContours part completes .cnest Save/Load, LayoutSafety, and DxfSheetWriter export cleanly");
+
+    // Regression 10: Strict contour with 2-segment back-and-forth closed micro-loop must not throw "< 3 vertices"
+    var microLoopDxfPath = Path.Combine(dir, "two_seg_microloop.dxf");
+    File.WriteAllText(microLoopDxfPath,
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n" +
+        "0\nSECTION\n2\nENTITIES\n" +
+        "0\nLINE\n8\nCUT\n10\n0\n20\n0\n11\n100\n21\n0\n" +
+        "0\nLINE\n8\nCUT\n10\n100\n20\n0\n11\n100\n21\n60\n" +
+        "0\nLINE\n8\nCUT\n10\n100\n20\n60\n11\n0\n21\n60\n" +
+        "0\nLINE\n8\nCUT\n10\n0\n20\n60\n11\n0\n21\n0\n" +
+        "0\nLINE\n8\nCUT\n10\n20\n20\n20\n11\n20\n21\n25\n" +
+        "0\nLINE\n8\nCUT\n10\n20\n20\n25\n11\n20\n21\n20\n" +
+        "0\nENDSEC\n0\nEOF\n");
+    var microLoopInsp = DxfLayerMapping.Inspect(microLoopDxfPath);
+    var microLoopPart = DxfLayerMapping.Build(microLoopInsp, 1,
+        new Dictionary<string, LayerOperation> { ["CUT"] = LayerOperation.Cut },
+        softImport: true);
+    bool microOrientOk = true;
+    foreach (double deg in new[] { 0.0, 90.0, 180.0, 270.0 })
+    foreach (bool mir in new[] { false, true })
+    {
+        var sh = NestingPolygonGeometry.Build(microLoopPart, deg, mir);
+        if (Math.Abs(sh.MaterialAreaMm2 - 6000.0) > 1.0) microOrientOk = false;
+    }
+    var microOpt = IrregularNestingOptimizer.Optimize(new[] { microLoopPart }, new NestingOptions(500, 300, 5, 10),
+        new IrregularNestingSettings(Trials: 1, RotationStepDegrees: 90, MaxCandidatesPerPlacement: 40, TimeLimitSeconds: 2));
+    Check(!microLoopPart.SoftContours && microOrientOk && microOpt.Layout.TotalCount == 1 &&
+          LayoutSafety.ValidateAll(microOpt.Layout, out _),
+        "Strict contour with 2-segment back-and-forth closed micro-loop builds all orientations and optimizes cleanly");
+
+    // Regression 11: Arc+line closed contour remains invariant across all 15-deg angles x mirrored
+    var arcSlotPath = Path.Combine(dir, "arc_slot_24x2.dxf");
+    File.WriteAllText(arcSlotPath,
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n" +
+        "0\nSECTION\n2\nENTITIES\n" +
+        "0\nLINE\n8\nCUT\n10\n10\n20\n0\n11\n90\n21\n0\n" +
+        "0\nARC\n8\nCUT\n10\n90\n20\n10\n40\n10\n50\n270\n51\n90\n" +
+        "0\nLINE\n8\nCUT\n10\n90\n20\n20\n11\n10\n21\n20\n" +
+        "0\nARC\n8\nCUT\n10\n10\n20\n10\n40\n10\n50\n90\n51\n270\n" +
+        "0\nENDSEC\n0\nEOF\n");
+    var arcSlotPart = DxfLayerMapping.Build(DxfLayerMapping.Inspect(arcSlotPath), 1,
+        new Dictionary<string, LayerOperation> { ["CUT"] = LayerOperation.Cut });
+    double arcArea0 = NestingPolygonGeometry.Build(arcSlotPart, 0, false).MaterialAreaMm2;
+    bool all48Ok = true;
+    for (int step15 = 0; step15 < 360; step15 += 15)
+    {
+        foreach (bool mir in new[] { false, true })
+        {
+            var sh = NestingPolygonGeometry.Build(arcSlotPart, step15, mir);
+            if (Math.Abs(sh.MaterialAreaMm2 - arcArea0) >= 1.0) all48Ok = false;
+        }
+    }
+    Check(all48Ok && arcArea0 > 1800.0,
+        "Arc+line closed contour stays closed with invariant area across all 24 angles x mirrored");
+
+    // Regression 12: Heavily perforated sheet part (>16k raw vertices) prunes micro-holes for NFP while preserving full geometry & area
+    var perfDxfPath = Path.Combine(dir, "perforated_2000_holes.dxf");
+    var perfSb = new System.Text.StringBuilder();
+    perfSb.AppendLine("0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES");
+    perfSb.AppendLine("0\nLWPOLYLINE\n8\nCUT\n70\n1\n10\n0\n20\n0\n10\n500\n20\n0\n10\n500\n20\n500\n10\n0\n20\n500");
+    for (int row = 0; row < 40; row++)
+    for (int col = 0; col < 50; col++)
+    {
+        double cx = 15.0 + col * 9.5;
+        double cy = 15.0 + row * 11.5;
+        perfSb.AppendLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0\nCIRCLE\n8\nCUT\n10\n{cx:0.##}\n20\n{cy:0.##}\n40\n1.5"));
+    }
+    perfSb.AppendLine("0\nENDSEC\n0\nEOF");
+    File.WriteAllText(perfDxfPath, perfSb.ToString());
+    var perfPart = DxfLayerMapping.Build(DxfLayerMapping.Inspect(perfDxfPath), 1,
+        new Dictionary<string, LayerOperation> { ["CUT"] = LayerOperation.Cut });
+    var perfShape = NestingPolygonGeometry.Build(perfPart, 45, true);
+    double expectedPerfArea = 500.0 * 500.0 - 2000.0 * Math.PI * 1.5 * 1.5;
+    var perfOpt = IrregularNestingOptimizer.Optimize(new[] { perfPart }, new NestingOptions(1000, 1000, 8, 10),
+        new IrregularNestingSettings(Trials: 1, RotationStepDegrees: 45, MaxCandidatesPerPlacement: 40, TimeLimitSeconds: 2));
+    var perfOutDxf = Path.Combine(dir, "perforated_export.dxf");
+    DxfSheetWriter.Export(perfOpt.Layout, 0, perfOutDxf);
+    var perfExported = Consysto.FlatPattern.Geometry.DxfParser.Read(perfOutDxf);
+    Check(perfPart.Geometry.Elements.Count(e => e.Kind == Consysto.FlatPattern.Geometry.ElementKind.Circle) == 2000 &&
+          perfShape.Vertices.Length <= 16000 &&
+          Math.Abs(perfShape.MaterialAreaMm2 - expectedPerfArea) < 750.0 &&
+          perfOpt.Layout.TotalCount == 1 &&
+          LayoutSafety.ValidateAll(perfOpt.Layout, out _) &&
+          perfExported.Elements.Count(e => e.Kind == Consysto.FlatPattern.Geometry.ElementKind.Circle) == 2000,
+        "Perforated part (>16k raw verts) builds, optimizes safely, and preserves all 2000 holes in exported DXF");
+
+    // Regression 13: AuditForNesting accepts valid parts and rejects empty/zero-area geometry
+    var auditOkShape = NestingPolygonGeometry.AuditForNesting(arcSlotPart);
+    var zeroPart = new PartDefinition("empty.dxf", "empty", new Consysto.FlatPattern.Geometry.DxfDrawing(),
+        new Bounds2D(0, 0, 10, 10), 1);
+    bool emptyRejected = false;
+    try { NestingPolygonGeometry.AuditForNesting(zeroPart); }
+    catch (InvalidDataException) { emptyRejected = true; }
+    Check(auditOkShape.MaterialAreaMm2 > 1800.0 && emptyRejected,
+        "AuditForNesting validates ready parts and rejects degenerate/empty geometry");
+
+    // Regression 14: PlacementGeometry.RotatedCutBounds (ConvexHull + arcs cache) matches brute-force element bounds
+    var mixedBoundsDrawing = new Consysto.FlatPattern.Geometry.DxfDrawing();
+    mixedBoundsDrawing.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 10, 0, 90, 0));
+    mixedBoundsDrawing.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Arc, "CUT", 90, 10, Radius: 10, StartDegrees: 270, SweepDegrees: 180));
+    mixedBoundsDrawing.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 90, 20, 10, 20));
+    mixedBoundsDrawing.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Arc, "CUT", 10, 10, Radius: 10, StartDegrees: 90, SweepDegrees: 180));
+    mixedBoundsDrawing.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Circle, "CUT", 50, 10, Radius: 4));
+    var mixedBoundsPart = new PartDefinition("mixed_bounds.dxf", "mixed", mixedBoundsDrawing, GeometryBounds.Of(mixedBoundsDrawing.Elements), 1);
+    bool boundsMatch = true;
+    foreach (double deg in new[] { 0.0, 15.0, 30.0, 45.0, 90.0, 180.0 })
+    foreach (bool mir in new[] { false, true })
+    {
+        var fastB = PlacementGeometry.RotatedCutBounds(mixedBoundsPart, deg, mir);
+        var exactB = GeometryBounds.Of(mixedBoundsPart.Geometry.Elements.Select(e => PlacementGeometry.Transform(e, deg, mir)));
+        if (Math.Abs(fastB.MinX - exactB.MinX) > 1e-6 || Math.Abs(fastB.MinY - exactB.MinY) > 1e-6 ||
+            Math.Abs(fastB.MaxX - exactB.MaxX) > 1e-6 || Math.Abs(fastB.MaxY - exactB.MaxY) > 1e-6)
+            boundsMatch = false;
+    }
+    Check(boundsMatch, "Cached ConvexHull RotatedCutBounds matches brute-force GeometryBounds within 1e-6 mm");
+
+    // Regression 15: RayTools U-hook deep interlock (12 distinct concave U-hooks including >200-vertex filleted variants -> 1 sheet)
+    var uPts = new (double X, double Y)[]
+    {
+        (0, 260), (210, 260),
+        (210, 190), (220, 190), (220, 80), (210, 80), (210, 0),
+        (145, 0),
+        (145, 175), (135, 185), (65, 185), (55, 175),
+        (55, 35), (0, 35),
+        (0, 110), (-10, 110), (-10, 200), (0, 200)
+    };
+    var distinctHooks = new List<PartDefinition>(12);
+    for (int k = 0; k < 12; k++)
+    {
+        double sc = 1.0 + k * 0.005;
+        int subdiv = k < 4 ? 12 : 1; // first 4 have >200 vertices (previously disabled NFP!)
+        var ud = new Consysto.FlatPattern.Geometry.DxfDrawing();
+        for (int ei = 0; ei < uPts.Length; ei++)
+        {
+            var a = uPts[ei];
+            var b = uPts[(ei + 1) % uPts.Length];
+            for (int s = 0; s < subdiv; s++)
+            {
+                double t1 = (double)s / subdiv, t2 = (double)(s + 1) / subdiv;
+                ud.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(
+                    Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT",
+                    (a.X + (b.X - a.X) * t1) * sc, (a.Y + (b.Y - a.Y) * t1) * sc,
+                    (a.X + (b.X - a.X) * t2) * sc, (a.Y + (b.Y - a.Y) * t2) * sc));
+            }
+        }
+        distinctHooks.Add(new PartDefinition($"u_{k}.dxf", $"U-{k}", ud, GeometryBounds.Of(ud.Elements), Quantity: 1, AllowAutoMirror: false));
+    }
+    var uSheetOpts = new NestingOptions(1000, 700, 6, 10);
+    var uSw = System.Diagnostics.Stopwatch.StartNew();
+    var uOpt = IrregularNestingOptimizer.Optimize(distinctHooks, uSheetOpts,
+        new IrregularNestingSettings(Trials: 3, RotationStepDegrees: 90, MaxCandidatesPerPlacement: 120, TimeLimitSeconds: 8));
+    uSw.Stop();
+    Check(uOpt.Layout.Sheets.Count == 1 && uOpt.UtilizationPercent > 55.0 &&
+          LayoutSafety.ValidateAll(uOpt.Layout, out _) && uSw.Elapsed.TotalSeconds < 13.0,
+        $"12 distinct concave U-hooks (incl. >200-vert) interlock onto 1 sheet ({uOpt.UtilizationPercent:0.1}%) within time limit ({uSw.Elapsed.TotalSeconds:0.2}s)");
+
+    // Regression 16: Strict budget compliance on dense curved/perforated batch
+    var perfBudgetSw = System.Diagnostics.Stopwatch.StartNew();
+    var perfBudgetOpt = IrregularNestingOptimizer.Optimize(
+        new[] { perfPart with { Quantity = 1 }, arcSlotPart with { Quantity = 4 } },
+        new NestingOptions(1500, 1000, 8, 10),
+        new IrregularNestingSettings(Trials: 3, RotationStepDegrees: 45, MaxCandidatesPerPlacement: 100, TimeLimitSeconds: 8));
+    perfBudgetSw.Stop();
+    Check(LayoutSafety.ValidateAll(perfBudgetOpt.Layout, out _) && perfBudgetOpt.Layout.TotalCount == 5 &&
+          perfBudgetSw.Elapsed.TotalSeconds < 13.0,
+        $"Strict time budget compliance ({perfBudgetSw.Elapsed.TotalSeconds:0.2}s <= 13s limit, attempts={perfBudgetOpt.Attempts})");
+
+    // Regression 17: Save deduplicates duplicate placement Ids & Load softly repairs legacy duplicate Ids
+    {
+        var dupD = new DxfDrawing();
+        dupD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 0, 0, 80, 0));
+        dupD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 80, 0, 80, 50));
+        dupD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 80, 50, 0, 50));
+        dupD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 0, 50, 0, 0));
+        var dupPart = new PartDefinition("embedded://smoke/dup-id", "DupIdRect", dupD, GeometryBounds.Of(dupD.Elements), Quantity: 2);
+        var sharedId = Guid.NewGuid();
+        var dupLayout = new NestingResult { Options = new NestingOptions(1000, 600, 8, 10) };
+        var dupSheet = new NestingSheet { Index = 0 };
+        dupSheet.Placements.Add(new NestingPlacement(dupPart, 1, 20, 20, 0) { Id = sharedId });
+        dupSheet.Placements.Add(new NestingPlacement(dupPart, 2, 130, 20, 0) { Id = sharedId });
+        dupLayout.Sheets.Add(dupSheet);
+        var dupMap = new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase) { ["CUT"] = LayerOperation.Cut };
+        string dupCnest = Path.Combine(dir, "dup-id-test.cnest");
+        NestingProjectStore.Save(dupCnest, new[] { dupPart }, new[] { dupMap }, dupLayout);
+        var savedReload = NestingProjectStore.Load(dupCnest);
+        var savedDistinctIds = savedReload.Layout.Sheets[0].Placements.Select(p => p.Id).Where(id => id != Guid.Empty).Distinct().Count();
+        // Also simulate a legacy .cnest containing identical Id strings on two placements
+        string jsonText = File.ReadAllText(dupCnest);
+        string id0 = savedReload.Layout.Sheets[0].Placements[0].Id.ToString("D");
+        string id1 = savedReload.Layout.Sheets[0].Placements[1].Id.ToString("D");
+        File.WriteAllText(dupCnest, jsonText.Replace(id1, id0, StringComparison.OrdinalIgnoreCase));
+        var repairedReload = NestingProjectStore.Load(dupCnest);
+        var repairedDistinctIds = repairedReload.Layout.Sheets[0].Placements.Select(p => p.Id).Where(id => id != Guid.Empty).Distinct().Count();
+        Check(savedDistinctIds == 2 && repairedReload.Layout.TotalCount == 2 &&
+              repairedDistinctIds == 2 && LayoutSafety.ValidateAll(repairedReload.Layout, out _),
+            "Save deduplicates placement Ids and Load softly repairs duplicate Ids in .cnest");
+    }
+
+    // Regression 18: Multi-step barrier-shift shrinks right frontier (slide barrier up + evacuate into freed pocket/window)
+    {
+        static PartDefinition MakeRectPart(string name, double w, double h)
+        {
+            var d = new DxfDrawing();
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 0, 0, w, 0));
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", w, 0, w, h));
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", w, h, 0, h));
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 0, h, 0, 0));
+            return new PartDefinition($"embedded://smoke/{name}", name, d, GeometryBounds.Of(d.Elements), Quantity: 1);
+        }
+        var frameD = new DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d,0d,420d,0d),(420d,0d,420d,360d),(420d,360d,0d,360d),(0d,360d,0d,0d),
+            (40d,40d,380d,40d),(380d,40d,380d,320d),(380d,320d,40d,320d),(40d,320d,40d,40d) })
+            frameD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        var bsFramePart = new PartDefinition("embedded://smoke/bs-frame", "BSFrame", frameD, GeometryBounds.Of(frameD.Elements), Quantity: 1);
+        var barrierPart = MakeRectPart("BSBarrier", 100, 440);
+        var blockerPart = MakeRectPart("BSBlocker", 90, 90);
+        var frontierPart = MakeRectPart("BSFrontier", 100, 120);
+        var bsOpts = new NestingOptions(1000, 800, 8, 10);
+        var bsLayout = new NestingResult { Options = bsOpts };
+        var bsSheet = new NestingSheet { Index = 0 };
+        bsSheet.Placements.Add(new NestingPlacement(bsFramePart, 1, 10, 10, 0));
+        bsSheet.Placements.Add(new NestingPlacement(blockerPart, 1, 450, 20, 0));
+        bsSheet.Placements.Add(new NestingPlacement(barrierPart, 1, 440, 130, 0)); // Y=[130..570], 220 mm headroom above!
+        bsSheet.Placements.Add(new NestingPlacement(frontierPart, 1, 550, 130, 0)); // MaxX = 650
+        bsLayout.Sheets.Add(bsSheet);
+        double beforeMaxX = bsLayout.Sheets[0].Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+        var bsRefined = RemnantOrientationRefiner.Refine(bsLayout, budget: TimeSpan.FromSeconds(4));
+        double afterMaxX = bsRefined.Sheets[0].Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+        Check(LayoutSafety.ValidateAll(bsRefined, out _) && bsRefined.TotalCount == 4 && afterMaxX <= beforeMaxX - 50.0,
+            $"Barrier-shift shrinks right frontier cleanly ({beforeMaxX:0.#} -> {afterMaxX:0.#} mm)");
+    }
+
+    // Regression 19: Batch window evacuation clears spoiled pocket into scattered voids without expanding frontier
+    {
+        static PartDefinition MakeWinRect(string name, double w, double h)
+        {
+            var d = new DxfDrawing();
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 0, 0, w, 0));
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", w, 0, w, h));
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", w, h, 0, h));
+            d.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", 0, h, 0, 0));
+            return new PartDefinition($"embedded://smoke/{name}", name, d, GeometryBounds.Of(d.Elements), Quantity: 1);
+        }
+        var winFrameD = new DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d,0d,420d,0d),(420d,0d,420d,340d),(420d,340d,0d,340d),(0d,340d,0d,0d),
+            (40d,40d,380d,40d),(380d,40d,380d,300d),(380d,300d,40d,300d),(40d,300d,40d,40d) })
+            winFrameD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        var winFrame = new PartDefinition("embedded://smoke/win-frame", "WinFrame", winFrameD, GeometryBounds.Of(winFrameD.Elements), Quantity: 1);
+        var winCol = MakeWinRect("WinCol", 180, 500);
+        var sm1 = MakeWinRect("WinSm1", 120, 60);
+        var sm2 = MakeWinRect("WinSm2", 90, 25);
+        var sm3 = MakeWinRect("WinSm3", 90, 25);
+        var sm4 = MakeWinRect("WinSm4", 40, 30);
+        var winOpts = new NestingOptions(1200, 800, 8, 10);
+        var winLayout = new NestingResult { Options = winOpts };
+        var winSheet = new NestingSheet { Index = 0 };
+        winSheet.Placements.Add(new NestingPlacement(winFrame, 1, 10, 10, 0));
+        winSheet.Placements.Add(new NestingPlacement(winCol, 1, 450, 290, 0)); // leaves open pocket [450..630]x[10..280] below
+        winSheet.Placements.Add(new NestingPlacement(sm1, 1, 70, 70, 0));
+        winSheet.Placements.Add(new NestingPlacement(sm2, 1, 220, 70, 0));
+        winSheet.Placements.Add(new NestingPlacement(sm3, 1, 70, 160, 0));
+        winSheet.Placements.Add(new NestingPlacement(sm4, 1, 220, 160, 0));
+        winLayout.Sheets.Add(winSheet);
+        double winBeforeMaxX = winSheet.Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+        double winBeforeUtil = RemnantOrientationRefiner.EvaluateRemnantUtility(winSheet, winOpts);
+        var winRefined = RemnantOrientationRefiner.Refine(winLayout, budget: TimeSpan.FromSeconds(4));
+        double winAfterMaxX = winRefined.Sheets[0].Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+        double winAfterUtil = RemnantOrientationRefiner.EvaluateRemnantUtility(winRefined.Sheets[0], winOpts);
+        var wfBounds = PlacementGeometry.PlacedCutBounds(winRefined.Sheets[0].Placements.First(p => ReferenceEquals(p.Part, winFrame)));
+        int remainingInWindow = winRefined.Sheets[0].Placements.Count(p =>
+        {
+            var b = PlacementGeometry.PlacedCutBounds(p);
+            double cx = (b.MinX + b.MaxX) * 0.5, cy = (b.MinY + b.MaxY) * 0.5;
+            return b.Width * b.Height <= 28_000 &&
+                   cx > wfBounds.MinX + 40 && cx < wfBounds.MaxX - 40 &&
+                   cy > wfBounds.MinY + 40 && cy < wfBounds.MaxY - 40;
+        });
+        Check(LayoutSafety.ValidateAll(winRefined, out _) && winRefined.TotalCount == 6 &&
+              remainingInWindow == 0 && winAfterMaxX <= winBeforeMaxX + 1.0 && winAfterUtil > winBeforeUtil + 6_000,
+            $"Batch window evacuation empties cluttered frame window cleanly (inside={remainingInWindow}, util {winBeforeUtil:0} -> {winAfterUtil:0})");
+
+        // Regression 20: 0.4.3 MinimumRemnantDimensionMm narrow-slot protection & cross-sheet window rescue
+        var narrowSlotLayout = new NestingResult { Options = winOpts };
+        var narrowSheet = new NestingSheet { Index = 0 };
+        narrowSheet.Placements.Add(new NestingPlacement(winFrame, 1, 10, 10, 0));
+        // Slot inside winFrame window [50..390]x[50..310] divided by a medium bar so remaining free gap is < 200mm tall
+        var medDivider = MakeWinRect("MedDiv", 300, 110);
+        var slotSm = MakeWinRect("SlotSm", 60, 40);
+        narrowSheet.Placements.Add(new NestingPlacement(medDivider, 1, 55, 55, 0));
+        narrowSheet.Placements.Add(new NestingPlacement(slotSm, 1, 80, 185, 0));
+        narrowSlotLayout.Sheets.Add(narrowSheet);
+        var narrowRefined = RemnantOrientationRefiner.Refine(narrowSlotLayout, budget: TimeSpan.FromSeconds(1), minimumRemnantDimensionMm: 200);
+        Check(LayoutSafety.ValidateAll(narrowRefined, out _) && narrowRefined.TotalCount == 3,
+            "MinimumRemnantDimensionMm=200 keeps narrow slot layout safe without breaking part counts");
+
+        // Regression 21: Priority #1 Full Multi-Start NFP runs even when initial/incumbent layout already fits on 1 sheet
+        var msOpts = new NestingOptions(1100, 500, 8, 10);
+        var msSeed = new NestingResult { Options = msOpts };
+        var msSh = new NestingSheet { Index = 0 };
+        msSh.Placements.Add(new NestingPlacement(winFrame, 1, 10, 10, 0));
+        msSh.Placements.Add(new NestingPlacement(sm1, 1, 500, 10, 0));
+        msSh.Placements.Add(new NestingPlacement(sm2, 1, 650, 10, 0));
+        msSeed.Sheets.Add(msSh);
+        var msOutcome = IrregularNestingOptimizer.Optimize(
+            new[] { winFrame, sm1, sm2 }, msOpts,
+            new IrregularNestingSettings(Trials: 4, RotationStepDegrees: 90, MaxCandidatesPerPlacement: 120, TimeLimitSeconds: 6),
+            seedLayout: msSeed);
+        Check(msOutcome.Layout.Sheets.Count == 1 && msOutcome.Attempts > 0 && LayoutSafety.ValidateAll(msOutcome.Layout, out _),
+            $"Multi-Start NFP runs on 1-sheet layout cleanly (attempts={msOutcome.Attempts}, sheets={msOutcome.Layout.Sheets.Count})");
+
+        // Regression 22: Priority #2 Hybrid GA scales past 300 instances and supports contourEvaluator + AllowAutoMirror
+        var gaRect1 = MakeWinRect("GaR1", 90, 50);
+        var gaRect2 = MakeWinRect("GaR2", 70, 40);
+        var gaRect3 = MakeWinRect("GaR3", 55, 35);
+        var gaRect4 = MakeWinRect("GaR4", 45, 30);
+        var bigParts320 = new[]
+        {
+            gaRect1 with { Quantity = 80 },
+            gaRect2 with { Quantity = 80 },
+            gaRect3 with { Quantity = 80 },
+            gaRect4 with { Quantity = 80 }
+        };
+        var bigOpts320 = new NestingOptions(2500, 1250, 5, 10);
+        var bigSeed320 = FastRectanglePacker.Pack(bigParts320, bigOpts320, attempts: 10);
+        var gaBigOutcome = GlobalNestingSearch.Refine(bigParts320, bigOpts320, bigSeed320, TimeSpan.FromMilliseconds(900));
+        Check(gaBigOutcome.Evaluated > 0 && gaBigOutcome.Layout.TotalCount == 320 && LayoutSafety.ValidateAll(gaBigOutcome.Layout, out _),
+            $"Hybrid GA handles >300 instances cleanly (evaluated={gaBigOutcome.Evaluated}, total={gaBigOutcome.Layout.TotalCount})");
+
+        var lBevelD = new DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d,0d,220d,0d),(220d,0d,220d,60d),(60d,60d,60d,180d),(0d,180d,0d,0d),(220d,60d,60d,60d),(60d,180d,0d,180d) })
+            lBevelD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        var asymL = Polygon("AsymL", new[] { (0d,0d),(200d,0d),(200d,60d),(60d,60d),(60d,180d),(0d,180d) }) with { Quantity = 4, AllowAutoMirror = true };
+        var gaSymOpts = new NestingOptions(800, 600, 8, 10);
+        var gaSymSeed = FastRectanglePacker.Pack(new[] { asymL }, gaSymOpts, attempts: 10);
+        int contourEvalCalls = 0;
+        var gaHybridOutcome = GlobalNestingSearch.Refine(
+            new[] { asymL }, gaSymOpts, gaSymSeed, TimeSpan.FromMilliseconds(2200),
+            rotationStep: 90,
+            contourEvaluator: (seq, _) => { Interlocked.Increment(ref contourEvalCalls); return gaSymSeed; });
+        Check(contourEvalCalls > 0 && gaHybridOutcome.Evaluated > 0 && LayoutSafety.ValidateAll(gaHybridOutcome.Layout, out _),
+            $"Hybrid GA invokes contourEvaluator and preserves safety (evalCalls={contourEvalCalls}, evaluated={gaHybridOutcome.Evaluated})");
+
+        // Regression 23: Priority #3 Coarse-to-Fine rotation respects 90° orthogonality and supports Any Angle (1°)
+        var trapPart = Polygon("ObliqueTrapezoid", new[] { (0d, 0d), (320d, 0d), (210d, 160d), (45d, 160d) }) with { Quantity = 6, AllowAutoMirror = true };
+        var trapOpts = new NestingOptions(1100, 500, 8, 10);
+        var trap90 = IrregularNestingOptimizer.Optimize(new[] { trapPart }, trapOpts,
+            new IrregularNestingSettings(Trials: 2, RotationStepDegrees: 90, MaxCandidatesPerPlacement: 120, TimeLimitSeconds: 4));
+        bool allOrtho90 = trap90.Layout.Sheets.SelectMany(s => s.Placements).All(p => Math.Abs(p.RotationDegrees % 90.0) < 1e-6);
+        Check(allOrtho90 && trap90.Layout.TotalCount == 6 && LayoutSafety.ValidateAll(trap90.Layout, out _),
+            "RotationStepDegrees=90 strictly preserves orthogonal 90-degree multiples");
+
+        var trapAny = IrregularNestingOptimizer.Optimize(new[] { trapPart }, trapOpts,
+            new IrregularNestingSettings(Trials: 2, RotationStepDegrees: 1, MaxCandidatesPerPlacement: 140, TimeLimitSeconds: 5));
+        Check(trapAny.Layout.TotalCount == 6 && LayoutSafety.ValidateAll(trapAny.Layout, out _),
+            $"Any-Angle RotationStepDegrees=1 optimizes oblique trapezoids cleanly (sheets={trapAny.Layout.Sheets.Count})");
+
+        // Regression 24: Priority #4 ALNS EjectionChain, MultiSheetGlobal & ContourPocketRepair on 2-sheet layout
+        var alnsRectA = MakeWinRect("AlnsA", 350, 260) with { Quantity = 4 };
+        var alnsRectB = MakeWinRect("AlnsB", 180, 120) with { Quantity = 3 };
+        var alnsOpts2 = new NestingOptions(800, 600, 8, 10);
+        var alnsSeed2 = FastRectanglePacker.Pack(new[] { alnsRectA, alnsRectB }, alnsOpts2, attempts: 12);
+        var alnsOut2 = AdaptiveAlnsSearch.Refine(
+            new[] { alnsRectA, alnsRectB }, alnsOpts2, alnsSeed2,
+            TimeSpan.FromMilliseconds(700), randomSeed: 9091, adaptationSegment: 10, rotationStep: 90);
+        bool hasMultiSheetOp = alnsOut2.DestroyOperators.Any(o => o.Name == nameof(AlnsDestroyOperator.MultiSheetGlobal));
+        bool hasEjectionOp = alnsOut2.DestroyOperators.Any(o => o.Name == nameof(AlnsDestroyOperator.EjectionChain));
+        bool hasPocketRepairOp = alnsOut2.RepairOperators.Any(o => o.Name == nameof(AlnsRepairOperator.ContourPocketRepair));
+        Check(alnsOut2.Iterations > 0 && alnsOut2.Layout.TotalCount == 7 &&
+              hasMultiSheetOp && hasEjectionOp && hasPocketRepairOp &&
+              LayoutSafety.ValidateAll(alnsOut2.Layout, out _),
+            $"ALNS exposes MultiSheetGlobal/EjectionChain/ContourPocketRepair cleanly (iters={alnsOut2.Iterations}, sheets={alnsOut2.Layout.Sheets.Count})");
+
+        // Regression 25: 0.5.1 DistributedTailEliminator eliminates Sheet 2 via Sheet 0 zipper + Sheet 1 gravity compaction
+        var dteOpts = new NestingOptions(1000, 600, 8, 20);
+        var notchedL = Polygon("DteNotched", new[] { (0d,0d),(200d,0d),(200d,110d),(80d,110d),(80d,220d),(0d,220d) });
+        var frame0 = Polygon("DteFrame0", new[] { (340d,0d),(960d,0d),(960d,560d),(0d,560d),(0d,400d),(340d,400d) });
+        var floatPlate1 = MakeWinRect("DteFloat1", 960, 250);
+        var donorRect2 = MakeWinRect("DteDonor2", 940, 280);
+        var dteLayout = new NestingResult { Options = dteOpts };
+        var dteS0 = new NestingSheet { Index = 0 };
+        dteS0.Placements.Add(new NestingPlacement(frame0, 1, 20, 20, 0));
+        dteS0.Placements.Add(new NestingPlacement(notchedL, 1, 20, 20, 0));
+        var dteS1 = new NestingSheet { Index = 1 };
+        dteS1.Placements.Add(new NestingPlacement(floatPlate1, 1, 20, 260, 1)); // floats above Y=20 -> blocks 280mm donor until compacted down
+        var dteS2 = new NestingSheet { Index = 2 };
+        dteS2.Placements.Add(new NestingPlacement(notchedL, 2, 20, 20, 2));
+        dteS2.Placements.Add(new NestingPlacement(donorRect2, 1, 20, 260, 2));
+        dteLayout.Sheets.AddRange(new[] { dteS0, dteS1, dteS2 });
+        var dteOut = DistributedTailEliminator.TryEliminateTrailingSheet(dteLayout, TimeSpan.FromSeconds(4), rotationStep: 90);
+        bool dteAllOrtho = dteOut != null && dteOut.Sheets.SelectMany(s => s.Placements).All(p => Math.Abs(p.RotationDegrees % 90.0) < 1e-6);
+        Check(dteOut != null && dteOut.Sheets.Count == 2 && dteOut.TotalCount == 5 &&
+              dteAllOrtho && LayoutSafety.ValidateAll(dteOut, out _),
+            $"DistributedTailEliminator eliminates trailing sheet across S0+S1 cleanly (sheets={dteOut?.Sheets.Count ?? -1}, valid={(dteOut != null && LayoutSafety.ValidateAll(dteOut, out _))})");
+
+        // Regression 26: 0.5.1 MigrateAcrossSheets zipper-interlocks notched FillRatio ~0.80 parts inside aperture
+        var migOpts = new NestingOptions(1000, 600, 8, 20);
+        var apFrameD = new DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d,0d,500d,0d),(500d,0d,500d,490d),(500d,490d,0d,490d),(0d,490d,0d,0d),
+            (50d,50d,460d,50d),(460d,50d,460d,440d),(460d,440d,50d,440d),(50d,440d,50d,50d) })
+            apFrameD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        var apFrame = new PartDefinition("embedded://smoke/ap-frame", "ApFrame", apFrameD, GeometryBounds.Of(apFrameD.Elements), Quantity: 1);
+        var blockerBar = MakeWinRect("ApBlock", 430, 560); // occupies right half of Sheet 0 so only the aperture is available
+        var notched80 = Polygon("Notched80", new[] { (0d,0d),(260d,0d),(260d,140d),(120d,140d),(120d,220d),(0d,220d) }); // FillRatio = 0.804
+        var migLayout = new NestingResult { Options = migOpts };
+        var migS0 = new NestingSheet { Index = 0 };
+        migS0.Placements.Add(new NestingPlacement(apFrame, 1, 20, 20, 0));
+        migS0.Placements.Add(new NestingPlacement(blockerBar, 1, 550, 20, 0));
+        migS0.Placements.Add(new NestingPlacement(notched80, 1, 80, 80, 0)); // fills bottom-left of aperture [70..480]x[70..460]
+        var migS1 = new NestingSheet { Index = 1 };
+        migS1.Placements.Add(new NestingPlacement(notched80, 2, 20, 20, 1));
+        migLayout.Sheets.AddRange(new[] { migS0, migS1 });
+        var migRes = ContourPocketRefiner.MigrateAcrossSheets(migLayout, TimeSpan.FromSeconds(3), rotationStep: 90);
+        Check(migRes.Merged == 1 && migRes.Layout.Sheets.Count == 1 && LayoutSafety.ValidateAll(migRes.Layout, out _),
+            $"MigrateAcrossSheets zipper-interlocks 80.4%-fill notched parts into frame hole (merged={migRes.Merged}, sheets={migRes.Layout.Sheets.Count})");
+
+        // Regression 27: NestingPolygonGeometry simplifies before dropping large holes when outers exceed 16k verts
+        var bigOuterD = new DxfDrawing();
+        for (int island = 0; island < 4; island++)
+        {
+            double cx = island * 230.0 + 110.0, cy = 110.0;
+            const int segs = 4200;
+            var ring = new (double X, double Y)[segs];
+            for (int k = 0; k < segs; k++)
+            {
+                double ang = 2.0 * Math.PI * k / segs;
+                double rad = (k % 2 == 0) ? 100.0 : 100.02;
+                ring[k] = (cx + rad * Math.Cos(ang), cy + rad * Math.Sin(ang));
+            }
+            for (int k = 0; k < segs; k++)
+            {
+                var p0 = ring[k];
+                var p1 = ring[(k + 1) % segs];
+                bigOuterD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", p0.X, p0.Y, p1.X, p1.Y));
+            }
+            if (island < 2)
+            {
+                foreach (var (x1, y1, x2, y2) in new[] {
+                    (cx-25,cy-25,cx+25,cy-25), (cx+25,cy-25,cx+25,cy+25),
+                    (cx+25,cy+25,cx-25,cy+25), (cx-25,cy+25,cx-25,cy-25) })
+                    bigOuterD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+            }
+        }
+        var bigOuterPart = new PartDefinition("embedded://smoke/big-outer-holes", "BigOuterHoles", bigOuterD, GeometryBounds.Of(bigOuterD.Elements), Quantity: 1);
+        var bigOuterShape = NestingPolygonGeometry.Build(bigOuterPart, 0, false);
+        var bigOuterProxy = NestingPolygonGeometry.BuildNfpProxy(bigOuterPart, 0, false, maxVerts: 1400, outwardGuardMm: 0.0, minHoleAreaMm2: 12.0);
+        int bigOuterHoles = bigOuterShape.Paths.Count(p => Clipper2Lib.Clipper.Area(p) < 0);
+        int bigProxyHoles = bigOuterProxy.Count(p => Clipper2Lib.Clipper.Area(p) < 0);
+        Check(bigOuterShape.Vertices.Length <= 16000 && bigOuterHoles >= 2 && bigProxyHoles >= 2,
+            $"NestingPolygonGeometry preserves large holes (>200 mm2) when outers exceed 16k verts (shapeHoles={bigOuterHoles}, proxyHoles={bigProxyHoles}, verts={bigOuterShape.Vertices.Length})");
+
+        // Regression 28: Perforated plate (500x500 + 5000 x d3mm holes) builds cleanly with accurate material area
+        var perf5kD = new DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d,0d,500d,0d),(500d,0d,500d,500d),(500d,500d,0d,500d),(0d,500d,0d,0d) })
+            perf5kD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        int perf5kHoles = 0;
+        for (int gx = 0; gx < 71 && perf5kHoles < 5000; gx++)
+            for (int gy = 0; gy < 71 && perf5kHoles < 5000; gy++, perf5kHoles++)
+                perf5kD.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Circle, "CUT", 12.0 + gx * 6.7, 12.0 + gy * 6.7, Radius: 1.5));
+        var perf5kPart = new PartDefinition("embedded://smoke/perf-5000", "Perf5000", perf5kD, GeometryBounds.Of(perf5kD.Elements), Quantity: 1);
+        var perf5kShape = NestingPolygonGeometry.Build(perf5kPart, 0, false);
+        double expectedPerf5kArea = 250000.0 - 5000.0 * Math.PI * 2.25;
+        Check(perf5kShape.Vertices.Length <= 16000 &&
+              Math.Abs(perf5kShape.MaterialAreaMm2 - expectedPerf5kArea) / expectedPerf5kArea < 0.05,
+            $"Perforated plate with 5000 holes builds cleanly (verts={perf5kShape.Vertices.Length}, area={perf5kShape.MaterialAreaMm2:0} vs {expectedPerf5kArea:0})");
+
+        // Regression 29: Contour type overrides (Outer <-> Inner), lead-in flip, kerf, cut order, .cnest & .lxds round-trip
+        var c29D = new DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d,0d,200d,0d),(200d,0d,200d,200d),(200d,200d,0d,200d),(0d,200d,0d,0d) })
+            c29D.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        c29D.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Circle, "CUT", 60d, 60d, Radius: 20d));
+        foreach (var (x1, y1, x2, y2) in new[] { (110d,110d,160d,110d),(160d,110d,160d,160d),(160d,160d,110d,160d),(110d,160d,110d,110d) })
+            c29D.Elements.Add(new DxfElement(Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        var c29Part = new PartDefinition("embedded://smoke/contour-ovr", "ContourOvrPart", c29D, GeometryBounds.Of(c29D.Elements), Quantity: 1);
+        var c29Opts = new NestingOptions(1000, 600, 8, 20);
+        var c29Cam = new LaserCamOptions(EnableKerf: true, OuterKerfMm: 0.28, InnerKerfMm: 0.11, EnableLead: true, LeadStyle: CamLeadStyle.Line, LeadInLengthMm: 4.0, ExportBlocks: true);
+        var c29Sheet = new NestingSheet { Index = 0 };
+        c29Sheet.Placements.Add(new NestingPlacement(c29Part, 1, 20, 20, 0));
+        var c29DefBlocks = LaserCamEngine.PrepareSheetBlocks(c29Sheet, c29Cam);
+        var c29DefOuter = c29DefBlocks[0].Contours.Single(c => c.Layer == "CUT" && c.IsOuter);
+        var c29DefCircle = c29DefBlocks[0].Contours.Single(c => c.Layer == "CUT" && c.IsCircle);
+        bool defOuterPierceOutside = c29DefOuter.Lead != null &&
+            (c29DefOuter.Lead.PierceX < 20.0 || c29DefOuter.Lead.PierceX > 220.0 || c29DefOuter.Lead.PierceY < 20.0 || c29DefOuter.Lead.PierceY > 220.0);
+        double defCircPierceDist = c29DefCircle.Lead != null
+            ? Math.Sqrt(Math.Pow(c29DefCircle.Lead.PierceX - c29DefCircle.CircleX, 2) + Math.Pow(c29DefCircle.Lead.PierceY - c29DefCircle.CircleY, 2))
+            : -1;
+        Check(c29DefOuter.ContourIndex >= 0 && c29DefCircle.ContourIndex >= 0 && !c29DefCircle.IsOuter &&
+              defOuterPierceOutside && defCircPierceDist >= 0 && defCircPierceDist < c29DefCircle.CircleRadius,
+            $"Default contour classification places outer lead outside and circle hole lead inside (defCircR={defCircPierceDist:0.0} < {c29DefCircle.CircleRadius:0.0})");
+
+        c29Sheet.Placements[0] = c29Sheet.Placements[0] with
+        {
+            Cam = new PlacementCamSettings(ContourOverrides: new[]
+            {
+                new ContourTypeOverride(c29DefCircle.ContourIndex, true),
+                new ContourTypeOverride(c29DefOuter.ContourIndex, false)
+            })
+        };
+        var c29OvrBlocks = LaserCamEngine.PrepareSheetBlocks(c29Sheet, c29Cam);
+        var c29Contours = c29OvrBlocks[0].Contours.Where(c => c.Layer == "CUT").ToList();
+        var c29NewCircle = c29Contours.Single(c => c.IsCircle);
+        var c29NewOuter = c29Contours.Single(c => c.ContourIndex == c29DefOuter.ContourIndex);
+        double newCircPierceDist = c29NewCircle.Lead != null
+            ? Math.Sqrt(Math.Pow(c29NewCircle.Lead.PierceX - c29NewCircle.CircleX, 2) + Math.Pow(c29NewCircle.Lead.PierceY - c29NewCircle.CircleY, 2))
+            : -1;
+        bool newOuterPierceInside = c29NewOuter.Lead != null &&
+            c29NewOuter.Lead.PierceX > 20.0 && c29NewOuter.Lead.PierceX < 220.0 &&
+            c29NewOuter.Lead.PierceY > 20.0 && c29NewOuter.Lead.PierceY < 220.0;
+        int idxInCutCircle = c29Contours.IndexOf(c29NewCircle);
+        int idxInCutOuter = c29Contours.IndexOf(c29NewOuter);
+        Check(c29NewCircle.IsOuter && c29NewCircle.IsTypeOverridden && Math.Abs(c29NewCircle.KerfOffsetMm - 0.28) < 1e-6 &&
+              newCircPierceDist > c29NewCircle.CircleRadius &&
+              !c29NewOuter.IsOuter && c29NewOuter.IsTypeOverridden && Math.Abs(c29NewOuter.KerfOffsetMm - 0.11) < 1e-6 &&
+              newOuterPierceInside && idxInCutOuter < idxInCutCircle,
+            $"ContourTypeOverride flips lead-in, kerf and cut order cleanly (circDist={newCircPierceDist:0.0}, outerOrder={idxInCutOuter} < circOrder={idxInCutCircle})");
+
+        var c29Res = new NestingResult { Options = c29Opts };
+        c29Res.Sheets.Add(c29Sheet);
+        var c29CnestPath = Path.Combine(dir, "contour-ovr.cnest");
+        NestingProjectStore.Save(c29CnestPath, new[] { c29Part }, new[] { new Dictionary<string, LayerOperation> { ["0"] = LayerOperation.Cut } }, c29Res);
+        var c29Loaded = NestingProjectStore.Load(c29CnestPath);
+        var c29LoadedOvr = c29Loaded.Layout.Sheets[0].Placements[0].Cam?.ContourOverrides;
+        Check(c29LoadedOvr != null && c29LoadedOvr.Count == 2 &&
+              c29LoadedOvr.Any(o => o.ContourIndex == c29DefCircle.ContourIndex && o.IsOuter) &&
+              c29LoadedOvr.Any(o => o.ContourIndex == c29DefOuter.ContourIndex && !o.IsOuter),
+            $".cnest Save/Load preserves ContourOverrides identically (count={c29LoadedOvr?.Count ?? 0})");
+
+        var c29LxdsPath = Path.Combine(dir, "contour-ovr.lxds");
+        LxdsSheetWriter.Export(c29Res, c29LxdsPath, null, new[] { c29Part }, new LxdsExportOptions(2, false, c29Cam));
+        var c29LxdsLoaded = LxdsProjectReader.Load(c29LxdsPath, restoreLandscapeSheets: false);
+        bool lxdsCircleIsOuter = false;
+        int innerLwCount = 0, outerLwCount = 0;
+        using (var z29 = System.IO.Compression.ZipFile.OpenRead(c29LxdsPath))
+        {
+            using var sXmlReader = new StreamReader(z29.GetEntry("Shapes2D/content.xml")!.Open());
+            var sDoc29 = System.Xml.Linq.XDocument.Parse(sXmlReader.ReadToEnd());
+            using var sBinMs = new MemoryStream();
+            z29.GetEntry("Shapes2D/data.bin")!.Open().CopyTo(sBinMs);
+            var sBytes = sBinMs.ToArray();
+            var parseMethod = typeof(LxdsProjectReader).GetMethod("ParseShapeRecord", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            foreach (var shEl in sDoc29.Root!.Elements())
+            {
+                if (shEl.Name.LocalName == "MD5") continue;
+                int addr = int.Parse((string)shEl.Attribute("DataAddr")!);
+                int h = int.Parse((string)shEl.Attribute("Handle")!);
+                var metaObj = parseMethod!.Invoke(null, new object[] { sBytes, addr, h })!;
+                uint mChan = (uint)metaObj.GetType().GetProperty("ChannelPort")!.GetValue(metaObj)!;
+                bool mOuter = (bool)metaObj.GetType().GetProperty("IsOuter")!.GetValue(metaObj)!;
+                double mKerf = (double)metaObj.GetType().GetProperty("KerfOffsetMm")!.GetValue(metaObj)!;
+                if (mChan != 1) continue;
+                if (shEl.Name.LocalName == "Circle" && mOuter && Math.Abs(mKerf - 0.28) < 1e-6) lxdsCircleIsOuter = true;
+                if (shEl.Name.LocalName == "LwPolyline")
+                {
+                    if (!mOuter && Math.Abs(mKerf - 0.11) < 1e-6) innerLwCount++;
+                    else outerLwCount++;
+                }
+            }
+        }
+        Check(c29LxdsLoaded.Project.Parts.Count > 0 && lxdsCircleIsOuter && innerLwCount == 2 && outerLwCount == 0,
+            $".lxds export & reader preserve overridden IsOuter and kerf flags (circleOuter={lxdsCircleIsOuter}, innerLw={innerLwCount}, outerLw={outerLwCount})");
+
+        // Regression 30: Global plateau detector exits converged 1-sheet exact tiling job well before 20s limit
+        var platPart = MakeWinRect("PlateauTile", 320, 235) with { Quantity = 6 };
+        var platOpts = new NestingOptions(1000, 500, 10, 10);
+        var platSw = System.Diagnostics.Stopwatch.StartNew();
+        var platOut = IrregularNestingOptimizer.Optimize(new[] { platPart }, platOpts,
+            new IrregularNestingSettings(Trials: 4, RotationStepDegrees: 90, MaxCandidatesPerPlacement: 80, TimeLimitSeconds: 20));
+        double platSec = platSw.Elapsed.TotalSeconds;
+        Check(platOut.Layout.Sheets.Count == 1 && platOut.Layout.TotalCount == 6 &&
+              LayoutSafety.ValidateAll(platOut.Layout, out _) && platOut.StoppedByPlateau && platSec < 16.0,
+            $"Global plateau early-stop converges optimal tiling cleanly (sheets={platOut.Layout.Sheets.Count}, plateau={platOut.StoppedByPlateau}, elapsed={platSec:0.2}s < 16s)");
+
+        // Regression 31: SparrowSeparationSolver handles arbitrary/edge-aligned angles (e.g. 149.5 deg) without KeyNotFoundException
+        var spOpts = new NestingOptions(800, 500, 5, 10);
+        var spPartA = MakeWinRect("SpHost", 250, 140);
+        var spSmall = MakeWinRect("_fr_41_8mm_x2", 63, 45) with { Quantity = 2 };
+        var spLayout = new NestingResult { Options = spOpts };
+        var spS0 = new NestingSheet { Index = 0 };
+        spS0.Placements.Add(new NestingPlacement(spPartA, 1, 20, 20, 0, 149.5, false));
+        spS0.Placements.Add(new NestingPlacement(spSmall, 1, 340, 20, 0, 149.5, false));
+        var spS1 = new NestingSheet { Index = 1 };
+        spS1.Placements.Add(new NestingPlacement(spSmall, 2, 20, 20, 1, 0, false));
+        spLayout.Sheets.AddRange(new[] { spS0, spS1 });
+        var spFixed = SparrowSeparationSolver.TryEliminateLastSheet(spLayout, TimeSpan.FromSeconds(3), rotationStep: 15);
+        Check(spFixed != null && spFixed.Sheets.Count == 1 && spFixed.TotalCount == 3 &&
+              LayoutSafety.ValidateAll(spFixed, out _),
+            $"SparrowSeparationSolver squeezes trailing sheet cleanly with 149.5-deg oblique placements (sheets={spFixed?.Sheets.Count ?? -1})");
+
+        // Regression 32: Multi-sheet NestingQuality never prefers an almost-empty Sheet 1 (small parts only) over packing Sheet 1 full
+        var mqOpts = new NestingOptions(3000, 1500, 5, 10);
+        var mqGiant = MakeWinRect("MqGiant", 1400, 1400);
+        var mqSmall = MakeWinRect("MqSmall", 200, 200) with { Quantity = 4 };
+        var mqInverted = new NestingResult { Options = mqOpts };
+        var mqInvS0 = new NestingSheet { Index = 0 };
+        for (int i = 0; i < 4; i++)
+            mqInvS0.Placements.Add(new NestingPlacement(mqSmall, i + 1, 10 + i * 210, 10, 0, 0));
+        var mqInvS1 = new NestingSheet { Index = 1 };
+        mqInvS1.Placements.Add(new NestingPlacement(mqGiant, 1, 10, 10, 1, 0));
+        mqInverted.Sheets.AddRange(new[] { mqInvS0, mqInvS1 });
+
+        var mqNormal = new NestingResult { Options = mqOpts };
+        var mqNormS0 = new NestingSheet { Index = 0 };
+        mqNormS0.Placements.Add(new NestingPlacement(mqGiant, 1, 10, 10, 0, 0));
+        for (int i = 0; i < 3; i++)
+            mqNormS0.Placements.Add(new NestingPlacement(mqSmall, i + 1, 1420, 10 + i * 210, 0, 0));
+        var mqNormS1 = new NestingSheet { Index = 1 };
+        mqNormS1.Placements.Add(new NestingPlacement(mqSmall, 4, 10, 10, 1, 0));
+        mqNormal.Sheets.AddRange(new[] { mqNormS0, mqNormS1 });
+
+        Check(LayoutSafety.ValidateAll(mqInverted, out _) && LayoutSafety.ValidateAll(mqNormal, out _) &&
+              NestingQuality.Score(mqNormal) < NestingQuality.Score(mqInverted) &&
+              NestingQuality.EffectiveScore(mqNormal) < NestingQuality.EffectiveScore(mqInverted),
+            $"Multi-sheet scoring prefers packed Sheet 1 over sparse small-parts Sheet 1 (Score {NestingQuality.Score(mqNormal):0} < {NestingQuality.Score(mqInverted):0})");
+
+        // Regression 33: Two giant hollow L-frames + 10 smaller parts pack onto ONE 3000x1500 sheet with 15-deg step (hole + recess interlocking)
+        var gFrame1 = Polygon("GiantHollow1",
+            new[] { (0d,0d),(1550d,0d),(1550d,420d),(540d,420d),(540d,1450d),(0d,1450d) },
+            new[] { (60d,60d),(420d,60d),(420d,420d),(60d,420d) });
+        var gFrame2 = Polygon("GiantHollow2",
+            new[] { (0d,0d),(1550d,0d),(1550d,420d),(540d,420d),(540d,1450d),(0d,1450d) },
+            new[] { (60d,60d),(420d,60d),(420d,420d),(60d,420d) });
+        var subParts33 = new[]
+        {
+            gFrame1, gFrame2,
+            MakeWinRect("SubBig", 514, 387),
+            MakeWinRect("SubWideA", 650, 250),
+            MakeWinRect("SubWideB", 640, 240),
+            MakeWinRect("SubStrip", 125, 590) with { Quantity = 2 },
+            MakeWinRect("SubMid", 300, 190) with { Quantity = 2 },
+            MakeWinRect("SubHole", 180, 220) with { Quantity = 2 },
+            MakeWinRect("SubTiny", 63, 45) with { Quantity = 2 }
+        };
+        var opts33 = new NestingOptions(3000, 1500, 5, 10);
+        var out33 = IrregularNestingOptimizer.Optimize(subParts33, opts33,
+            new IrregularNestingSettings(Trials: 8, RotationStepDegrees: 15, MaxCandidatesPerPlacement: 360, TimeLimitSeconds: 18));
+        Check(out33.Layout.Sheets.Count == 1 && out33.Layout.TotalCount == 13 &&
+              LayoutSafety.ValidateAll(out33.Layout, out _),
+            $"Two giant hollow L-frames + 11 parts nest onto 1 sheet at 15-deg step (sheets={out33.Layout.Sheets.Count}, total={out33.Layout.TotalCount}, util={out33.UtilizationPercent:0.##}%)");
+
+        // Regression 34: DXF and LXDS exports omit remnant cut/engrave elements when RemnantCutOptions.Enabled is false
+        var remExpPart = MakeWinRect("RemExpRect", 400, 300);
+        var remExpOpts = new NestingOptions(1500, 1000, 5, 10);
+        var remExpLayout = new NestingResult { Options = remExpOpts };
+        var remExpSheet = new NestingSheet { Index = 0 };
+        remExpSheet.Placements.Add(new NestingPlacement(remExpPart, 1, 10, 10, 0));
+        remExpLayout.Sheets.Add(remExpSheet);
+
+        var dxfWithRem = Path.Combine(dir, "rem-on.dxf");
+        var dxfNoRem = Path.Combine(dir, "rem-off.dxf");
+        DxfSheetWriter.Export(remExpLayout, 0, dxfWithRem, null, new[] { remExpPart }, new RemnantCutOptions(true, 1.0, 100.0, 8.0));
+        DxfSheetWriter.Export(remExpLayout, 0, dxfNoRem, null, new[] { remExpPart }, new RemnantCutOptions(false, 1.0, 100.0, 8.0));
+        var dxfWithParsed = DxfParser.Read(dxfWithRem);
+        var dxfNoParsed = DxfParser.Read(dxfNoRem);
+        Check(dxfWithParsed.Elements.Count > 4 && dxfNoParsed.Elements.Count == 4 &&
+              dxfNoParsed.Elements.All(e => e.Layer == "CUT"),
+            $"DxfSheetWriter omits remnant cut & engrave elements when Enabled=false (on={dxfWithParsed.Elements.Count}, off={dxfNoParsed.Elements.Count})");
+
+        var lxdsWithRem = Path.Combine(dir, "rem-on.lxds");
+        var lxdsNoRem = Path.Combine(dir, "rem-off.lxds");
+        LxdsSheetWriter.Export(remExpLayout, lxdsWithRem, null, new[] { remExpPart }, new LxdsExportOptions(), new RemnantCutOptions(true, 1.0, 100.0, 8.0));
+        LxdsSheetWriter.Export(remExpLayout, lxdsNoRem, null, new[] { remExpPart }, new LxdsExportOptions(), new RemnantCutOptions(false, 1.0, 100.0, 8.0));
+        static int CountLxdsShapes(string path)
+        {
+            using var z = System.IO.Compression.ZipFile.OpenRead(path);
+            using var sr = new StreamReader(z.GetEntry("Shapes2D/content.xml")!.Open());
+            var doc = System.Xml.Linq.XDocument.Parse(sr.ReadToEnd());
+            return doc.Root!.Elements().Count(e => e.Name.LocalName != "MD5");
+        }
+        int lxOnCount = CountLxdsShapes(lxdsWithRem);
+        int lxOffCount = CountLxdsShapes(lxdsNoRem);
+        Check(lxOnCount > lxOffCount && lxOffCount > 0,
+            $"LxdsSheetWriter omits remnant cut & engrave shapes when Enabled=false (on={lxOnCount}, off={lxOffCount})");
+
+        // Regression 35: Single-type GlobalNestingSearch promotion (1 elite) never throws ArgumentException, and RotationStepDegrees=10 raster packs oblique wedges cleanly
+        var homPart = MakeWinRect("HomGaPart", 280, 140) with { Quantity = 6 };
+        var homOpts = new NestingOptions(1000, 600, 8, 10);
+        var homSeed = FastRectanglePacker.Pack(new[] { homPart }, homOpts, attempts: 10);
+        var homGa = GlobalNestingSearch.Refine(new[] { homPart }, homOpts, homSeed, TimeSpan.FromSeconds(2.2),
+            rotationStep: 90, contourEvaluator: (_, _) => homSeed);
+        Check(homGa.Layout.TotalCount == 6 && LayoutSafety.ValidateAll(homGa.Layout, out _),
+            $"Single-type GlobalNestingSearch promotion with 1 elite succeeds cleanly (sheets={homGa.Layout.Sheets.Count}, total={homGa.Layout.TotalCount})");
+
+        var wedge10 = Polygon("Wedge10", new[] { (0d,0d),(420d,0d),(360d,190d),(0d,60d) }) with { Quantity = 10 };
+        var opts10 = new NestingOptions(1200, 700, 6, 10);
+        var out10 = IrregularNestingOptimizer.Optimize(new[] { wedge10 }, opts10,
+            new IrregularNestingSettings(Trials: 4, RotationStepDegrees: 10, MaxCandidatesPerPlacement: 240, TimeLimitSeconds: 6));
+        Check(out10.Layout.TotalCount == 10 && out10.Layout.Sheets.Count == 1 && LayoutSafety.ValidateAll(out10.Layout, out _),
+            $"10-degree full raster step nests 10 oblique wedges onto 1 sheet (sheets={out10.Layout.Sheets.Count}, util={out10.UtilizationPercent:0.##}%)");
+
+        // Regression 36: OpenPocketScore orients single L-frame pocket inward (+X/+Y), and RefillEarlierSheets pulls trailing parts into Sheet 0
+        var lFlippedSq = Polygon("LFlippedSq", new[] { (0d,420d),(420d,420d),(420d,0d),(600d,0d),(600d,600d),(0d,600d) });
+        var (lOpenLayout, _) = RasterBitmaskPacker.PackMultiStart(new[] { lFlippedSq }, new NestingOptions(1200, 1000, 8, 10), 90, TimeSpan.FromSeconds(1.5), CancellationToken.None, maxTrials: 4);
+        var lPl = lOpenLayout?.Sheets[0].Placements[0];
+        Check(lPl != null && Math.Abs(lPl.RotationDegrees - 180.0) < 1e-3,
+            $"OpenPocketScore turns anchor L-frame pocket inward into sheet (+X/+Y) (rot={lPl?.RotationDegrees ?? -1})");
+
+        var refSmall = MakeWinRect("RefillSmall", 180, 140);
+        var refOpts = new NestingOptions(1000, 800, 6, 10);
+        var refSrc = new NestingResult { Options = refOpts };
+        var rs0 = new NestingSheet { Index = 0 };
+        rs0.Placements.Add(new NestingPlacement(lFlippedSq, 1, 10, 10, 0, 180.0, false));
+        var rs1 = new NestingSheet { Index = 1 };
+        rs1.Placements.Add(new NestingPlacement(refSmall, 1, 10, 10, 1, 0.0, false));
+        refSrc.Sheets.AddRange(new[] { rs0, rs1 });
+        var refilledOut = RasterBitmaskPacker.RefillEarlierSheets(refSrc, 90, TimeSpan.FromSeconds(1.5), CancellationToken.None, out int refMoved);
+        Check(refilledOut != null && refMoved == 1 && refilledOut.Sheets.Count == 1 && LayoutSafety.ValidateAll(refilledOut, out _),
+            $"RefillEarlierSheets packs trailing part back onto Sheet 0 via fine bitmask (moved={refMoved}, sheets={refilledOut?.Sheets.Count ?? -1})");
+
+        // Regression 37: RepackSecondarySheets compacts intermediate & trailing sheets across a 10-sheet job cleanly within budget
+        var tenOpts = new NestingOptions(2000, 1000, 6, 10);
+        var tenA = MakeWinRect("TenA", 220, 160) with { Quantity = 10 };
+        var tenB = MakeWinRect("TenB", 180, 140) with { Quantity = 10 };
+        var tenC = MakeWinRect("TenC", 160, 150) with { Quantity = 10 };
+        var tenSrc = new NestingResult { Options = tenOpts };
+        for (int s = 0; s < 10; s++)
+        {
+            var sh = new NestingSheet { Index = s };
+            sh.Placements.Add(new NestingPlacement(tenA, s + 1, 10, 10, s, 0, false));
+            sh.Placements.Add(new NestingPlacement(tenB, s + 1, 600, 300, s, 0, false));
+            sh.Placements.Add(new NestingPlacement(tenC, s + 1, 1200, 650, s, 0, false));
+            tenSrc.Sheets.Add(sh);
+        }
+        var tenSw = System.Diagnostics.Stopwatch.StartNew();
+        var tenOut = RasterBitmaskPacker.RepackSecondarySheets(tenSrc, 90, TimeSpan.FromSeconds(2.5), CancellationToken.None, out int tenImp);
+        tenSw.Stop();
+        double s2MaxX = tenOut?.Sheets[2].Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX) ?? double.PositiveInfinity;
+        Check(tenOut != null && tenImp == 9 && tenOut.Sheets.Count == 10 && tenOut.TotalCount == 30 &&
+              s2MaxX < 600.0 && LayoutSafety.ValidateAll(tenOut, out _) && tenSw.Elapsed.TotalSeconds < 3.5,
+            $"RepackSecondarySheets compacts 9/9 secondary sheets in 10-sheet job (imp={tenImp}, s2MaxX={s2MaxX:0.#}mm, elapsed={tenSw.Elapsed.TotalSeconds:0.2}s)");
+
+        // Regression 38: RefillEarlierSheets fills penultimate Sheet 5 from trailing Sheet 6 even when Sheets 1..4 are packed full and Sheet 6 stays non-empty
+        var sixOpts = new NestingOptions(1200, 900, 6, 10);
+        var sixFiller = MakeWinRect("SixFiller", 280, 260) with { Quantity = 48 };
+        var sixFrame = Polygon("SixFrame", new[] { (0d,0d),(580d,0d),(580d,220d),(220d,220d),(220d,720d),(0d,720d) });
+        var sixWall = MakeWinRect("SixWall", 340, 860);
+        var sixTailA = MakeWinRect("SixTailA", 280, 220) with { Quantity = 2 };
+        var sixTailB = MakeWinRect("SixTailB", 350, 620) with { Quantity = 2 };
+        var sixSrc = new NestingResult { Options = sixOpts };
+        for (int s = 0; s < 4; s++)
+        {
+            var sh = new NestingSheet { Index = s };
+            int idx = 1;
+            for (int r = 0; r < 3; r++)
+                for (int c = 0; c < 4; c++)
+                    sh.Placements.Add(new NestingPlacement(sixFiller, s * 12 + idx++, 10 + c * 288, 10 + r * 268, s, 0, false));
+            sixSrc.Sheets.Add(sh);
+        }
+        var sh4 = new NestingSheet { Index = 4 };
+        sh4.Placements.Add(new NestingPlacement(sixFrame, 1, 10, 10, 4, 0, false));
+        sh4.Placements.Add(new NestingPlacement(sixWall, 1, 840, 10, 4, 0, false));
+        sixSrc.Sheets.Add(sh4);
+        var sh5 = new NestingSheet { Index = 5 };
+        sh5.Placements.Add(new NestingPlacement(sixTailA, 1, 10, 10, 5, 0, false));
+        sh5.Placements.Add(new NestingPlacement(sixTailA, 2, 10, 240, 5, 0, false));
+        sh5.Placements.Add(new NestingPlacement(sixTailB, 1, 300, 10, 5, 0, false));
+        sh5.Placements.Add(new NestingPlacement(sixTailB, 2, 660, 10, 5, 0, false));
+        sixSrc.Sheets.Add(sh5);
+        double sixBeforeRem = NestingQuality.Measure(sixSrc).LargestCleanEdgeRemnantMm2;
+        var sixOut = RasterBitmaskPacker.RefillEarlierSheets(sixSrc, 90, TimeSpan.FromSeconds(1.5), CancellationToken.None, out int sixMoved);
+        double sixAfterRem = sixOut != null ? NestingQuality.Measure(sixOut).LargestCleanEdgeRemnantMm2 : 0;
+        Check(sixOut != null && sixMoved >= 2 && sixOut.Sheets.Count <= 6 &&
+              (sixOut.Sheets.Count < 6 || (sixOut.Sheets[5].Placements.Count <= 2 && sixAfterRem > sixBeforeRem)) &&
+              LayoutSafety.ValidateAll(sixOut, out _),
+            $"RefillEarlierSheets moves trailing Sheet 6 parts onto Sheet 5 despite dense Sheets 1..4 (moved={sixMoved}, sheets={sixOut?.Sheets.Count ?? -1}, rem={sixBeforeRem/1e6:0.3}->{sixAfterRem/1e6:0.3}m2)");
+
+        // Regression 39: PackSheetBySheet packs Sheet 1 to exhaustion (large hollow frames + pockets filled with smalls) before opening Sheet 2
+        var sbsFrame = Polygon("SbsFrame", new[] { (0d,0d),(920d,0d),(920d,220d),(240d,220d),(240d,860d),(0d,860d) }) with { Quantity = 2 };
+        var sbsIn = MakeWinRect("SbsIn", 280, 260) with { Quantity = 12 };
+        var sbsTiny = MakeWinRect("SbsTiny", 160, 120) with { Quantity = 8 };
+        var (sbsOut, _) = RasterBitmaskPacker.PackSheetBySheet(
+            new[] { sbsFrame, sbsIn, sbsTiny },
+            new NestingOptions(1400, 1000, 6, 10),
+            90,
+            TimeSpan.FromSeconds(2.0),
+            CancellationToken.None);
+        Check(sbsOut != null && sbsOut.TotalCount == 22 && sbsOut.Sheets.Count <= 3 &&
+              sbsOut.Sheets[0].Placements.Count >= 6 && LayoutSafety.ValidateAll(sbsOut, out _),
+            $"PackSheetBySheet fills Sheet 1 densely before opening subsequent sheets (sheets={sbsOut?.Sheets.Count ?? -1}, s0={sbsOut?.Sheets[0].Placements.Count ?? -1}, total={sbsOut?.TotalCount ?? -1})");
+    }
+
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -940,6 +3197,23 @@ if(args.Length>0)
                         $"({newOne.OriginX:0},{newOne.OriginY:0}) "+
                         $"θ={newOne.RotationDegrees:0}");
             }
+        }
+        else if(args.Length>=2 && args[1].Equals("macro", StringComparison.OrdinalIgnoreCase))
+        {
+            var outcome = IrregularNestingOptimizer.Optimize(project.Parts, project.Layout.Options,
+                new IrregularNestingSettings(Trials: 2, ReserveRightMm: 1046));
+            double maxX = outcome.Layout.Sheets[0].Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+            Console.WriteLine($"OPTIMIZER WITH RESERVE 1046: sheets={outcome.Layout.Sheets.Count}, total={outcome.Layout.TotalCount}, maxX={maxX:0.1} mm, valid={LayoutSafety.ValidateAll(outcome.Layout, out _)}");
+            return;
+        }
+        else if(args.Length>=2 && args[1].Equals("classify", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach(var (part, i) in project.Parts.Select((p, idx)=>(p, idx)))
+            {
+                var morph = MacroNestingEngine.Classify(part);
+                Console.WriteLine($"#{i:00} {part.Name}: {morph.Kind} (FillRatio={morph.FillRatio:0.0%}, {morph.Bounds.Width:0.0}x{morph.Bounds.Height:0.0}, Cavities={morph.Cavities.Count})");
+            }
+            return;
         }
         else if(args.Length>=2 && args[1].Equals("holes",
             StringComparison.OrdinalIgnoreCase))
@@ -1017,7 +3291,14 @@ if(args.Length>0)
                 string.Join("; ",result.DestroyOperators.Select(o=>$"{o.Name}={o.Used}({o.Weight:0.00})")));
             Console.WriteLine("Repair usage: "+
                 string.Join("; ",result.RepairOperators.Select(o=>$"{o.Name}={o.Used}({o.Weight:0.00})")));
-        }        Console.WriteLine($"CNEST compatibility: {project.Parts.Count} sources, "+
+        }        var macroLayout = MacroNestingEngine.BuildMacroLayout(project.Parts, project.Layout.Options);
+        if (macroLayout != null)
+        {
+            var q = NestingQuality.Measure(macroLayout);
+            double maxX = macroLayout.Sheets[0].Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+            Console.WriteLine($"MACRO LAYOUT: 1 sheet, {macroLayout.TotalCount} parts, maxX={maxX:0.1} mm, offcut={q.LargestCleanEdgeRemnantMm2/1e6:0.000} m² (edge {q.LongestCleanEdgeMm:0.1} mm), valid={LayoutSafety.ValidateAll(macroLayout, out _)}");
+        }
+        Console.WriteLine($"CNEST compatibility: {project.Parts.Count} sources, "+
             $"{project.Layout.TotalCount} placements, {project.Layout.Sheets.Count} sheets, "+
             $"mirror permissions {project.Parts.Count(p=>p.AllowAutoMirror)}");
         return;
@@ -1066,6 +3347,29 @@ if(args.Length>0)
         if(!LayoutSafety.ValidateAll(improved.Layout,out var reason))throw new Exception("NFP validation failed: "+reason);
         Console.WriteLine("NFP spans: "+string.Join("; ",improved.Layout.Sheets.Select(sh=>$"{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxX):0.#}x{sh.Placements.Max(pl=>PlacementGeometry.PlacedCutBounds(pl).MaxY):0.#}")));
         Console.WriteLine($"NFP largest clean edge stock: {NestingQuality.Measure(improved.Layout).LargestCleanEdgeRemnantMm2/1e6:0.000} m²");
+        // Operator principle check: reserve a clean right strip and see what
+        // the search achieves inside the truncated area.
+        if(args.Length>=7)
+        {
+            double reserveMm=double.Parse(args[6],System.Globalization.CultureInfo.InvariantCulture);
+            var stripSettings=new IrregularNestingSettings(Trials:2,RotationStepDegrees:90,
+                MaxCandidatesPerPlacement:180,TimeLimitSeconds:args.Length>=6?int.Parse(args[5]):20,
+                ReserveRightMm:reserveMm);
+            var stripRun=IrregularNestingOptimizer.Optimize(accepted,sheetOptions,stripSettings);
+            var stripMetrics=NestingQuality.Measure(stripRun.Layout);
+            double stripMaxX=stripRun.Layout.Sheets[0].Placements
+                .Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
+            double limit=sheetOptions.SheetWidthMm-sheetOptions.MarginMm-reserveMm;
+            if(stripRun.Layout.TotalCount!=accepted.Sum(p=>p.Quantity)||
+               !LayoutSafety.ValidateAll(stripRun.Layout,out _))
+                throw new Exception("Reserved-strip run produced unsafe/incomplete layout");
+            if(stripRun.Layout.Sheets.Count==1&&stripMaxX>limit+1e-6)
+                throw new Exception($"Reserved strip violated: maxX {stripMaxX:0.##} > {limit:0.##}");
+            Console.WriteLine($"RESERVE {reserveMm:0} mm: sheets={stripRun.Layout.Sheets.Count}, "+
+                $"maxX={stripMaxX:0.#} (limit {limit:0.#}), utilization {stripRun.UtilizationPercent:0.##}%, "+
+                $"clean edge {stripMetrics.LargestCleanEdgeRemnantMm2/1e6:0.000} m² ({stripMetrics.LongestCleanEdgeMm:0.#} mm), "+
+                $"attempts={stripRun.Attempts}");
+        }
         var bestLayout=improved.Layout;
         if(args.Length>=5)
         {

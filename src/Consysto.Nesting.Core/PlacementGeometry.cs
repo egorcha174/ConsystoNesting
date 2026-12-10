@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Consysto.FlatPattern.Geometry;
 
 namespace Consysto.Nesting.Core;
@@ -7,6 +9,71 @@ namespace Consysto.Nesting.Core;
 /// Angles are degrees counter-clockwise; geometry is never simplified for export.</summary>
 public static class PlacementGeometry
 {
+    private readonly record struct Pt(double X, double Y);
+
+    private sealed class PartBoundsCache
+    {
+        public readonly Pt[] LineHull;
+        public readonly DxfElement[] Curves;
+        public readonly bool Empty;
+        public readonly ConcurrentDictionary<(long Angle10000, bool Mirrored), Bounds2D> Rotated = new();
+
+        public PartBoundsCache(PartDefinition part)
+        {
+            var pts = new List<Pt>();
+            var curves = new List<DxfElement>();
+            foreach (var e in part.Geometry.Elements)
+            {
+                if (e.Layer != "CUT") continue;
+                if (e.Kind == ElementKind.Line)
+                {
+                    pts.Add(new Pt(e.X, e.Y));
+                    pts.Add(new Pt(e.X2, e.Y2));
+                }
+                else
+                {
+                    curves.Add(e);
+                }
+            }
+            Curves = curves.ToArray();
+            LineHull = pts.Count > 0 ? BuildConvexHull(pts) : Array.Empty<Pt>();
+            Empty = LineHull.Length == 0 && Curves.Length == 0;
+        }
+
+        private static Pt[] BuildConvexHull(List<Pt> raw)
+        {
+            raw.Sort((a, b) => a.X != b.X ? a.X.CompareTo(b.X) : a.Y.CompareTo(b.Y));
+            var unique = new List<Pt>(raw.Count);
+            for (int i = 0; i < raw.Count; i++)
+            {
+                if (unique.Count == 0 || raw[i].X != unique[^1].X || raw[i].Y != unique[^1].Y)
+                    unique.Add(raw[i]);
+            }
+            if (unique.Count <= 2) return unique.ToArray();
+
+            static double Cross(Pt o, Pt a, Pt b) => (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+            var hull = new List<Pt>(unique.Count + 1);
+            foreach (var p in unique)
+            {
+                while (hull.Count >= 2 && Cross(hull[^2], hull[^1], p) <= 0)
+                    hull.RemoveAt(hull.Count - 1);
+                hull.Add(p);
+            }
+            int lowerCount = hull.Count + 1;
+            for (int i = unique.Count - 2; i >= 0; i--)
+            {
+                var p = unique[i];
+                while (hull.Count >= lowerCount && Cross(hull[^2], hull[^1], p) <= 0)
+                    hull.RemoveAt(hull.Count - 1);
+                hull.Add(p);
+            }
+            if (hull.Count > 1) hull.RemoveAt(hull.Count - 1);
+            return hull.ToArray();
+        }
+    }
+
+    private static readonly ConditionalWeakTable<PartDefinition, PartBoundsCache> BoundsCaches = new();
+
     public static double Normalize(double degrees) => ((degrees % 360) + 360) % 360;
 
     public static DxfElement Rotate(DxfElement e, double degrees)
@@ -36,8 +103,43 @@ public static class PlacementGeometry
     public static DxfElement Transform(DxfElement e,double angle,bool mirror) =>
         Rotate(mirror ? Mirror(e) : e, angle);
 
-    public static Bounds2D RotatedCutBounds(PartDefinition part,double angle,bool mirrored=false) =>
-        GeometryBounds.Of(part.Geometry.Elements.Where(e=>e.Layer=="CUT").Select(e=>Transform(e,angle,mirrored)));
+    public static Bounds2D RotatedCutBounds(PartDefinition part, double angle, bool mirrored = false)
+    {
+        if (!double.IsFinite(angle)) throw new ArgumentOutOfRangeException(nameof(angle));
+        double normAngle = Normalize(angle);
+        long angleKey = (long)Math.Round(normAngle * 10000);
+        var cache = BoundsCaches.GetValue(part, static p => new PartBoundsCache(p));
+        if (cache.Empty)
+            throw new InvalidDataException("Нет геометрии.");
+        return cache.Rotated.GetOrAdd((angleKey, mirrored), _ =>
+        {
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            if (cache.LineHull.Length > 0)
+            {
+                double rad = normAngle * Math.PI / 180d, cos = Math.Cos(rad), sin = Math.Sin(rad);
+                foreach (var p in cache.LineHull)
+                {
+                    double px = mirrored ? -p.X : p.X;
+                    double rx = px * cos - p.Y * sin;
+                    double ry = px * sin + p.Y * cos;
+                    if (rx < minX) minX = rx;
+                    if (ry < minY) minY = ry;
+                    if (rx > maxX) maxX = rx;
+                    if (ry > maxY) maxY = ry;
+                }
+            }
+            if (cache.Curves.Length > 0)
+            {
+                var cb = GeometryBounds.Of(cache.Curves.Select(e => Transform(e, normAngle, mirrored)));
+                minX = Math.Min(minX, cb.MinX);
+                minY = Math.Min(minY, cb.MinY);
+                maxX = Math.Max(maxX, cb.MaxX);
+                maxY = Math.Max(maxY, cb.MaxY);
+            }
+            return new Bounds2D(minX, minY, maxX, maxY);
+        });
+    }
 
     public static IEnumerable<DxfElement> OnSheet(NestingPlacement placement)
     {

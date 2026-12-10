@@ -30,9 +30,10 @@ public static class CadDiscovery
             var found = products.Where(name => spec.nameFragments.Any(fragment =>
                 name.Contains(fragment, StringComparison.OrdinalIgnoreCase)))
                 .Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
-            var status = registered ? "COM API зарегистрирован; адаптер ещё не проверен" :
-                found.Length>0 ? "CAD установлен; COM API не найден" : "Не обнаружен";
-            return new CadInstallation(spec.vendor,spec.progId,registered,found,status);
+            var status = registered ? CoreLoc.T("COM API зарегистрирован; адаптер ещё не проверен", "COM API registered; adapter not yet verified") :
+                found.Length>0 ? CoreLoc.T("CAD установлен; COM API не найден", "CAD installed; COM API not found") : CoreLoc.T("Не обнаружен", "Not detected");
+            var vendor = spec.vendor == "КОМПАС-3D" ? CoreLoc.T("КОМПАС-3D", "KOMPAS-3D") : spec.vendor;
+            return new CadInstallation(vendor,spec.progId,registered,found,status);
         }).ToArray();
     }
     private static IReadOnlyList<string> InstalledProducts()

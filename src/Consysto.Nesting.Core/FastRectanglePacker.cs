@@ -24,7 +24,7 @@ public static class FastRectanglePacker
     private readonly record struct Fit(R Reserved,double Angle,double Score);
 
     public static NestingResult Pack(IEnumerable<PartDefinition> definitions,
-        NestingOptions options,int attempts=80)
+        NestingOptions options,int attempts=80,CancellationToken cancellationToken=default)
     {
         if(attempts is <1 or >500)throw new ArgumentOutOfRangeException(nameof(attempts));
         var parts=definitions.SelectMany(p=>Enumerable.Range(1,p.Quantity)
@@ -37,10 +37,10 @@ public static class FastRectanglePacker
         var usableH=options.SheetHeightMm-2*options.MarginMm+options.GapMm;
         if(usableW<=0||usableH<=0||options.GapMm<0)
             throw new ArgumentException("Invalid sheet options");
-        NestingResult? best=null;
-        double bestScore=double.PositiveInfinity;
+        var topCandidates=new List<(double Score,NestingResult Layout)>(8);
         for(int run=0;run<attempts;run++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var random=new Random(25613+run*4537);
             IEnumerable<Entry> ordered= (run%7) switch
             {
@@ -57,6 +57,7 @@ public static class FastRectanglePacker
             var spaces=new List<Space>();
             foreach(var item in ordered)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 bool placed=false;
                 for(int i=0;i<=spaces.Count;i++)
                 {
@@ -101,18 +102,33 @@ public static class FastRectanglePacker
             }
             var layout=new NestingResult{Options=options};
             layout.Sheets.AddRange(spaces.Select(s=>s.Sheet));
-            if(!LayoutSafety.ValidateAll(layout,out _))continue;
-            double score=NestingQuality.Score(layout);
-            if(score<bestScore){best=layout;bestScore=score;}
-            // Keep exploring: a feasible one-sheet result can still leave a poor remnant.
+            double fastScore=NestingQuality.Score(layout);
+            topCandidates.Add((fastScore,layout));
         }
-        return best??throw new InvalidOperationException("Safe MaxRects layout not found.");
+        foreach(var cand in topCandidates.OrderBy(c=>c.Score).Take(12))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if(LayoutSafety.ValidateAll(cand.Layout,out _))
+                return cand.Layout;
+        }
+        foreach(var cand in topCandidates.OrderBy(c=>c.Score).Skip(12))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if(LayoutSafety.ValidateAll(cand.Layout,out _))
+                return cand.Layout;
+        }
+        throw new InvalidOperationException("Safe MaxRects layout not found.");
     }
 
-    /// <summary>A single deterministic packing trial. Gene order and chosen
-    /// right-angle orientation are inherited from the global search. Infeasible
+    /// <summary>A single deterministic packing trial. Gene order, angle and
+    /// permitted reflection are inherited from the global search. Infeasible
     /// orientations are allowed to spill onto a new sheet, never to overlap.</summary>
-    internal readonly record struct Gene(PartDefinition Part,int Instance,bool Rotate);
+    internal readonly record struct Gene(PartDefinition Part,int Instance,double Angle,bool Mirrored=false)
+    {
+        public Gene(PartDefinition part,int instance,bool rotate)
+            : this(part,instance,rotate?90.0:0.0,false) {}
+        public bool Rotate => Math.Abs(Math.Round(Angle/90.0))%2==1;
+    }
 
     internal static NestingResult? PackGenes(IReadOnlyList<Gene> genes,
         NestingOptions options,int policy,int maxSheets,CancellationToken cancellationToken)
@@ -122,14 +138,17 @@ public static class FastRectanglePacker
         double usableH=options.SheetHeightMm-2*options.MarginMm+options.GapMm;
         if(usableW<=0||usableH<=0)return null;
         var sheets=new List<Space>();
-        var measure=new Dictionary<(PartDefinition, bool),Bounds2D>();
+        var measure=new Dictionary<(PartDefinition,long,bool),Bounds2D>();
         foreach(var gene in genes)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var key=(gene.Part,gene.Rotate);
+            double normAngle=PlacementGeometry.Normalize(gene.Angle);
+            long angleKey=(long)Math.Round(normAngle*10.0);
+            bool mirrored=gene.Mirrored && gene.Part.AllowAutoMirror;
+            var key=(gene.Part,angleKey,mirrored);
             if(!measure.TryGetValue(key,out var bounds))
             {
-                bounds=PlacementGeometry.RotatedCutBounds(gene.Part,gene.Rotate?90:0);
+                bounds=PlacementGeometry.RotatedCutBounds(gene.Part,normAngle,mirrored);
                 measure.Add(key,bounds);
             }
             double width=bounds.Width+options.GapMm,height=bounds.Height+options.GapMm;
@@ -152,14 +171,13 @@ public static class FastRectanglePacker
                         _=>Math.Max(dx,dy)*100+free.Y*10+free.X
                     };
                     if(best==null||score<best.Value.Score)
-                        best=new Fit(new R(free.X,free.Y,width,height),
-                            gene.Rotate?90:0,score);
+                        best=new Fit(new R(free.X,free.Y,width,height),normAngle,score);
                 }
                 if(best is { } fit)
                 {
                     sp.Sheet.Placements.Add(new NestingPlacement(gene.Part,gene.Instance,
                         fit.Reserved.X+options.MarginMm,fit.Reserved.Y+options.MarginMm,
-                        i,fit.Angle));
+                        i,fit.Angle,mirrored));
                     Split(sp.Free,fit.Reserved);
                     placed=true;break;
                 }

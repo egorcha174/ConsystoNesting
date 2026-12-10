@@ -22,15 +22,14 @@ public static class ContourGroupSearch
         if(!LayoutSafety.ValidateAll(source,out string reason))
             throw new InvalidDataException("Unsafe input: "+reason);
         double initial=NestingQuality.Score(source);
-        if(budget<=TimeSpan.Zero||source.Sheets.Count!=1||
-           source.Sheets[0].Placements.Count<3)
-            return new Outcome(source,0,0,0,0,0,initial,initial);
+        if(budget<=TimeSpan.Zero||source.Sheets.Count==0) return new Outcome(source,0,0,0,0,0,initial,initial); if(source.Sheets.Count>1) return RefineMultipleSheets(source,budget,rotationStep,randomSeed,report,cancellationToken,initial); if(source.Sheets[0].Placements.Count<3) return new Outcome(source,0,0,0,0,0,initial,initial);
         var watch=Stopwatch.StartNew();
         var rng=new Random(randomSeed);
         var current=Copy(source);
         var best=source;
         double currentScore=initial,bestScore=initial;
         int tries=0,repaired=0,improvements=0,worse=0,checks=0,stagnation=0;
+        var lastImprovement=TimeSpan.Zero;
         while(watch.Elapsed<budget)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -75,8 +74,11 @@ public static class ContourGroupSearch
             if(score<bestScore-1e-5)
             {
                 best=partial;bestScore=score;improvements++;stagnation=0;
-                report?.Invoke($"Групповая укладка: улучшений {improvements}, "+
-                    $"остаток {NestingQuality.Measure(best).LargestCleanEdgeRemnantMm2/1e6:0.###} м²");
+                lastImprovement=watch.Elapsed;
+                double remSqM=NestingQuality.Measure(best).LargestCleanEdgeRemnantMm2/1e6;
+                report?.Invoke(CoreLoc.T(
+                    $"Групповая укладка: улучшений {improvements}, остаток {remSqM:0.###} м²",
+                    $"Group packing: improvements {improvements}, remnant {remSqM:0.###} m²"));
             }
             else stagnation++;
             double fraction=Math.Clamp(watch.Elapsed.TotalSeconds/
@@ -91,8 +93,12 @@ public static class ContourGroupSearch
             }
             if(stagnation>70){current=Copy(best);currentScore=bestScore;stagnation=0;}
             if(tries%25==0)
-                report?.Invoke($"Групп {tries}, восстановлено {repaired}, "+
-                    $"проверок {checks}, улучшений {improvements}");
+                report?.Invoke(CoreLoc.T(
+                    $"Групп {tries}, восстановлено {repaired}, проверок {checks}, улучшений {improvements}",
+                    $"Groups {tries}, repaired {repaired}, checks {checks}, improvements {improvements}"));
+            if(budget.TotalSeconds>=10.0 && checks>=120 &&
+               (watch.Elapsed-lastImprovement).TotalSeconds>=Math.Clamp(budget.TotalSeconds*0.35,5.0,14.0))
+                break;
             if(tries>=10000)break;
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -101,6 +107,44 @@ public static class ContourGroupSearch
         return new Outcome(best,tries,repaired,improvements,worse,checks,initial,bestScore);
     }
 
+    private static Outcome RefineMultipleSheets(NestingResult source,TimeSpan budget,
+        int rotationStep,int randomSeed,Action<string>? report,
+        CancellationToken cancellationToken,double initial)
+    {
+        var watch=Stopwatch.StartNew(); var working=Copy(source);
+        int neighborhoods=0,repaired=0,improvements=0,worse=0,checks=0;
+        for(int i=0;i<working.Sheets.Count&&watch.Elapsed<budget;i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if(working.Sheets[i].Placements.Count<3)continue;
+            var one=new NestingResult{Options=working.Options}; var sh=new NestingSheet{Index=0};
+            sh.Placements.AddRange(working.Sheets[i].Placements.Select(p=>p with{SheetIndex=0})); one.Sheets.Add(sh);
+            var local=Refine(one,TimeSpan.FromSeconds(Math.Max(.05,(budget-watch.Elapsed).TotalSeconds/Math.Max(1,working.Sheets.Count-i))),rotationStep,randomSeed+i,report,cancellationToken);
+            neighborhoods+=local.Neighborhoods;repaired+=local.CompletedRepairs;improvements+=local.Improvements;worse+=local.AcceptedWorse;checks+=local.CandidateChecks;
+            working.Sheets[i].Placements.Clear(); working.Sheets[i].Placements.AddRange(local.Layout.Sheets[0].Placements.Select(p=>p with{SheetIndex=working.Sheets[i].Index}));
+        }
+        bool changed=true;
+        while(changed&&working.Sheets.Count>1&&watch.Elapsed<budget)
+        {
+            changed=false;
+            for(int d=working.Sheets.Count-1;d>=0&&!changed;d--)
+            for(int t=0;t<working.Sheets.Count&&!changed;t++)
+            {
+                if(t==d||watch.Elapsed>=budget)continue; cancellationToken.ThrowIfCancellationRequested();
+                var pair=new NestingResult{Options=working.Options}; var target=new NestingSheet{Index=0};
+                target.Placements.AddRange(working.Sheets[t].Placements.Select(p=>p with{SheetIndex=0}));
+                var donor=new NestingSheet{Index=1}; donor.Placements.AddRange(working.Sheets[d].Placements.Select(p=>p with{SheetIndex=1})); pair.Sheets.Add(target);pair.Sheets.Add(donor);
+                var merged=ContourPocketRefiner.TryMergeToFirstSheet(pair,TimeSpan.FromSeconds(Math.Max(.05,(budget-watch.Elapsed).TotalSeconds/Math.Max(1,working.Sheets.Count))),rotationStep,report,cancellationToken); checks+=merged.Evaluations;
+                if(!merged.MergedToOne)continue;
+                working.Sheets[t].Placements.Clear();working.Sheets[t].Placements.AddRange(merged.Layout.Sheets[0].Placements.Select(p=>p with{SheetIndex=working.Sheets[t].Index}));working.Sheets.RemoveAt(d);
+                for(int si=0;si<working.Sheets.Count;si++){for(int pi=0;pi<working.Sheets[si].Placements.Count;pi++)working.Sheets[si].Placements[pi]=working.Sheets[si].Placements[pi] with{SheetIndex=si};}
+                improvements++;changed=true;
+            }
+        }
+        if(!LayoutSafety.ValidateAll(working,out var reason)||working.TotalCount!=source.TotalCount)throw new InvalidDataException("Unsafe multi-sheet contour search result: "+reason);
+        double after=NestingQuality.Score(working);if(after>initial+1e-6)return new Outcome(source,neighborhoods,repaired,0,worse,checks,initial,initial);
+        return new Outcome(working,neighborhoods,repaired,improvements,worse,checks,initial,after);
+    }
     private static int[] ChooseGroup(IReadOnlyList<NestingPlacement> parts,
         int iteration,Random rng)
     {
@@ -192,12 +236,34 @@ public static class ContourGroupSearch
         var options=partial.Options;
         var pockets=ContourPocketRefiner.FindPockets(sheet.Placements,0);
         var angles=new List<double>{PlacementGeometry.Normalize(old.RotationDegrees)};
-        for(int angle=0;angle<360;angle+=Math.Max(15,rotationStep))
-            if(!angles.Any(a=>Math.Abs(a-angle)<1e-7))angles.Add(angle);
+        foreach(double a in AdaptiveAngleHelper.GetCoarseAngles(old.Part,rotationStep))
+            if(!angles.Any(x=>Math.Abs(x-a)<0.45 && Math.Abs(360.0-Math.Abs(x-a))<0.45))angles.Add(a);
+        if(rotationStep<90 && sheet.Placements.Count>0 && AdaptiveAngleHelper.IsPromisingForFineAngleSearch(old.Part))
+        {
+            foreach(var nb in sheet.Placements.Take(3))
+            foreach(double ra in AdaptiveAngleHelper.GetRelativeEdgeAlignmentAngles(old.Part,nb,rotationStep))
+                if(!angles.Any(x=>Math.Abs(x-ra)<0.45))angles.Add(ra);
+        }
         var mirrorStates=old.Part.AllowAutoMirror?
             new[]{old.Mirrored,!old.Mirrored}:new[]{old.Mirrored};
         var proposals=new List<Candidate>();
         var seen=new HashSet<(long,long,int,bool)>();
+        var reservedBounds=reserved.Count>0
+            ? reserved.Select(r=>(r.Placement,Bounds:PlacementGeometry.PlacedCutBounds(r.Placement))).ToArray()
+            : Array.Empty<(NestingPlacement Placement,Bounds2D Bounds)>();
+        bool CollidesReserved(NestingPlacement cand)
+        {
+            if(reservedBounds.Length==0)return false;
+            var cb=PlacementGeometry.PlacedCutBounds(cand);
+            double g=options.GapMm+.04;
+            foreach(var (_,rb) in reservedBounds)
+            {
+                if(cb.MaxX+g<=rb.MinX||rb.MaxX+g<=cb.MinX||
+                   cb.MaxY+g<=rb.MinY||rb.MaxY+g<=cb.MinY)continue;
+                return true;
+            }
+            return false;
+        }
         void Add(double x,double y,double angle,bool mirrored,double bonus)
         {
             if(!double.IsFinite(x)||!double.IsFinite(y))return;
@@ -208,12 +274,14 @@ public static class ContourGroupSearch
             var key=((long)Math.Round(x*100),
                 (long)Math.Round(y*100),(int)Math.Round(angle*10),mirrored);
             if(!seen.Add(key))return;
-            double rank=x*4+y*.6+bonus;
-            if(Math.Abs(x-old.OriginX)<.01&&Math.Abs(y-old.OriginY)<.01 &&
-                Math.Abs(angle-old.RotationDegrees)<1e-6 && mirrored==old.Mirrored)
-                rank+=(iteration%8>=6?650:-400);
-            proposals.Add(new Candidate(old with{OriginX=x,OriginY=y,
-                RotationDegrees=angle,Mirrored=mirrored,SheetIndex=0},rank));
+            var cand=old with{OriginX=x,OriginY=y,
+                RotationDegrees=angle,Mirrored=mirrored,SheetIndex=0};
+            bool isOrig = Math.Abs(x-old.OriginX)<.01&&Math.Abs(y-old.OriginY)<.01 &&
+                Math.Abs(angle-old.RotationDegrees)<1e-6 && mirrored==old.Mirrored;
+            double rank=x*4+y*.6+bonus+(Math.Abs(angle%90)>1e-6?45:0);
+            if(isOrig && iteration%8>=6) rank += 650;
+            if(!isOrig && CollidesReserved(cand)) rank += 60;
+            proposals.Add(new Candidate(cand,rank));
         }
         foreach(double angle in angles)
         foreach(bool reflected in mirrorStates)
@@ -230,26 +298,34 @@ public static class ContourGroupSearch
                     bound,options.GapMm+.16,sheet.Placements,-1))
                     Add(x,y,angle,reflected,pocket.Closed?-600:-180);
             }
+            var xAnchors=new SortedSet<double>{options.MarginMm};
+            var yAnchors=new SortedSet<double>{options.MarginMm};
             foreach(var fixedPart in sheet.Placements)
             {
                 var b=PlacementGeometry.PlacedCutBounds(fixedPart);
                 double g=options.GapMm+.16;
                 foreach(var x in new[]{b.MaxX+g,b.MinX-bound.Width-g,b.MinX})
-                foreach(var y in new[]{b.MinY,b.MaxY+g,b.MinY-bound.Height-g})
-                    Add(x,y,angle,reflected,0);
+                { xAnchors.Add(x); foreach(var y in new[]{b.MinY,b.MaxY+g,b.MinY-bound.Height-g}) { yAnchors.Add(y); Add(x,y,angle,reflected,0); } }
             }
+            // Combine X and Y edges from different parts. These cross-anchors
+            // expose shared L/C-shaped voids that no single host bounding box
+            // can describe; exact CUT collision checks remain authoritative.
+            foreach(var x in xAnchors.Take(32))
+            foreach(var y in yAnchors.Take(32))
+                Add(x,y,angle,reflected,5000);
         }
-        // Use the most promising pocket and neighbor anchors, plus randomized
-        // alternatives. Unlike the original greedy routine, do not stop at the
-        // first feasible coordinate and permit movements in every direction.
         var originalCandidates=proposals.Where(x=>
             Math.Abs(x.Placement.OriginX-old.OriginX)<.001 &&
             Math.Abs(x.Placement.OriginY-old.OriginY)<.001 &&
             Math.Abs(x.Placement.RotationDegrees-old.RotationDegrees)<.001 &&
-            x.Placement.Mirrored==old.Mirrored);
-        var candidates=originalCandidates.Concat(
-            proposals.OrderBy(x=>x.Rank).Take(85))
-            .Concat(proposals.OrderBy(_=>rng.Next()).Take(25))
+            x.Placement.Mirrored==old.Mirrored).Take(1).ToArray();
+        var altProposals=proposals.Where(x=>
+            !(Math.Abs(x.Placement.OriginX-old.OriginX)<.001 &&
+              Math.Abs(x.Placement.OriginY-old.OriginY)<.001 &&
+              Math.Abs(x.Placement.RotationDegrees-old.RotationDegrees)<.001 &&
+              x.Placement.Mirrored==old.Mirrored)).ToArray();
+        var candidates=altProposals.OrderBy(x=>x.Rank).Take(85)
+            .Concat(altProposals.OrderBy(_=>rng.Next()).Take(25))
             .DistinctBy(x=>x.Placement).ToArray();
         Candidate? selected=null;
         double bestRank=double.PositiveInfinity;
@@ -261,12 +337,56 @@ public static class ContourGroupSearch
             attempted++;checks++;
             if(!ContourPocketRefiner.CanPlace(trial.Placement,
                 sheet.Placements,-1,options,0))continue;
+            validCount++;
             double rank=trial.Rank;
             if(iteration%4==0)rank+=rng.NextDouble()*160;
             if(rank<bestRank)
             {
                 selected=trial;
                 bestRank=rank;
+            }
+        }
+        if(originalCandidates.Length>0 &&
+           (selected==null || (iteration%8<6 && originalCandidates[0].Rank<bestRank-10)))
+        {
+            var origTrial=originalCandidates[0];
+            checks++;
+            if(ContourPocketRefiner.CanPlace(origTrial.Placement,sheet.Placements,-1,options,0))
+            {
+                if(selected==null || origTrial.Rank<bestRank)
+                {
+                    selected=origTrial;
+                    bestRank=origTrial.Rank;
+                }
+            }
+        }
+        if(selected!=null && rotationStep<90 && AdaptiveAngleHelper.IsPromisingForFineAngleSearch(old.Part) &&
+           watch.Elapsed<budget)
+        {
+            var win=selected.Value;
+            foreach(double fineDeg in AdaptiveAngleHelper.GetFineRefinementAngles(old.Part,win.Placement.RotationDegrees,rotationStep))
+            {
+                if(watch.Elapsed>=budget)break;
+                var fBounds=PlacementGeometry.RotatedCutBounds(old.Part,fineDeg,win.Placement.Mirrored);
+                var fCand=win.Placement with{RotationDegrees=fineDeg};
+                if(fCand.OriginX+fBounds.Width>options.SheetWidthMm-options.MarginMm+1e-6 ||
+                   fCand.OriginY+fBounds.Height>options.SheetHeightMm-options.MarginMm+1e-6)
+                    continue;
+                checks++;
+                if(!ContourPocketRefiner.CanPlace(fCand,sheet.Placements,-1,options,0))continue;
+                double nudgeX=Math.Max(options.MarginMm,fCand.OriginX-4.0);
+                var nudged=fCand with{OriginX=nudgeX};
+                if(nudgeX<fCand.OriginX-0.5 &&
+                   ContourPocketRefiner.CanPlace(nudged,sheet.Placements,-1,options,0))
+                {
+                    fCand=nudged;
+                }
+                double fRank=fCand.OriginX*4+fCand.OriginY*0.6+20+(CollidesReserved(fCand)?60:0);
+                if(fRank<bestRank)
+                {
+                    selected=new Candidate(fCand,fRank);
+                    bestRank=fRank;
+                }
             }
         }
         if(selected==null)return false;

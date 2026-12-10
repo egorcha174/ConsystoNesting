@@ -1,656 +1,2468 @@
+using System.Reflection;
 using Consysto.Nesting.Core;
 using Consysto.Nesting.Ipc;
-using Consysto.FlatPattern.Geometry;
-using System.Drawing.Drawing2D;
-using System.Text.Json;
 
 namespace Consysto.Nesting.Desktop;
 
-internal sealed class MainForm:Form
+internal sealed partial class MainForm : Form
 {
-    readonly LayoutWorkspace workspace=new();
+    readonly LayoutWorkspace workspace = new();
     readonly LayoutSession session;
     readonly List<PartDefinition> parts;
-    readonly List<Dictionary<string,LayerOperation>> layerMaps;
-    readonly ListBox items=new(){Dock=DockStyle.Fill,BorderStyle=BorderStyle.None};
-    readonly ListBox cad=new(){Dock=DockStyle.Fill,BorderStyle=BorderStyle.None};
-    readonly NumericUpDown width=Number(3000,100,10000),height=Number(1500,100,10000),gap=Number(8,0,500),margin=Number(10,0,500),qty=Number(1,1,10000);
-    readonly LayoutEditorView preview=new(){Dock=DockStyle.Fill,BackColor=Color.White};
-    readonly Label status=new(){Dock=DockStyle.Fill,ForeColor=Color.FromArgb(78,98,110)};
-    readonly Button export=new(){Text="Экспорт DXF",Enabled=false,AutoSize=true};
-    readonly Button optimizationButton=new(){Text="Оптимизировать",AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(25,117,94),ForeColor=Color.White};
-    readonly Button stopButton=new(){Text="Стоп",AutoSize=true,Height=36,Enabled=false};
-    readonly ComboBox angleSelector=new(){Width=77,DropDownStyle=ComboBoxStyle.DropDownList};
-    readonly ComboBox effortSelector=new(){Width=110,DropDownStyle=ComboBoxStyle.DropDownList};
-    readonly List<Control> busyControls=new();
-    readonly CheckBox autoMirrorCheckbox=new(){Text="Зеркало разрешено для этой детали в авторасчёте",AutoSize=true,Enabled=false};
-    bool syncingPartControls;
+    readonly List<Dictionary<string, LayerOperation>> layerMaps;
+    readonly UiSettings uiSettings = UiSettings.Load();
+
+    readonly DataGridView partsGrid = new();
+    readonly ComboBox presetSelector = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 165 };
+    readonly NumericUpDown width = Number(3000, 100, 10000), height = Number(1500, 100, 10000),
+        gap = Number(8, 0, 500), margin = Number(10, 0, 500);
+
+    readonly LayoutEditorView preview = new() { Dock = DockStyle.Fill, BackColor = Color.White };
+    readonly Label status = new() { Dock = DockStyle.Fill, ForeColor = Color.FromArgb(62, 82, 96), TextAlign = ContentAlignment.MiddleLeft };
+    readonly ComboBox angleSelector = new() { Width = 64, DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly ComboBox effortSelector = new() { Width = 86, DropDownStyle = ComboBoxStyle.DropDownList };
+    readonly FlowLayoutPanel sheetActionsPanel = new() { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = false, Padding = new Padding(0, 4, 0, 2) };
+    readonly FlowLayoutPanel sheetThumbnailsPanel = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(6, 4, 6, 6), BackColor = Color.FromArgb(242, 246, 249) };
+    readonly Panel addSheetHost = new() { Size = new Size(144, 42), Margin = new Padding(0, 2, 0, 6), BackColor = Color.Transparent };
+    readonly CircleAddButton addSheetButton = new() { Location = new Point(55, 4) };
+    readonly CheckBox manualMirrorCheck = new() { Text = AppLoc.T("Зерк.", "Mirror"), AutoSize = true, BackColor = Color.Transparent };
+    readonly Label sheetsHeaderLabel = new() { Dock = DockStyle.Top, Height = 26, Text = AppLoc.T("Листы (1)", "Sheets (1)"), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0), Font = new Font("Segoe UI Semibold", 9f), ForeColor = Color.FromArgb(46, 62, 76), BackColor = Color.FromArgb(234, 240, 245) };
+    readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), NestingShape?> thumbnailShapeCache = new();
+
+    ToolStripButton? optimizeBtn;
+    ToolStripButton? optimizeSheetBtn;
+    ToolStripButton? stopBtn;
+    ToolStripButton? exportBtn;
+    ToolStripButton? exportLxdsBtn;
+    ToolStripButton? colorBtn;
+    readonly List<ToolStripItem> busyRibbonItems = new();
+    readonly List<Control> busyControls = new();
+
+    bool syncingSheetControls;
+    bool syncingGrid;
+    bool updatingView;
     CancellationTokenSource? activeOptimization;
+    NestingResult? activeLiveLayout;
     NestingIpcServer? ipc;
     NestingRouter? router;
     Panel? proposalBar;
     Label? proposalLabel;
     RowStyle? proposalRow;
-    private NestingResult? result=>session.Layout;
+    TableLayoutPanel? legacyRoot;
+    private NestingResult? result => session.Layout;
     int currentSheet;
-    static NumericUpDown Number(int start,int low,int high)=>new(){Minimum=low,Maximum=high,Value=start,Width=90};
-    static Button Button(string text,Action onClick)
-    {
-        var b=new Button{Text=text,AutoSize=true,Height=36,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(45,105,137),ForeColor=Color.White,Margin=new Padding(2,2,8,2)};
-        b.Click+=(_,_)=>onClick();return b;
-    }
+    string? lastSavedWorkSignature;
+
+    static NumericUpDown Number(int start, int low, int high) => new() { Minimum = low, Maximum = high, Value = start, Width = 78 };
+
     public MainForm()
     {
-        session=workspace.Session;
-        parts=session.Parts;layerMaps=session.LayerMaps;
-        router=new NestingRouter(workspace,"Consysto Nesting",VersionText);
-        workspace.ProposalChanged+=()=>
+        session = workspace.Session;
+        parts = session.Parts;
+        layerMaps = session.LayerMaps;
+        router = new NestingRouter(workspace, "Consysto Nesting", VersionText,
+            () => LicenseManager.Unlocked ? null : LicenseManager.Describe());
+        workspace.ProposalChanged += () =>
         {
-            if(IsDisposed)return;
-            if(InvokeRequired)BeginInvoke(ShowProposalState);
+            if (IsDisposed) return;
+            if (InvokeRequired) BeginInvoke(ShowProposalState);
             else ShowProposalState();
         };
-        Text="Consysto Nesting 0.1.11 — групповая контурная раскладка";Size=new Size(1250,800);MinimumSize=new Size(920,600);
-        Font=new Font("Segoe UI",10);BackColor=Color.FromArgb(240,245,248);KeyPreview=true;
-        KeyDown+=MainFormKeyDown;
-        FormClosing+=(_,_)=>{activeOptimization?.Cancel();_=ipc?.DisposeAsync();};
-        preview.Notify=message=>status.Text=message;
-        preview.SourceParts=parts;preview.SourceMappings=layerMaps;preview.Session=session;
-        preview.Changed=()=>
+
+        Text = AppLoc.T("Consysto Nesting — контурный раскрой", "Consysto Nesting — Contour Nesting");
+        try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        Size = new Size(1340, 840);
+        MinimumSize = new Size(960, 620);
+        Font = new Font("Segoe UI", 9.5f);
+        BackColor = Color.FromArgb(242, 246, 249);
+        KeyPreview = true;
+        KeyDown += MainFormKeyDown;
+        FormClosing += MainForm_FormClosing;
+        SizeChanged += (_, _) => SyncWebViewBounds();
+        ResizeEnd += (_, _) => SyncWebViewBounds();
+        DpiChanged += (_, _) => SyncWebViewBounds();
+
+        preview.Notify = message =>
         {
-            currentSheet=preview.Sheet;
-            if(items.Items.Count!=parts.Count)UpdateList();
-            export.Enabled=CanExport();
+            status.Text = message;
+            if (webActive && webReady) SendWebToast(message);
         };
-        var page=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=3,Padding=new Padding(15)};
-        page.RowStyles.Add(new RowStyle(SizeType.Absolute,75));page.RowStyles.Add(new RowStyle(SizeType.Percent,100));page.RowStyles.Add(new RowStyle(SizeType.Absolute,35));Controls.Add(page);
-        page.Controls.Add(new Label{Text="CONSYSTO   /   NESTING\nDXF · автономный раскрой · обнаружение CAD",Dock=DockStyle.Fill,Font=new Font("Segoe UI Semibold",17),ForeColor=Color.FromArgb(35,67,90)},0,0);
-        var split=new SplitContainer{Dock=DockStyle.Fill};page.Controls.Add(split,0,1);
-        Shown+=(_,_)=>{
-            int available=split.ClientSize.Width-split.SplitterWidth;
-            if(available>=700){
-                split.Panel1MinSize=300;split.Panel2MinSize=360;
-                split.SplitterDistance=Math.Clamp(400,300,available-360);
+        preview.SourceParts = parts;
+        preview.SourceMappings = layerMaps;
+        preview.Session = session;
+        preview.ColorByPart = uiSettings.ColorByPart;
+        preview.Changed = () =>
+        {
+            currentSheet = preview.Sheet;
+            if (result != null &&
+                (Math.Abs((double)width.Value - result.Options.SheetWidthMm) > 0.01 ||
+                 Math.Abs((double)height.Value - result.Options.SheetHeightMm) > 0.01))
+            {
+                syncingSheetControls = true;
+                try
+                {
+                    width.Value = (decimal)Math.Clamp(result.Options.SheetWidthMm, (double)width.Minimum, (double)width.Maximum);
+                    height.Value = (decimal)Math.Clamp(result.Options.SheetHeightMm, (double)height.Minimum, (double)height.Maximum);
+                    SyncPresetSelectionToCurrentSize();
+                }
+                finally { syncingSheetControls = false; }
+                pendingFitSheet = true;
             }
+            if (partsGrid.RowCount != parts.Count) UpdateList();
+            if (!updatingView && activeOptimization == null)
+                RefreshSheetThumbnails(result);
+            if (exportBtn != null) exportBtn.Enabled = CanExport();
+            if (exportLxdsBtn != null) exportLxdsBtn.Enabled = CanExport();
+        };
+
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, Padding = new Padding(0) };
+        legacyRoot = root;
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Ribbon
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // Workspace split
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30)); // Status bar
+        Controls.Add(root);
+
+        var ribbon = BuildRibbon();
+        root.Controls.Add(ribbon, 0, 0);
+
+        var split = new SplitContainer { Dock = DockStyle.Fill, BackColor = Color.FromArgb(228, 234, 239) };
+        root.Controls.Add(split, 0, 1);
+        Shown += (_, _) =>
+        {
+            int available = split.ClientSize.Width - split.SplitterWidth;
+            if (available >= 740)
+            {
+                split.Panel1MinSize = 310;
+                split.Panel2MinSize = 420;
+                split.SplitterDistance = Math.Clamp(385, 310, available - 420);
+            }
+            _ = InitializeWebHostSafelyAsync();
             StartIpc();
         };
-        var left=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=5,Padding=new Padding(0,0,12,0)};
-        left.RowStyles.Add(new RowStyle(SizeType.Absolute,45));left.RowStyles.Add(new RowStyle(SizeType.Percent,55));left.RowStyles.Add(new RowStyle(SizeType.Absolute,68));left.RowStyles.Add(new RowStyle(SizeType.Absolute,110));left.RowStyles.Add(new RowStyle(SizeType.Percent,45));split.Panel1.Controls.Add(left);
-        var commands=new FlowLayoutPanel{Dock=DockStyle.Fill};commands.Controls.Add(Button("Добавить DXF",ImportDialog));
-        commands.Controls.Add(Button("Слои...",EditLayers));
-        var projectMenu=new ContextMenuStrip();
-        projectMenu.Items.Add("Открыть проект...",null,(_,_)=>OpenProject());
-        projectMenu.Items.Add("Сохранить проект...",null,(_,_)=>SaveProject());
-        projectMenu.Items.Add(new ToolStripSeparator());
-        projectMenu.Items.Add("Очистить всё",null,(_,_)=>{session.ClearAll("Очистить всё");
-            preview.ClearHistory();UpdateList();UpdateView();});
-        var projectButton=Button("Проект ▾",()=>{});
-        projectButton.Click+=(_,_)=>projectMenu.Show(projectButton,0,projectButton.Height);
-        commands.Controls.Add(projectButton);
-        left.Controls.Add(commands,0,0);
-        left.Controls.Add(items,0,1);
-        var countRow=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true};
-        countRow.Controls.Add(new Label{Text="Количество выбранной детали:",
-            AutoSize=true,Margin=new Padding(1,8,6,0)});
-        countRow.Controls.Add(qty);
-        countRow.SetFlowBreak(qty,true);
-        countRow.Controls.Add(autoMirrorCheckbox);
-        left.Controls.Add(countRow,0,2);
-        var mirrorTip=new ToolTip();
-        mirrorTip.SetToolTip(autoMirrorCheckbox,
-            "Разрешает программе зеркалировать только эту деталь. "+
-            "Проверьте лицевую сторону, гибку, маркировку и направление проката.");
-        qty.ValueChanged+=(_,_)=>
+
+        BuildLeftPanel(split.Panel1);
+        BuildRightPanel(split.Panel2);
+
+        var statusWrap = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(234, 240, 244), Padding = new Padding(10, 0, 10, 0) };
+        statusWrap.Controls.Add(status);
+        status.Text = AppLoc.T("Перетащите DXF на окно или нажмите «+ DXF». Назначьте слои: рез / гравировка / гибы.", "Drag & drop DXF files onto the window or click \"+ DXF\". Assign layers: cut / engrave / bend.");
+        root.Controls.Add(statusWrap, 0, 2);
+
+        AllowDrop = true;
+        DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
+        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] files) BeginInvoke(async () => await ImportFilesInteractiveAsync(files)); };
+        MarkProjectClean();
+    }
+
+    private string CurrentWorkSignature()
+    {
+        bool hasGraphics = result != null && result.Sheets.Any(s => s.Graphics.Count > 0);
+        bool hasPlacements = result != null && result.Sheets.Any(s => s.Placements.Count > 0);
+        if (parts.Count == 0 && !hasGraphics && !hasPlacements)
+            return "";
+        var sb = new System.Text.StringBuilder(session.RevisionId);
+        if (result != null)
         {
-            if(syncingPartControls||items.SelectedIndex<0)return;
-            int i=items.SelectedIndex;
-            parts[i]=parts[i] with {Quantity=(int)qty.Value};
-            session.ClearLayout("quantity",$"Количество «{parts[i].Name}»: {qty.Value}");
-            preview.ClearHistory();UpdateList(i);UpdateView();
-        };
-        items.SelectedIndexChanged+=(_,_)=>
-        {
-            if(items.SelectedIndex<0)return;
-            syncingPartControls=true;
-            try
+            foreach (var sh in result.Sheets)
             {
-                var part=parts[items.SelectedIndex];
-                qty.Value=Math.Clamp(part.Quantity,1,10000);
-                autoMirrorCheckbox.Checked=part.AllowAutoMirror;
+                if (sh.Graphics.Count == 0) continue;
+                sb.Append($"|S{sh.Index}");
+                foreach (var g in sh.Graphics)
+                    sb.Append(System.FormattableString.Invariant($";{g.Id:N},{g.Layer},{(int)g.Kind},{g.X1:R},{g.Y1:R},{g.X2:R},{g.Y2:R},{g.Text},{g.CornerRadius:R},{g.ArcSweepDegrees:R}"));
             }
-            finally{syncingPartControls=false;}
-        };
-        autoMirrorCheckbox.CheckedChanged+=(_,_)=>
+        }
+        return sb.ToString();
+    }
+
+    internal bool HasUnsavedChanges()
+    {
+        string sig = CurrentWorkSignature();
+        return sig.Length > 0 && !string.Equals(sig, lastSavedWorkSignature, StringComparison.Ordinal);
+    }
+
+    private void MarkProjectClean() => lastSavedWorkSignature = CurrentWorkSignature();
+
+    private void MainForm_FormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (e.CloseReason == CloseReason.UserClosing &&
+            !string.Equals(Environment.GetEnvironmentVariable("CONSYSTO_NO_CLOSE_PROMPT"), "1", StringComparison.Ordinal) &&
+            HasUnsavedChanges())
         {
-            if(syncingPartControls||items.SelectedIndex<0)return;
-            int index=items.SelectedIndex;
-            var old=parts[index];
-            if(old.AllowAutoMirror==autoMirrorCheckbox.Checked)return;
-            var stamp=session.Stamp();
-            var updated=old with {AllowAutoMirror=autoMirrorCheckbox.Checked};
-            parts[index]=updated;
-            var changedIds=new List<Guid>();
-            if(result!=null)
+            if (result != null)
             {
-                foreach(var sheet in result.Sheets)
-                for(int j=0;j<sheet.Placements.Count;j++)
-                    if(ReferenceEquals(sheet.Placements[j].Part,old))
-                    {
-                        changedIds.Add(sheet.Placements[j].Id);
-                        sheet.Placements[j]=sheet.Placements[j] with{Part=updated};
-                    }
-                preview.ClearHistory();UpdateView();
-                session.RecordChange("mirror-permission",
-                    $"Зеркало для «{updated.Name}»: "+
-                    (updated.AllowAutoMirror?"разрешено":"запрещено"),changedIds,stamp);
+                var answer = MessageBox.Show(this,
+                    AppLoc.T("В проекте есть несохранённые изменения. Сохранить проект (.cnest) перед закрытием?",
+                             "The project has unsaved changes. Save the project (.cnest) before closing?"),
+                    AppLoc.T("Сохранение проекта", "Save project"),
+                    MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
+                if (answer == DialogResult.Cancel)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                if (answer == DialogResult.Yes && !SaveProject())
+                {
+                    e.Cancel = true;
+                    return;
+                }
             }
-            UpdateList(index);
-            status.Text=updated.AllowAutoMirror?
-                "Для выбранной детали разрешён зеркальный вариант при оптимизации.":
-                "Зеркальный вариант для выбранной детали запрещён.";
-        };        var paramsPanel=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true};
-        void Field(string label,NumericUpDown box){var p=new FlowLayoutPanel{FlowDirection=FlowDirection.TopDown,Width=100,Height=77};p.Controls.Add(new Label{Text=label,AutoSize=true,Font=new Font("Segoe UI",9)});p.Controls.Add(box);paramsPanel.Controls.Add(p);}
-        Field("Лист X, мм",width);Field("Лист Y, мм",height);Field("Зазор, мм",gap);Field("Отступ, мм",margin);left.Controls.Add(paramsPanel,0,3);
-        foreach(var n in new[]{width,height,gap,margin})n.ValueChanged+=(_,_)=>{if(result!=null){session.ClearLayout("sheet-options","Изменены параметры листа");preview.ClearHistory();UpdateView();status.Text="Параметры листа изменены — пересчитайте раскладку.";}};
-        var cadArea=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,BackColor=Color.White,Padding=new Padding(8)};cadArea.RowStyles.Add(new RowStyle(SizeType.Absolute,35));cadArea.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        cadArea.Controls.Add(new Label{Text="Обнаруженные CAD (без запуска)",Dock=DockStyle.Fill,Font=new Font("Segoe UI Semibold",10)},0,0);cadArea.Controls.Add(cad,0,1);left.Controls.Add(cadArea,0,4);
-        foreach(var c in CadDiscovery.Scan()){cad.Items.Add(c.Vendor+": "+c.Status);foreach(var s in c.InstalledProducts.Take(1))cad.Items.Add("    "+s);}
-        var right=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=6};
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute,47));
-        proposalRow=new RowStyle(SizeType.Absolute,0);
-        right.RowStyles.Add(proposalRow);
-        right.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        right.RowStyles.Add(new RowStyle(SizeType.Absolute,45));
-        split.Panel2.Controls.Add(right);
-        angleSelector.Items.AddRange(new object[]{"90°","45°","30°","15°"});
-        angleSelector.SelectedIndex=0;
-        effortSelector.Items.AddRange(new object[]{"15 секунд","30 секунд","90 секунд"});
-        effortSelector.SelectedIndex=1;
-        var tips=new ToolTip();
-        tips.SetToolTip(optimizationButton,"Геометрический нестинг: NFP, повороты и несколько попыток поиска.");
-        tips.SetToolTip(angleSelector,"Шаг перебора поворотов заготовок.");
-        tips.SetToolTip(effortSelector,"Ограничение времени поиска: можно остановить раньше.");
-        var optimizerBar=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};
-        optimizerBar.Controls.Add(Button("Простая",Calculate));
-        optimizationButton.Click+=async (_,_)=>await OptimizeAsync();
-        optimizerBar.Controls.Add(optimizationButton);
-        stopButton.Click+=(_,_)=>{activeOptimization?.Cancel();status.Text="Остановка оптимизации...";};
-        optimizerBar.Controls.Add(stopButton);
-        optimizerBar.Controls.Add(angleSelector);
-        optimizerBar.Controls.Add(effortSelector);
-        right.Controls.Add(optimizerBar,0,0);
-        var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};
-        actions.Controls.Add(Button("↶ 15°",()=>preview.RotateSelected(15)));
-        actions.Controls.Add(Button("15° ↷",()=>preview.RotateSelected(-15)));
-        actions.Controls.Add(Button("90° ↷",()=>preview.RotateSelected(-90)));
-        actions.Controls.Add(Button("Каждую 90°",()=>preview.RotateSelected(-90,true)));
-        var mirrorAllowed=new CheckBox
+            else
+            {
+                var answer = MessageBox.Show(this,
+                    AppLoc.T("В проект добавлены детали, но раскладка ещё не рассчитана и не сохранена. Закрыть программу без сохранения?",
+                             "Parts have been added, but the layout has not been calculated or saved yet. Close without saving?"),
+                    AppLoc.T("Закрытие программы", "Close application"),
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (answer != DialogResult.Yes)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+            }
+        }
+
+        activeOptimization?.Cancel();
+        _ = ipc?.DisposeAsync();
+        StopWebHost();
+    }
+
+    private ToolStrip BuildRibbon()
+    {
+        var strip = new ToolStrip
         {
-            Text="Зеркало разрешено",AutoSize=true,
-            Margin=new Padding(8,10,5,0),
-            Checked=false
+            Dock = DockStyle.Fill,
+            GripStyle = ToolStripGripStyle.Hidden,
+            ImageScalingSize = new Size(22, 22),
+            BackColor = Color.FromArgb(248, 250, 252),
+            Padding = new Padding(6, 4, 6, 4),
+            Renderer = new ToolStripProfessionalRenderer()
         };
-        actions.Controls.Add(mirrorAllowed);
-        actions.Controls.Add(Button("Отразить ↔",()=>
+
+        ToolStripButton MakeBtn(string text, string icon, Action onClick, string? tip = null, bool busyLock = true)
         {
-            if(!mirrorAllowed.Checked)
+            var b = new ToolStripButton(text, ToolbarIcons.Create(icon))
+            {
+                TextImageRelation = TextImageRelation.ImageAboveText,
+                DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+                Padding = new Padding(4, 2, 4, 2),
+                Margin = new Padding(1, 0, 1, 0),
+                ToolTipText = tip ?? text
+            };
+            b.Click += (_, _) => onClick();
+            if (busyLock) busyRibbonItems.Add(b);
+            return b;
+        }
+
+        // Group 1: File / Project
+        strip.Items.Add(MakeBtn(AppLoc.T("Новый", "New"), "newProj", () => NewProject(), AppLoc.T("Очистить проект и начать заново", "Clear project and start new")));
+        strip.Items.Add(MakeBtn("+ DXF", "add", ImportDialog, AppLoc.T("Добавить DXF-детали", "Add DXF parts")));
+        strip.Items.Add(MakeBtn(AppLoc.T("Открыть", "Open"), "open", OpenProject, AppLoc.T("Открыть проект (.cnest / .lxds)", "Open project (.cnest / .lxds)")));
+        strip.Items.Add(MakeBtn(AppLoc.T("Сохранить", "Save"), "save", () => SaveProject(), AppLoc.T("Сохранить проект (.cnest)", "Save project (.cnest)")));
+        strip.Items.Add(MakeBtn(AppLoc.T("Слои", "Layers"), "layers", EditLayers, AppLoc.T("Настроить слои выбранной детали", "Configure layers for selected part")));
+        exportBtn = MakeBtn(AppLoc.T("Экспорт", "Export"), "export", Export, AppLoc.T("Экспортировать карты раскроя в DXF", "Export nesting layouts to DXF"));
+        exportBtn.Enabled = false;
+        strip.Items.Add(exportBtn);
+        exportLxdsBtn = MakeBtn("LXDS", "export", ExportLxds, AppLoc.T("Экспортировать проект в CypCut (.lxds)", "Export project to CypCut (.lxds)"));
+        exportLxdsBtn.Enabled = false;
+        strip.Items.Add(exportLxdsBtn);
+        strip.Items.Add(MakeBtn("PNG", "png", SavePreview, AppLoc.T("Сохранить снимок листа в PNG", "Save sheet snapshot to PNG")));
+        strip.Items.Add(new ToolStripSeparator());
+
+        // Group 2: Nesting / Optimize
+        optimizeBtn = MakeBtn(AppLoc.T("Оптимизировать", "Optimize"), "optimize", async () => await OptimizeAsync(),
+            AppLoc.T("Геометрический контурный нестинг всего проекта", "Geometric contour nesting of the entire project"), busyLock: false);
+        optimizeBtn.Font = new Font(strip.Font, FontStyle.Bold);
+        optimizeBtn.ForeColor = Color.FromArgb(20, 105, 82);
+        strip.Items.Add(optimizeBtn);
+
+        optimizeSheetBtn = MakeBtn(AppLoc.T("Оптим. лист", "Opt. sheet"), "optSheet", async () => await OptimizeCurrentSheetAsync(),
+            AppLoc.T("Оптимизировать раскладку только на выбранном листе", "Optimize layout on the current sheet only"), busyLock: false);
+        strip.Items.Add(optimizeSheetBtn);
+
+        stopBtn = MakeBtn(AppLoc.T("Стоп", "Stop"), "stop", () =>
+        {
+            activeOptimization?.Cancel();
+            status.Text = AppLoc.T("Остановка оптимизации...", "Stopping optimization...");
+        }, AppLoc.T("Прервать расчёт", "Abort optimization"), busyLock: false);
+        stopBtn.Enabled = false;
+        strip.Items.Add(stopBtn);
+
+        strip.Items.Add(MakeBtn(AppLoc.T("Простая", "Simple"), "simple", Calculate, AppLoc.T("Быстрая прямоугольная раскладка без поворота", "Quick rectangular layout without rotation")));
+
+        angleSelector.Items.AddRange(new object[] { "90°", "45°", "30°", "15°", "1°" });
+        angleSelector.SelectedIndex = 0;
+        effortSelector.Items.AddRange(new object[]
+        {
+            AppLoc.T("15 сек", "15 sec"),
+            AppLoc.T("30 сек", "30 sec"),
+            AppLoc.T("90 сек", "90 sec"),
+            AppLoc.T("3 мин", "3 min"),
+            AppLoc.T("5 мин", "5 min"),
+            AppLoc.T("10 мин", "10 min")
+        });
+        effortSelector.SelectedIndex = 1;
+
+        var optParamsHost = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            Margin = new Padding(4, 2, 4, 0)
+        };
+        optParamsHost.Controls.Add(angleSelector);
+        optParamsHost.Controls.Add(effortSelector);
+        var hostItem = new ToolStripControlHost(optParamsHost) { Margin = new Padding(2, 0, 2, 0) };
+        strip.Items.Add(hostItem);
+        busyControls.Add(angleSelector);
+        busyControls.Add(effortSelector);
+        strip.Items.Add(new ToolStripSeparator());
+
+        // Group 3: Transform & Mirror
+        strip.Items.Add(MakeBtn("↶ 15°", "rotLeft", () => preview.RotateSelected(15), AppLoc.T("Повернуть влево на 15°", "Rotate left 15°")));
+        strip.Items.Add(MakeBtn("15° ↷", "rotRight", () => preview.RotateSelected(-15), AppLoc.T("Повернуть вправо на 15°", "Rotate right 15°")));
+        strip.Items.Add(MakeBtn("90° ↷", "rot90", () => preview.RotateSelected(-90), AppLoc.T("Повернуть на 90°", "Rotate 90°")));
+        strip.Items.Add(MakeBtn(AppLoc.T("Кажд. 90°", "Each 90°"), "rot90", () => preview.RotateSelected(-90, true), AppLoc.T("Повернуть каждую деталь вокруг своего центра", "Rotate each part around its own center")));
+
+        var mirrorHost = new ToolStripControlHost(manualMirrorCheck) { Margin = new Padding(4, 0, 2, 0) };
+        strip.Items.Add(mirrorHost);
+        busyControls.Add(manualMirrorCheck);
+        strip.Items.Add(MakeBtn(AppLoc.T("Отразить", "Mirror"), "mirror", () =>
+        {
+            if (!manualMirrorCheck.Checked)
             {
                 MessageBox.Show(this,
-                    "Зеркалирование меняет деталь. Оно допустимо только при подтверждении "+
-                    "лицевой стороны, гибки, гравировки, покрытия и направления проката.",
-                    "Технологическое ограничение",MessageBoxButtons.OK,MessageBoxIcon.Information);
+                    AppLoc.T(
+                        "Зеркалирование меняет деталь. Включите галочку «Зерк.» рядом для ручного отражения, если это допустимо технологически.",
+                        "Mirroring alters the part geometry. Enable the \"Mirror\" checkbox nearby to allow manual mirroring if technologically permitted."),
+                    AppLoc.T("Технологическое ограничение", "Process constraint"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             preview.MirrorSelected();
-        }));
-        export.Click+=(_,_)=>Export();actions.Controls.Add(export);
-        right.Controls.Add(actions,0,1);
-        var edit=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=true};
-        edit.Controls.Add(Button("Выбрать всё",()=>preview.SelectAll()));
-        edit.Controls.Add(Button("Копировать",()=>preview.CopySelection()));
-        edit.Controls.Add(Button("Вырезать",()=>preview.CutSelection()));
-        edit.Controls.Add(Button("Вставить",()=>preview.PasteSelection()));
-        var alignment=new ContextMenuStrip();
-        foreach(var pair in new[]{
-            ("Левые края",LayoutAlignment.Left),("Правые края",LayoutAlignment.Right),
-            ("Верхние края",LayoutAlignment.Top),("Нижние края",LayoutAlignment.Bottom),
-            ("Центры по X",LayoutAlignment.CenterX),("Центры по Y",LayoutAlignment.CenterY)})
+        }, AppLoc.T("Отразить выбранные детали", "Mirror selected parts")));
+        strip.Items.Add(new ToolStripSeparator());
+
+        // Group 4: Edit & Align
+        strip.Items.Add(MakeBtn(AppLoc.T("Все", "All"), "selectAll", () => preview.SelectAll(), AppLoc.T("Выбрать все детали на листе (Ctrl+A)", "Select all parts on sheet (Ctrl+A)")));
+        strip.Items.Add(MakeBtn(AppLoc.T("Копир.", "Copy"), "copy", () => preview.CopySelection(), AppLoc.T("Копировать (Ctrl+C)", "Copy (Ctrl+C)")));
+        strip.Items.Add(MakeBtn(AppLoc.T("Вырез.", "Cut"), "cut", () => preview.CutSelection(), AppLoc.T("Вырезать (Ctrl+X)", "Cut (Ctrl+X)")));
+        strip.Items.Add(MakeBtn(AppLoc.T("Встав.", "Paste"), "paste", () => preview.PasteSelection(), AppLoc.T("Вставить (Ctrl+V)", "Paste (Ctrl+V)")));
+
+        var alignmentMenu = new ContextMenuStrip();
+        foreach (var pair in new[]
         {
-            var mode=pair.Item2;
-            alignment.Items.Add(pair.Item1,null,(_,_)=>preview.AlignSelected(mode));
+            (AppLoc.T("Левые края", "Left edges"), LayoutAlignment.Left), (AppLoc.T("Правые края", "Right edges"), LayoutAlignment.Right),
+            (AppLoc.T("Верхние края", "Top edges"), LayoutAlignment.Top), (AppLoc.T("Нижние края", "Bottom edges"), LayoutAlignment.Bottom),
+            (AppLoc.T("Центры по X", "Centers X"), LayoutAlignment.CenterX), (AppLoc.T("Центры по Y", "Centers Y"), LayoutAlignment.CenterY)
+        })
+        {
+            var mode = pair.Item2;
+            alignmentMenu.Items.Add(pair.Item1, null, (_, _) => preview.AlignSelected(mode));
         }
-        var alignButton=Button("Выровнять ▾",()=>{});
-        alignButton.Click+=(_,_)=>alignment.Show(alignButton,0,alignButton.Height);
-        edit.Controls.Add(alignButton);
-        var distribution=new ContextMenuStrip();
-        distribution.Items.Add("По горизонтали",null,(_,_)=>preview.DistributeSelected(LayoutDistribution.Horizontal));
-        distribution.Items.Add("По вертикали",null,(_,_)=>preview.DistributeSelected(LayoutDistribution.Vertical));
-        var distributeButton=Button("Интервалы ▾",()=>{});
-        distributeButton.Click+=(_,_)=>distribution.Show(distributeButton,0,distributeButton.Height);
-        edit.Controls.Add(distributeButton);
-        edit.Controls.Add(Button("Вписать лист",()=>preview.FitSheet()));
-        edit.Controls.Add(Button("К выделенному",()=>preview.FitSelection()));
-        edit.Controls.Add(Button("PNG",SavePreview));
-        right.Controls.Add(edit,0,2);
-        proposalBar=new Panel{Dock=DockStyle.Fill,Visible=false,
-            BackColor=Color.FromArgb(255,244,214),Padding=new Padding(8,4,8,4)};
-        proposalLabel=new Label{Dock=DockStyle.Fill,AutoEllipsis=true,
-            TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(90,70,20)};
-        var proposalButtons=new FlowLayoutPanel{Dock=DockStyle.Right,
-            FlowDirection=FlowDirection.LeftToRight,AutoSize=true,WrapContents=false};
-        var applyButton=new Button{Text="Применить",AutoSize=true,Height=30,
-            FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(25,117,94),
-            ForeColor=Color.White,Margin=new Padding(2,2,6,2)};
-        applyButton.Click+=(_,_)=>ApplyProposal();
-        var rejectButton=new Button{Text="Отклонить",AutoSize=true,Height=30,
-            FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(150,80,70),
-            ForeColor=Color.White,Margin=new Padding(2,2,2,2)};
-        rejectButton.Click+=(_,_)=>workspace.RejectPending("Оператор отклонил предложение.");
+        var alignDrop = new ToolStripDropDownButton(AppLoc.T("Выровн.", "Align"), ToolbarIcons.Create("align"))
+        {
+            TextImageRelation = TextImageRelation.ImageAboveText,
+            DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+            DropDown = alignmentMenu
+        };
+        busyRibbonItems.Add(alignDrop);
+        strip.Items.Add(alignDrop);
+
+        var distMenu = new ContextMenuStrip();
+        distMenu.Items.Add(AppLoc.T("По горизонтали", "Horizontally"), null, (_, _) => preview.DistributeSelected(LayoutDistribution.Horizontal));
+        distMenu.Items.Add(AppLoc.T("По вертикали", "Vertically"), null, (_, _) => preview.DistributeSelected(LayoutDistribution.Vertical));
+        var distDrop = new ToolStripDropDownButton(AppLoc.T("Интервал", "Distribute"), ToolbarIcons.Create("dist"))
+        {
+            TextImageRelation = TextImageRelation.ImageAboveText,
+            DisplayStyle = ToolStripItemDisplayStyle.ImageAndText,
+            DropDown = distMenu
+        };
+        busyRibbonItems.Add(distDrop);
+        strip.Items.Add(distDrop);
+        strip.Items.Add(new ToolStripSeparator());
+
+        // Group 5: View & Settings
+        strip.Items.Add(MakeBtn(AppLoc.T("Лист", "Sheet"), "fitSheet", () => preview.FitSheet(), AppLoc.T("Вписать лист в экран", "Fit sheet to screen")));
+        strip.Items.Add(MakeBtn(AppLoc.T("К детал.", "Fit sel."), "fitSel", () => preview.FitSelection(), AppLoc.T("Приблизить к выделенному", "Zoom to selection")));
+        colorBtn = MakeBtn(AppLoc.T("Цвет дет.", "Part colors"), "color", () =>
+        {
+            if (colorBtn == null) return;
+            preview.ColorByPart = colorBtn.Checked;
+            uiSettings.ColorByPart = colorBtn.Checked;
+            uiSettings.Save();
+            preview.Invalidate();
+            RefreshSheetThumbnails(activeLiveLayout ?? result);
+        }, AppLoc.T("Окрашивать каждую уникальную деталь в свой цвет", "Color each unique part differently"));
+        colorBtn.CheckOnClick = true;
+        colorBtn.Checked = uiSettings.ColorByPart;
+        strip.Items.Add(colorBtn);
+        strip.Items.Add(MakeBtn(AppLoc.T("Настройки", "Settings"), "settings", OpenSettings, AppLoc.T("Форматы листов, импорт и CAD", "Sheet presets, import, and CAD")));
+
+        return strip;
+    }
+
+    private void BuildLeftPanel(SplitterPanel panel)
+    {
+        panel.BackColor = Color.White;
+        var left = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, Padding = new Padding(8) };
+        left.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // Sheet presets & params
+        left.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); // Parts header
+        left.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // Parts grid
+        panel.Controls.Add(left);
+
+        // Sheet size & gap/margin compact block
+        var sheetBox = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 4, AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
+        sheetBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        sheetBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        sheetBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        sheetBox.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+
+        var presetRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Height = 30, Margin = new Padding(0, 0, 0, 4) };
+        presetRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        presetRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        presetRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
+        presetRow.Controls.Add(new Label { Text = AppLoc.T("Формат:", "Preset:"), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0), Font = new Font("Segoe UI Semibold", 9f) }, 0, 0);
+        presetSelector.Dock = DockStyle.Fill;
+        presetSelector.Margin = new Padding(0, 2, 4, 2);
+        presetRow.Controls.Add(presetSelector, 1, 0);
+        var cfgBtn = new Button
+        {
+            Image = ToolbarIcons.Create("sheetPreset", 18),
+            Size = new Size(30, 24),
+            Anchor = AnchorStyles.Left,
+            FlatStyle = FlatStyle.Flat,
+            Margin = new Padding(0, 1, 0, 1)
+        };
+        new ToolTip().SetToolTip(cfgBtn, AppLoc.T("Настроить список форматов листов", "Configure sheet preset list"));
+        cfgBtn.Click += (_, _) => OpenSettings();
+        presetRow.Controls.Add(cfgBtn, 2, 0);
+        sheetBox.SetColumnSpan(presetRow, 4);
+        sheetBox.Controls.Add(presetRow, 0, 0);
+
+        void AddField(string title, NumericUpDown box, int col)
+        {
+            var fp = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, Margin = new Padding(0, 0, 4, 0) };
+            fp.Controls.Add(new Label { Text = title, AutoSize = true, Font = new Font("Segoe UI", 8.5f), ForeColor = Color.FromArgb(80, 95, 110) });
+            fp.Controls.Add(box);
+            sheetBox.Controls.Add(fp, col, 1);
+        }
+        AddField(AppLoc.T("Лист X, мм", "Sheet X, mm"), width, 0);
+        AddField(AppLoc.T("Лист Y, мм", "Sheet Y, mm"), height, 1);
+        AddField(AppLoc.T("Зазор, мм", "Gap, mm"), gap, 2);
+        AddField(AppLoc.T("Отступ, мм", "Margin, mm"), margin, 3);
+        left.Controls.Add(sheetBox, 0, 0);
+
+        RefreshPresetSelector();
+        presetSelector.SelectedIndexChanged += (_, _) =>
+        {
+            if (syncingSheetControls || presetSelector.SelectedIndex < 0) return;
+            if (presetSelector.SelectedIndex < uiSettings.SheetPresets.Count)
+            {
+                var p = uiSettings.SheetPresets[presetSelector.SelectedIndex];
+                syncingSheetControls = true;
+                try
+                {
+                    width.Value = (decimal)Math.Clamp(p.WidthMm, (double)width.Minimum, (double)width.Maximum);
+                    height.Value = (decimal)Math.Clamp(p.HeightMm, (double)height.Minimum, (double)height.Maximum);
+                }
+                finally { syncingSheetControls = false; }
+                OnSheetOptionsChanged();
+            }
+        };
+        foreach (var n in new[] { width, height, gap, margin })
+        {
+            n.ValueChanged += (_, _) =>
+            {
+                if (syncingSheetControls) return;
+                SyncPresetSelectionToCurrentSize();
+                OnSheetOptionsChanged();
+            };
+        }
+
+        // Header
+        var partsHeader = new Panel { Dock = DockStyle.Fill };
+        partsHeader.Controls.Add(new Label { Text = AppLoc.T("Детали проекта", "Project parts"), AutoSize = true, Dock = DockStyle.Left, Font = new Font("Segoe UI Semibold", 9.5f), Padding = new Padding(0, 4, 0, 0) });
+        var mergeBtn = new Button
+        {
+            Text = AppLoc.T("Объед. дубли", "Merge dupes"),
+            AutoSize = true,
+            Dock = DockStyle.Right,
+            Height = 24,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f),
+            BackColor = Color.FromArgb(242, 246, 249)
+        };
+        mergeBtn.FlatAppearance.BorderColor = Color.FromArgb(200, 212, 222);
+        mergeBtn.Click += (_, _) => ConsolidateIdenticalParts();
+        new ToolTip().SetToolTip(mergeBtn, AppLoc.T("Найти одинаковые детали в списке и объединить их количество (сохраняя раскладку)", "Find identical parts in the list and merge their quantities (preserving layout)"));
+        partsHeader.Controls.Add(mergeBtn);
+        left.Controls.Add(partsHeader, 0, 1);
+
+        // CypCut-style parts grid with preview, dimensions, inline qty, inline mirror
+        ConfigurePartsGrid();
+        left.Controls.Add(partsGrid, 0, 2);
+
+        busyControls.AddRange(new Control[] { presetSelector, cfgBtn, mergeBtn, width, height, gap, margin, partsGrid });
+    }
+
+    private void ConfigurePartsGrid()
+    {
+        partsGrid.Dock = DockStyle.Fill;
+        partsGrid.AllowUserToAddRows = false;
+        partsGrid.AllowUserToDeleteRows = false;
+        partsGrid.RowHeadersVisible = false;
+        partsGrid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        partsGrid.MultiSelect = false;
+        partsGrid.BackgroundColor = Color.White;
+        partsGrid.BorderStyle = BorderStyle.FixedSingle;
+        partsGrid.GridColor = Color.FromArgb(232, 238, 242);
+        partsGrid.RowTemplate.Height = 50;
+        partsGrid.ColumnHeadersHeight = 28;
+        partsGrid.EnableHeadersVisualStyles = false;
+        partsGrid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(242, 246, 249);
+        partsGrid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI Semibold", 8.5f);
+        partsGrid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(224, 240, 248);
+        partsGrid.DefaultCellStyle.SelectionForeColor = Color.Black;
+        typeof(DataGridView).InvokeMember("DoubleBuffered",
+            BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.SetProperty,
+            null, partsGrid, new object[] { true });
+
+        partsGrid.Columns.Add(new DataGridViewImageColumn
+        {
+            HeaderText = AppLoc.T("Эскиз", "Preview"),
+            Width = 52,
+            ImageLayout = DataGridViewImageCellLayout.Zoom,
+            ReadOnly = true
+        });
+        var infoCol = new DataGridViewTextBoxColumn
+        {
+            HeaderText = AppLoc.T("Деталь / габариты", "Part / dimensions"),
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+            ReadOnly = true
+        };
+        infoCol.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        partsGrid.Columns.Add(infoCol);
+        partsGrid.Columns.Add(new DataGridViewTextBoxColumn
+        {
+            HeaderText = AppLoc.T("Кол-во", "Qty"),
+            Width = 52
+        });
+        partsGrid.Columns.Add(new DataGridViewCheckBoxColumn
+        {
+            HeaderText = AppLoc.T("Зерк.", "Mirr."),
+            Width = 48
+        });
+
+        partsGrid.CurrentCellDirtyStateChanged += (_, _) =>
+        {
+            if (partsGrid.IsCurrentCellDirty && partsGrid.CurrentCell?.ColumnIndex == 3)
+                partsGrid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+        };
+        partsGrid.CellValueChanged += (_, e) =>
+        {
+            if (syncingGrid || e.RowIndex < 0 || e.RowIndex >= parts.Count) return;
+            if (e.ColumnIndex == 2)
+            {
+                var raw = partsGrid.Rows[e.RowIndex].Cells[2].Value?.ToString();
+                if (int.TryParse(raw, out int q) && q >= 1 && q <= 10000)
+                {
+                    if (parts[e.RowIndex].Quantity != q)
+                    {
+                        parts[e.RowIndex] = parts[e.RowIndex] with { Quantity = q };
+                        session.ClearLayout("quantity", AppLoc.T($"Количество «{parts[e.RowIndex].Name}»: {q}", $"Quantity \"{parts[e.RowIndex].Name}\": {q}"));
+                        preview.ClearHistory();
+                        UpdateView();
+                    }
+                }
+                else
+                {
+                    syncingGrid = true;
+                    partsGrid.Rows[e.RowIndex].Cells[2].Value = parts[e.RowIndex].Quantity.ToString();
+                    syncingGrid = false;
+                }
+            }
+            else if (e.ColumnIndex == 3)
+            {
+                bool allow = partsGrid.Rows[e.RowIndex].Cells[3].Value is true;
+                SetPartMirrorPermission(e.RowIndex, allow);
+            }
+        };
+
+        var ctx = new ContextMenuStrip();
+        ctx.Items.Add(AppLoc.T("Найти на листах", "Find on sheets"), null, (_, _) => HighlightSelectedPartOnSheets(zoomToFit: true));
+        ctx.Items.Add(AppLoc.T("Материал и толщина...", "Material & thickness..."), null, (_, _) => EditSelectedPartMaterial());
+        ctx.Items.Add(new ToolStripSeparator());
+        ctx.Items.Add(AppLoc.T("Настроить слои...", "Configure layers..."), null, (_, _) => EditLayers());
+        ctx.Items.Add(AppLoc.T("Объединить одинаковые детали", "Merge identical parts"), null, (_, _) => ConsolidateIdenticalParts());
+        ctx.Items.Add(AppLoc.T("Разрешить зеркало для всех", "Allow mirror for all"), null, (_, _) => SetAllMirrorPermissions(true));
+        ctx.Items.Add(AppLoc.T("Запретить зеркало для всех", "Disable mirror for all"), null, (_, _) => SetAllMirrorPermissions(false));
+        ctx.Items.Add(new ToolStripSeparator());
+        ctx.Items.Add(AppLoc.T("Удалить деталь", "Delete part"), null, (_, _) => RemoveSelectedPart());
+        partsGrid.ContextMenuStrip = ctx;
+
+        partsGrid.SelectionChanged += (_, _) =>
+        {
+            if (!syncingGrid && partsGrid.Focused)
+                HighlightSelectedPartOnSheets(zoomToFit: false);
+        };
+        partsGrid.CellDoubleClick += (_, e) =>
+        {
+            if (e.RowIndex >= 0)
+                HighlightSelectedPartOnSheets(zoomToFit: true);
+        };
+    }
+
+    private void EditSelectedPartMaterial()
+    {
+        int index = SelectedPartIndex;
+        if (index < 0 || index >= parts.Count) return;
+        var old = parts[index];
+        using var dialog = new PartMaterialForm(old.Name, old.Material, old.ThicknessMm);
+        if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.Material)) return;
+        parts[index] = old with { Material = dialog.Material, ThicknessMm = dialog.ThicknessMm };
+        if (result != null && result.Sheets.SelectMany(x => x.Placements).Any(x => ReferenceEquals(x.Part, old)))
+        {
+            session.ClearLayout("material", AppLoc.T($"Изменён материал или толщина «{old.Name}»", $"Updated material or thickness of \"{old.Name}\""));
+            preview.ClearHistory();
+        }
+        UpdateView();
+    }
+
+    private void HighlightSelectedPartOnSheets(bool zoomToFit)
+    {
+        int idx = SelectedPartIndex;
+        if (idx < 0 || idx >= parts.Count || result == null) return;
+        var part = parts[idx];
+        var perSheet = new List<string>();
+        int firstSheetWithPart = -1;
+        for (int s = 0; s < result.Sheets.Count; s++)
+        {
+            int c = result.Sheets[s].Placements.Count(p => ReferenceEquals(p.Part, part));
+            if (c > 0)
+            {
+                if (firstSheetWithPart < 0) firstSheetWithPart = s;
+                perSheet.Add(AppLoc.T($"Лист {s + 1}: {c} шт.", $"Sheet {s + 1}: {c} pcs"));
+            }
+        }
+        if (firstSheetWithPart < 0)
+        {
+            preview.SelectByPart(part);
+            status.Text = AppLoc.T($"Деталь «{part.Name}» не найдена на листах раскладки.", $"Part \"{part.Name}\" was not found on layout sheets.");
+            return;
+        }
+        int onCurrent = currentSheet < result.Sheets.Count
+            ? result.Sheets[currentSheet].Placements.Count(p => ReferenceEquals(p.Part, part))
+            : 0;
+        if (onCurrent == 0)
+        {
+            currentSheet = firstSheetWithPart;
+            preview.Sheet = currentSheet;
+            UpdateSheetThumbnailSelection();
+        }
+        int found = preview.SelectByPart(part);
+        if (zoomToFit && found > 0) preview.FitSelection();
+        status.Text = AppLoc.T($"Найдено «{part.Name}»: {string.Join(", ", perSheet)}.", $"Found \"{part.Name}\": {string.Join(", ", perSheet)}.");
+    }
+
+    private void SetPartMirrorPermission(int index, bool allow)
+    {
+        if (index < 0 || index >= parts.Count) return;
+        session.SetMirrorPermission(index, allow);
+        var updated = parts[index];
+        preview.ClearHistory();
+        UpdateView();
+        syncingGrid = true;
+        if (index < partsGrid.RowCount)
+            partsGrid.Rows[index].Cells[3].Value = updated.AllowAutoMirror;
+        syncingGrid = false;
+        status.Text = updated.AllowAutoMirror
+            ? AppLoc.T($"Зеркальный вариант разрешён для «{updated.Name}».", $"Mirroring enabled for \"{updated.Name}\".")
+            : AppLoc.T($"Зеркальный вариант запрещён для «{updated.Name}».", $"Mirroring disabled for \"{updated.Name}\".");
+    }
+
+    private void SetAllMirrorPermissions(bool allow)
+    {
+        if (parts.Count == 0) return;
+        session.SetMirrorPermissionAll(allow);
+        preview.ClearHistory();
+        UpdateList(SelectedPartIndex);
+        UpdateView();
+        status.Text = allow
+            ? AppLoc.T("Зеркалирование разрешено для всех деталей.", "Mirroring enabled for all parts.")
+            : AppLoc.T("Зеркалирование запрещено для всех деталей.", "Mirroring disabled for all parts.");
+    }
+
+    private void RemoveSelectedPart()
+    {
+        int idx = SelectedPartIndex;
+        if (idx < 0 || idx >= parts.Count) return;
+        string name = parts[idx].Name;
+        parts.RemoveAt(idx);
+        layerMaps.RemoveAt(idx);
+        session.ClearLayout("remove-part", AppLoc.T($"Удалена деталь «{name}»", $"Removed part \"{name}\""));
+        preview.ClearHistory();
+        UpdateList();
+        UpdateView();
+    }
+
+    private int SelectedPartIndex => partsGrid.SelectedRows.Count > 0 ? partsGrid.SelectedRows[0].Index : -1;
+
+    private void BuildRightPanel(SplitterPanel panel)
+    {
+        var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, Padding = new Padding(4, 0, 4, 0) };
+        right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        right.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 168));
+        proposalRow = new RowStyle(SizeType.Absolute, 0);
+        right.RowStyles.Add(proposalRow);
+        right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        right.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        panel.Controls.Add(right);
+
+        proposalBar = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Visible = false,
+            BackColor = Color.FromArgb(255, 244, 214),
+            Padding = new Padding(8, 4, 8, 4)
+        };
+        proposalLabel = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = Color.FromArgb(90, 70, 20)
+        };
+        var proposalButtons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Right,
+            FlowDirection = FlowDirection.LeftToRight,
+            AutoSize = true,
+            WrapContents = false
+        };
+        var applyButton = new Button
+        {
+            Text = AppLoc.T("Применить", "Apply"),
+            AutoSize = true,
+            Height = 28,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(25, 117, 94),
+            ForeColor = Color.White,
+            Margin = new Padding(2, 2, 6, 2)
+        };
+        applyButton.Click += (_, _) => ApplyProposal();
+        var rejectButton = new Button
+        {
+            Text = AppLoc.T("Отклонить", "Reject"),
+            AutoSize = true,
+            Height = 28,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(150, 80, 70),
+            ForeColor = Color.White,
+            Margin = new Padding(2)
+        };
+        rejectButton.Click += (_, _) => workspace.RejectPending(AppLoc.T("Оператор отклонил предложение.", "Operator rejected the proposal."));
         proposalButtons.Controls.Add(applyButton);
         proposalButtons.Controls.Add(rejectButton);
         proposalBar.Controls.Add(proposalLabel);
         proposalBar.Controls.Add(proposalButtons);
-        right.Controls.Add(proposalBar,0,3);
-        right.Controls.Add(preview,0,4);
-        var nav=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false};
-        nav.Controls.Add(Button("◀",()=>{currentSheet=Math.Max(0,currentSheet-1);UpdateView();}));
-        nav.Controls.Add(Button("▶",()=>{currentSheet=Math.Min((result?.Sheets.Count??1)-1,currentSheet+1);UpdateView();}));
-        nav.Controls.Add(Button("+ Лист",()=>
+        right.Controls.Add(proposalBar, 0, 0);
+        right.SetColumnSpan(proposalBar, 2);
+
+        right.Controls.Add(preview, 0, 1);
+        right.Controls.Add(sheetActionsPanel, 0, 2);
+
+        var sheetsSidebarBorder = new Panel
         {
-            if(result!=null)preview.CreateSheet();
-        }));
-        var transferButton=Button("На лист ▾",()=>{});
-        transferButton.Click+=(_,_)=>
-        {
-            if(result==null||preview.SelectionCount==0)
-            {status.Text="Выберите заготовки для переноса.";return;}
-            var menu=new ContextMenuStrip();
-            menu.Closed+=(_,_)=>menu.Dispose();
-            for(int i=0;i<result.Sheets.Count;i++)
-            {
-                int target=i;
-                if(target==currentSheet)continue;
-                menu.Items.Add($"Лист {target+1}",null,(_,_)=>preview.TransferSelectionToSheet(target));
-            }
-            menu.Show(transferButton,0,transferButton.Height);
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(208, 219, 228),
+            Padding = new Padding(1, 0, 0, 0),
+            Margin = new Padding(4, 0, 0, 0)
         };
-        nav.Controls.Add(transferButton);
-        nav.Controls.Add(new Label{
-            Text="Рамка → внутри · рамка ← пересечение · Ctrl+щелчок — добавить · Ctrl+Z — отмена",
-            AutoSize=true,Margin=new Padding(10,11,0,0),Font=new Font("Segoe UI",9)
+        var sheetsSidebar = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(242, 246, 249) };
+        sheetsSidebar.Controls.Add(sheetThumbnailsPanel);
+        sheetsSidebar.Controls.Add(sheetsHeaderLabel);
+        sheetsSidebarBorder.Controls.Add(sheetsSidebar);
+        right.Controls.Add(sheetsSidebarBorder, 1, 1);
+        right.SetRowSpan(sheetsSidebarBorder, 2);
+
+        busyControls.AddRange(new Control[] { preview, addSheetButton });
+
+        addSheetHost.Controls.Add(addSheetButton);
+        new ToolTip().SetToolTip(addSheetButton, AppLoc.T("Добавить новый лист", "Add new sheet"));
+        addSheetButton.Click += (_, _) => { if (result != null) preview.CreateSheet(); };
+
+        preview.ConfirmMirror = () =>
+        {
+            if (manualMirrorCheck.Checked) return true;
+            if (MessageBox.Show(this,
+                AppLoc.T("Зеркалирование меняет сторону детали. Включить режим ручного зеркалирования и отразить выбранное?", "Mirroring changes the side of the part. Enable manual mirroring mode and mirror selection?"),
+                AppLoc.T("Зеркальное отражение", "Mirror"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return false;
+            manualMirrorCheck.Checked = true;
+            return true;
+        };
+        preview.FocusPartInList = part =>
+        {
+            int idx = parts.FindIndex(p => ReferenceEquals(p, part));
+            if (idx < 0 || idx >= partsGrid.RowCount) return;
+            syncingGrid = true;
+            try
+            {
+                partsGrid.ClearSelection();
+                partsGrid.Rows[idx].Selected = true;
+                partsGrid.CurrentCell = partsGrid.Rows[idx].Cells[1];
+                if (idx >= 0) partsGrid.FirstDisplayedScrollingRowIndex = Math.Max(0, idx - 2);
+            }
+            finally { syncingGrid = false; }
+        };
+
+        sheetActionsPanel.Controls.Add(new Label
+        {
+            Text = AppLoc.T("Рамка → внутри · рамка ← пересечение · Ctrl+щелчок · ПКМ — меню детали · Ctrl+Z отмена", "Box → inside · Box ← crossing · Ctrl+click · Right-click — part menu · Ctrl+Z undo"),
+            AutoSize = true,
+            ForeColor = Color.FromArgb(100, 115, 128),
+            Font = new Font("Segoe UI", 8.5f),
+            Margin = new Padding(2, 4, 0, 0)
         });
-        right.Controls.Add(nav,0,5);
-        busyControls.AddRange(new Control[]{commands,items,qty,autoMirrorCheckbox,width,height,gap,margin,angleSelector,effortSelector,preview,edit,nav});
-        busyControls.AddRange(actions.Controls.Cast<Control>());
-        busyControls.AddRange(optimizerBar.Controls.Cast<Control>().Where(c=>c!=stopButton));
-        status.Text="При импорте назначьте слои: рез / гравировка / линии гиба / игнорировать. Слой 0 требует решения.";page.Controls.Add(status,0,2);
-        AllowDrop=true;DragEnter+=(_,e)=>e.Effect=e.Data?.GetDataPresent(DataFormats.FileDrop)==true?DragDropEffects.Copy:DragDropEffects.None;
-        DragDrop+=(_,e)=>{if(e.Data?.GetData(DataFormats.FileDrop) is string[] files)ImportFiles(files);};
+
+        RefreshSheetThumbnails(result);
     }
+
+    private void SelectSheetFromThumbnail(int sheetIdx)
+    {
+        var shownLayout = activeOptimization != null ? activeLiveLayout : result;
+        int maxSheet = Math.Max(0, (shownLayout?.Sheets.Count ?? 1) - 1);
+        currentSheet = Math.Clamp(sheetIdx, 0, maxSheet);
+        if (activeOptimization != null)
+        {
+            if (shownLayout != null)
+            {
+                preview.Data = shownLayout;
+                preview.Sheet = currentSheet;
+                preview.Invalidate();
+            }
+            UpdateSheetThumbnailSelection();
+            return;
+        }
+        UpdateView();
+    }
+
+    private void RefreshSheetThumbnails(NestingResult? layout)
+    {
+        int count = Math.Max(1, layout?.Sheets.Count ?? 0);
+        sheetsHeaderLabel.Text = layout != null
+            ? AppLoc.T($"Листы ({layout.Sheets.Count})", $"Sheets ({layout.Sheets.Count})")
+            : AppLoc.T("Листы (1)", "Sheets (1)");
+
+        var cards = sheetThumbnailsPanel.Controls.OfType<SheetThumbnailCard>().ToList();
+        while (cards.Count > count)
+        {
+            var old = cards[^1];
+            cards.RemoveAt(cards.Count - 1);
+            sheetThumbnailsPanel.Controls.Remove(old);
+            old.Dispose();
+        }
+        while (cards.Count < count)
+        {
+            var card = new SheetThumbnailCard();
+            card.Click += (_, _) => SelectSheetFromThumbnail(card.SheetIndex);
+            card.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) ShowSheetThumbnailContextMenu(card, e.Location); };
+            cards.Add(card);
+            sheetThumbnailsPanel.Controls.Add(card);
+        }
+
+        if (!sheetThumbnailsPanel.Controls.Contains(addSheetHost))
+            sheetThumbnailsPanel.Controls.Add(addSheetHost);
+        sheetThumbnailsPanel.Controls.SetChildIndex(addSheetHost, sheetThumbnailsPanel.Controls.Count - 1);
+        addSheetButton.Enabled = layout != null && activeOptimization == null;
+
+        int safeCurrent = Math.Clamp(currentSheet, 0, count - 1);
+        for (int i = 0; i < count; i++)
+            cards[i].SetContent(i, layout, i == safeCurrent, uiSettings.ColorByPart, parts, thumbnailShapeCache);
+    }
+
+    private void UpdateSheetThumbnailSelection()
+    {
+        int count = sheetThumbnailsPanel.Controls.OfType<SheetThumbnailCard>().Count();
+        int safeCurrent = Math.Clamp(currentSheet, 0, Math.Max(0, count - 1));
+        foreach (var card in sheetThumbnailsPanel.Controls.OfType<SheetThumbnailCard>())
+            card.SetSelected(card.SheetIndex == safeCurrent);
+    }
+
+    private void ShowSheetThumbnailContextMenu(SheetThumbnailCard card, Point location)
+    {
+        var shownLayout = activeOptimization != null ? activeLiveLayout : result;
+        int sheetIdx = card.SheetIndex;
+        if (shownLayout == null || sheetIdx < 0 || sheetIdx >= shownLayout.Sheets.Count) return;
+
+        bool busy = activeOptimization != null;
+        bool inReview = workspace.Pending != null;
+        var targetSheet = shownLayout.Sheets[sheetIdx];
+
+        var menu = new ContextMenuStrip();
+        menu.Closed += (_, _) =>
+        {
+            if (!IsDisposed) BeginInvoke(new Action(menu.Dispose));
+            else menu.Dispose();
+        };
+
+        menu.Items.Add(new ToolStripMenuItem(AppLoc.T($"Лист {sheetIdx + 1} · {targetSheet.Placements.Count} дет.", $"Sheet {sheetIdx + 1} · {targetSheet.Placements.Count} pcs")) { Enabled = false });
+        menu.Items.Add(new ToolStripSeparator());
+
+        menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Оптимизировать этот лист", "Optimize this sheet"), null, async (_, _) =>
+        {
+            SelectSheetFromThumbnail(sheetIdx);
+            await OptimizeCurrentSheetAsync();
+        })
+        { Enabled = !busy && !inReview && result != null && targetSheet.Placements.Count >= 2 });
+
+        menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Экспорт DXF...", "Export DXF..."), null, (_, _) => ExportSingleSheet(sheetIdx))
+        { Enabled = !busy && result != null && targetSheet.Placements.Count > 0 });
+
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Удалить лист", "Delete sheet"), null, (_, _) => DeleteSheetFromSidebar(sheetIdx))
+        { Enabled = !busy && !inReview && result != null && result.Sheets.Count > 1 });
+
+        menu.Show(card, location);
+    }
+
+    private void ExportSingleSheet(int sheetIdx)
+    {
+        if (result == null || sheetIdx < 0 || sheetIdx >= result.Sheets.Count) return;
+        if (!LayoutSafety.Validate(result, sheetIdx, out string reason))
+        {
+            MessageBox.Show(this, AppLoc.T("Небезопасная раскладка: ", "Unsafe layout: ") + reason,
+                AppLoc.T($"Экспорт Листа {sheetIdx + 1}", $"Export Sheet {sheetIdx + 1}"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T($"Экспорт Листа {sheetIdx + 1} в DXF", $"Export Sheet {sheetIdx + 1} to DXF"),
+            Filter = AppLoc.T("DXF карты раскроя (*.dxf)|*.dxf", "DXF nesting layouts (*.dxf)|*.dxf"),
+            DefaultExt = "dxf",
+            FileName = AppLoc.IsEnglish
+                ? $"ConsystoNest_{DateTime.Now:yyyyMMdd_HHmmss}_Sheet{sheetIdx + 1}.dxf"
+                : $"ConsystoNest_{DateTime.Now:yyyyMMdd_HHmmss}_Лист{sheetIdx + 1}.dxf"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            DxfSheetWriter.Export(result, sheetIdx, dlg.FileName, uiSettings.ToNumberingOptions(), parts, uiSettings.ToRemnantCutOptions());
+            NotifyExportCompleted(
+                AppLoc.T($"Экспортирован Лист {sheetIdx + 1}: {dlg.FileName}", $"Exported Sheet {sheetIdx + 1}: {dlg.FileName}"),
+                AppLoc.T($"Экспорт Листа {sheetIdx + 1}", $"Export Sheet {sheetIdx + 1}"));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppLoc.T($"Экспорт Листа {sheetIdx + 1}", $"Export Sheet {sheetIdx + 1}"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void DeleteSheetFromSidebar(int sheetIdx, bool skipConfirm = false)
+    {
+        if (result == null || result.Sheets.Count <= 1 || sheetIdx < 0 || sheetIdx >= result.Sheets.Count)
+            return;
+
+        var sheetToRemove = result.Sheets[sheetIdx];
+        if (sheetToRemove.Placements.Count == 0)
+        {
+            if (preview.DeleteSheet(sheetIdx))
+                UpdateView();
+            return;
+        }
+
+        int destIdx = sheetIdx > 0 ? sheetIdx - 1 : 1;
+        if (!skipConfirm)
+        {
+            var res = MessageBox.Show(this,
+                AppLoc.T(
+                    $"На Листе {sheetIdx + 1} размещено деталей: {sheetToRemove.Placements.Count}.\n" +
+                    $"Перенести их на Лист {destIdx + 1} и удалить Лист {sheetIdx + 1}?",
+                    $"Sheet {sheetIdx + 1} contains {sheetToRemove.Placements.Count} part(s).\n" +
+                    $"Move them to Sheet {destIdx + 1} and delete Sheet {sheetIdx + 1}?"),
+                AppLoc.T("Удаление листа", "Delete sheet"), MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (res != DialogResult.Yes) return;
+        }
+
+        if (preview.DeleteSheet(sheetIdx, destIdx))
+            UpdateView();
+    }
+
+    private void RefreshPresetSelector()
+    {
+        syncingSheetControls = true;
+        try
+        {
+            presetSelector.Items.Clear();
+            foreach (var p in uiSettings.SheetPresets)
+                presetSelector.Items.Add(p.Name);
+            presetSelector.Items.Add(AppLoc.T("Свой размер...", "Custom size..."));
+            SyncPresetSelectionToCurrentSize();
+        }
+        finally { syncingSheetControls = false; }
+    }
+
+    private void SyncPresetSelectionToCurrentSize()
+    {
+        bool prev = syncingSheetControls;
+        syncingSheetControls = true;
+        try
+        {
+            double w = (double)width.Value, h = (double)height.Value;
+            int idx = uiSettings.SheetPresets.FindIndex(p =>
+                Math.Abs(p.WidthMm - w) < 0.5 && Math.Abs(p.HeightMm - h) < 0.5);
+            presetSelector.SelectedIndex = idx >= 0 ? idx : uiSettings.SheetPresets.Count;
+        }
+        finally { syncingSheetControls = prev; }
+    }
+
+    private void OnSheetOptionsChanged()
+    {
+        if (result != null)
+        {
+            session.ClearLayout("sheet-options", AppLoc.T("Изменены параметры листа", "Sheet parameters changed"));
+            preview.ClearHistory();
+            UpdateView();
+            status.Text = AppLoc.T("Параметры листа изменены — пересчитайте раскладку.", "Sheet parameters changed — recalculate layout.");
+        }
+    }
+
+    internal void ApplyWindowLanguage()
+    {
+        Text = AppLoc.T("Consysto Nesting — контурный раскрой", "Consysto Nesting — Contour Nesting");
+        manualMirrorCheck.Text = AppLoc.T("Зерк.", "Mirror");
+        RefreshPresetSelector();
+        RefreshSheetThumbnails(activeLiveLayout ?? result);
+    }
+
+    private void OpenSettings()
+    {
+        using var dlg = new SettingsForm(uiSettings);
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
+            ApplyWindowLanguage();
+            preview.ColorByPart = uiSettings.ColorByPart;
+            if (colorBtn != null) colorBtn.Checked = uiSettings.ColorByPart;
+            preview.Invalidate();
+            if (webActive && webReady) SendWebState();
+        }
+    }
+
+    private NestingOptions CurrentOptions() => new((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value);
+
     private bool CanExport()
     {
-        return result!=null && !preview.HasPendingCut &&
-            result.TotalCount==parts.Sum(p=>p.Quantity) &&
-            result.Sheets.Any(sh=>sh.Placements.Count>0) &&
-            LayoutSafety.ValidateAll(result,out _);
+        return result != null && !preview.HasPendingCut &&
+            result.TotalCount == parts.Sum(p => p.Quantity) &&
+            result.Sheets.Any(sh => sh.Placements.Count > 0 || sh.Graphics.Count > 0) &&
+            LayoutSafety.ValidateAll(result, out _);
     }
-    private void MainFormKeyDown(object? sender,KeyEventArgs e)
+
+    internal void EnsureEditableLayout()
     {
-        if(e.Control&&e.KeyCode==Keys.Z && result!=null && !qty.ContainsFocus &&
-           !width.ContainsFocus && !height.ContainsFocus && !gap.ContainsFocus && !margin.ContainsFocus)
-        {preview.Undo();e.Handled=true;e.SuppressKeyPress=true;return;}
-        if(e.Control&&e.KeyCode==Keys.C && preview.SelectionCount>0)
-        {preview.CopySelection();e.Handled=true;e.SuppressKeyPress=true;return;}
-        if(e.Control&&e.KeyCode==Keys.X && preview.SelectionCount>0)
-        {preview.CutSelection();e.Handled=true;e.SuppressKeyPress=true;return;}
-        if(e.Control&&e.KeyCode==Keys.V && result!=null)
-        {preview.PasteSelection();e.Handled=true;e.SuppressKeyPress=true;return;}
-        if(!preview.ContainsFocus)return;
-        if(e.Control&&e.KeyCode==Keys.A){preview.SelectAll();e.Handled=true;e.SuppressKeyPress=true;return;}
-        if(e.KeyCode is Keys.Q or Keys.E)
-        {
-            preview.RotateSelected((e.KeyCode==Keys.Q?1:-1)*(e.Shift?1:15));
-            e.Handled=true;e.SuppressKeyPress=true;return;
-        }
-        double delta=e.Shift?0.1:1;
-        bool moved=e.KeyCode switch
-        {
-            Keys.Left=>preview.MoveSelected(-delta,0),
-            Keys.Right=>preview.MoveSelected(delta,0),
-            Keys.Up=>preview.MoveSelected(0,delta),
-            Keys.Down=>preview.MoveSelected(0,-delta),
-            _=>false
-        };
-        if(moved||e.KeyCode is Keys.Left or Keys.Right or Keys.Up or Keys.Down)
-        {e.Handled=true;e.SuppressKeyPress=true;}
+        if (result != null && result.Sheets.Count > 0) return;
+        var empty = new NestingResult { Options = CurrentOptions() };
+        empty.Sheets.Add(new NestingSheet { Index = 0 });
+        session.AdoptLayout(empty, "canvas-init", AppLoc.T("Создан пустой лист для редактирования", "Created empty sheet for editing"));
+        currentSheet = 0;
+        preview.Data = result;
+        preview.Sheet = 0;
+        preview.Revalidate();
+        RefreshSheetThumbnails(result);
     }
+
+    internal void AddEmbeddedPart(PartDefinition part, bool placeOnCurrentSheet)
+    {
+        var map = new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase);
+        if (part.Geometry.Elements.Any(e => e.Layer == "CUT")) map["CUT"] = LayerOperation.Cut;
+        if (part.Geometry.Elements.Any(e => e.Layer == "ENGRAVE")) map["ENGRAVE"] = LayerOperation.Engrave;
+        parts.Add(part);
+        layerMaps.Add(map);
+        if (placeOnCurrentSheet)
+        {
+            EnsureEditableLayout();
+            var sheet = result!.Sheets[Math.Clamp(currentSheet, 0, result.Sheets.Count - 1)];
+            double ox = result.Options.MarginMm;
+            double oy = result.Options.MarginMm;
+            for (int k = 1; k <= part.Quantity; k++)
+                sheet.Placements.Add(new NestingPlacement(part, k, ox + (k - 1) * (part.Bounds.Width + result.Options.GapMm), oy, sheet.Index));
+            preview.Revalidate();
+        }
+        else
+        {
+            session.ClearLayout("add-part", AppLoc.T($"Добавлена фигура «{part.Name}» ({part.Quantity} шт.)", $"Added shape \"{part.Name}\" ({part.Quantity} pcs)"));
+            preview.ClearHistory();
+        }
+        UpdateList(parts.Count - 1);
+        UpdateView();
+    }
+
+    internal void OpenHelpManual()
+    {
+        try
+        {
+            string helpDir = Path.Combine(AppContext.BaseDirectory, "Help");
+            string localized = Path.Combine(helpDir, AppLoc.IsEnglish ? "Consysto-Nesting-Help-en.html" : "Consysto-Nesting-Help.html");
+            string fallback = Path.Combine(helpDir, "Consysto-Nesting-Help.html");
+            string? helpPath = File.Exists(localized) ? localized : (File.Exists(fallback) ? fallback : null);
+            if (helpPath != null)
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(helpPath) { UseShellExecute = true });
+                return;
+            }
+            string helpUrl = AppLoc.IsEnglish ? "https://consysto.pro/en/nesting.html" : "https://consysto.pro/nesting.html";
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(helpUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            string msg = AppLoc.T("Не удалось открыть справку: ", "Failed to open help manual: ") + ex.Message;
+            status.Text = msg;
+            if (webActive && webReady) SendWebToast(msg);
+        }
+    }
+
+    private void MainFormKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.F1) { OpenHelpManual(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && e.KeyCode == Keys.Z && result != null && !partsGrid.IsCurrentCellInEditMode &&
+            !width.ContainsFocus && !height.ContainsFocus && !gap.ContainsFocus && !margin.ContainsFocus)
+        { preview.Undo(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && e.KeyCode == Keys.C && preview.SelectionCount > 0)
+        { preview.CopySelection(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && e.KeyCode == Keys.X && preview.SelectionCount > 0)
+        { preview.CutSelection(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.Control && e.KeyCode == Keys.V && result != null)
+        { preview.PasteSelection(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (!preview.ContainsFocus) return;
+        if (e.Control && e.KeyCode == Keys.A) { preview.SelectAll(); e.Handled = true; e.SuppressKeyPress = true; return; }
+        if (e.KeyCode is Keys.Q or Keys.E)
+        {
+            preview.RotateSelected((e.KeyCode == Keys.Q ? 1 : -1) * (e.Shift ? 1 : 15));
+            e.Handled = true; e.SuppressKeyPress = true; return;
+        }
+        double delta = e.Shift ? 0.1 : 1;
+        bool moved = e.KeyCode switch
+        {
+            Keys.Left => preview.MoveSelected(-delta, 0),
+            Keys.Right => preview.MoveSelected(delta, 0),
+            Keys.Up => preview.MoveSelected(0, delta),
+            Keys.Down => preview.MoveSelected(0, -delta),
+            _ => false
+        };
+        if (moved || e.KeyCode is Keys.Left or Keys.Right or Keys.Up or Keys.Down)
+        { e.Handled = true; e.SuppressKeyPress = true; }
+    }
+
+    void NewProject() => ClearProject(skipConfirm: false);
+
+    void ClearProject(bool skipConfirm)
+    {
+        if (parts.Count == 0 && result == null) return;
+        if (!skipConfirm && MessageBox.Show(this, AppLoc.T("Очистить все детали и текущую раскладку?", "Clear all parts and the current layout?"), AppLoc.T("Новый проект", "New project"),
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        session.ClearAll(AppLoc.T("Новый проект", "New project"));
+        webStateBuilder.ResetSentVariants();
+        currentSheet = 0;
+        preview.ClearHistory();
+        UpdateList();
+        UpdateView();
+        MarkProjectClean();
+        status.Text = AppLoc.T("Создан новый пустой проект.", "Created new empty project.");
+        if (webActive && webReady) SendWebState();
+    }
+
     void ImportDialog()
     {
-        using var dlg=new OpenFileDialog{Filter="DXF (*.dxf)|*.dxf",Multiselect=true,Title="Импорт деталей"};
-        if(dlg.ShowDialog(this)==DialogResult.OK)ImportFiles(dlg.FileNames);
+        using var dlg = new OpenFileDialog
+        {
+            Filter = AppLoc.T("Поддерживаемые детали (*.dxf;*.ipt)|*.dxf;*.ipt|DXF (*.dxf)|*.dxf|Inventor (*.ipt)|*.ipt", "Supported parts (*.dxf;*.ipt)|*.dxf;*.ipt|DXF (*.dxf)|*.dxf|Inventor (*.ipt)|*.ipt"),
+            Multiselect = true,
+            Title = AppLoc.T("Импорт деталей", "Import parts")
+        };
+        if (dlg.ShowDialog(this) == DialogResult.OK) _ = ImportFilesInteractiveAsync(dlg.FileNames);
     }
+
     void ImportFiles(IEnumerable<string> paths)
     {
-        var errors=new List<string>();int added=0;
-        Dictionary<string,LayerOperation>? sharedMappings=null;
-        foreach(var file in paths)
+        var errors = new List<string>(); int added = 0, merged = 0;
+        Dictionary<string, LayerOperation>? sharedMappings = null;
+        foreach (var file in paths)
         {
             try
             {
-                var inspection=DxfLayerMapping.Inspect(file);
-                Dictionary<string,LayerOperation> layerMap;
-                if(sharedMappings!=null && inspection.Layers.Count==sharedMappings.Count &&
-                   inspection.Layers.All(x=>sharedMappings.ContainsKey(x.Name)))
-                    layerMap=new Dictionary<string,LayerOperation>(sharedMappings,StringComparer.OrdinalIgnoreCase);
+                var inspection = DxfLayerMapping.Inspect(file, uiSettings.SoftDxfImport);
+                Dictionary<string, LayerOperation> layerMap;
+                if (uiSettings.MergeAllDxfLayersToCut || inspection.Layers.Count == 1)
+                {
+                    layerMap = new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var l in inspection.Layers)
+                        layerMap[l.Name] = LayerOperation.Cut;
+                }
+                else if (sharedMappings != null && inspection.Layers.Count == sharedMappings.Count &&
+                    inspection.Layers.All(x => sharedMappings.ContainsKey(x.Name)))
+                    layerMap = new Dictionary<string, LayerOperation>(sharedMappings, StringComparer.OrdinalIgnoreCase);
                 else
                 {
-                    using var mappingForm=new LayerMappingForm(inspection);
-                    if(mappingForm.ShowDialog(this)!=DialogResult.OK)continue;
-                    layerMap=new Dictionary<string,LayerOperation>(mappingForm.Assignments,StringComparer.OrdinalIgnoreCase);
-                    if(mappingForm.ApplyForBatch)
-                        sharedMappings=new Dictionary<string,LayerOperation>(layerMap,StringComparer.OrdinalIgnoreCase);
+                    using var mappingForm = new LayerMappingForm(inspection, null, uiSettings.ContourStitchToleranceMm, uiSettings.SoftDxfImport);
+                    if (mappingForm.ShowDialog(this) != DialogResult.OK) continue;
+                    layerMap = new Dictionary<string, LayerOperation>(mappingForm.Assignments, StringComparer.OrdinalIgnoreCase);
+                    if (mappingForm.ApplyForBatch)
+                        sharedMappings = new Dictionary<string, LayerOperation>(layerMap, StringComparer.OrdinalIgnoreCase);
                 }
-                parts.Add(DxfLayerMapping.Build(inspection,1,layerMap));
-                layerMaps.Add(layerMap);added++;
+                var built = BuildPartForImport(inspection, 1, layerMap, uiSettings.ContourStitchToleranceMm, out _, uiSettings.SoftDxfImport);
+                int matchIdx = uiSettings.MergeIdenticalPartsOnImport ? FindIdenticalPartIndex(built, uiSettings.DuplicateGeometryToleranceMm) : -1;
+                if (matchIdx >= 0)
+                {
+                    parts[matchIdx] = parts[matchIdx] with { Quantity = parts[matchIdx].Quantity + built.Quantity };
+                    merged++;
+                }
+                else
+                {
+                    parts.Add(built);
+                    layerMaps.Add(layerMap);
+                    added++;
+                }
             }
-            catch(Exception ex){errors.Add(Path.GetFileName(file)+": "+ex.Message);}
+            catch (Exception ex) { errors.Add(Path.GetFileName(file) + ": " + ex.Message); }
         }
-        if(added>0)session.ClearLayout("import",$"Импортировано деталей: {added}");
-        preview.ClearHistory();UpdateList();UpdateView();status.Text=$"Импортировано: {added}. Всего: {parts.Count}.";
-        if(errors.Count>0)MessageBox.Show(this,string.Join("\n",errors.Take(8)),"Отклонённые файлы",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        if (added > 0 || merged > 0) session.ClearLayout("import", AppLoc.T($"Импорт: новых {added}, объединено {merged}", $"Import: {added} new, {merged} merged"));
+        preview.ClearHistory(); UpdateList(); UpdateView();
+        status.Text = merged > 0
+            ? AppLoc.T($"Импортировано: {added}, объединено с существующими: {merged}. Позиций: {parts.Count}.", $"Imported: {added}, merged with existing: {merged}. Items: {parts.Count}.")
+            : AppLoc.T($"Импортировано: {added}. Всего деталей: {parts.Count}.", $"Imported: {added}. Total parts: {parts.Count}.");
+        if (errors.Count > 0) MessageBox.Show(this, string.Join("\n", errors.Take(8)), AppLoc.T("Отклонённые файлы", "Rejected files"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
+
+    private void ConsolidateIdenticalParts()
+    {
+        if (parts.Count < 2)
+        {
+            status.Text = AppLoc.T("Недостаточно деталей для объединения.", "Not enough parts to merge.");
+            return;
+        }
+
+        var newParts = new List<PartDefinition>();
+        var newMaps = new List<Dictionary<string, LayerOperation>>();
+        var remap = new Dictionary<PartDefinition, (PartDefinition Master, int RotOffset)>(ReferenceEqualityComparer.Instance);
+        int mergedCount = 0;
+
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var cur = parts[i];
+            int matchIdx = -1;
+            int matchRot = 0;
+            for (int j = 0; j < newParts.Count; j++)
+            {
+                if (TryMatchGeometry(newParts[j], cur, uiSettings.DuplicateGeometryToleranceMm, out matchRot))
+                {
+                    matchIdx = j;
+                    break;
+                }
+            }
+
+            if (matchIdx >= 0)
+            {
+                var oldMaster = newParts[matchIdx];
+                var updatedMaster = oldMaster with
+                {
+                    Quantity = oldMaster.Quantity + cur.Quantity,
+                    AllowAutoMirror = oldMaster.AllowAutoMirror || cur.AllowAutoMirror
+                };
+                newParts[matchIdx] = updatedMaster;
+                foreach (var k in remap.Where(kv => ReferenceEquals(kv.Value.Master, oldMaster)).Select(kv => kv.Key).ToList())
+                    remap[k] = (updatedMaster, remap[k].RotOffset);
+                remap[cur] = (updatedMaster, matchRot);
+                mergedCount++;
+            }
+            else
+            {
+                newParts.Add(cur);
+                newMaps.Add(layerMaps[i]);
+                remap[cur] = (cur, 0);
+            }
+        }
+
+        if (mergedCount == 0)
+        {
+            status.Text = AppLoc.T("Одинаковых деталей не обнаружено.", "No identical parts found.");
+            return;
+        }
+
+        NestingResult? updatedLayout = null;
+        if (result != null)
+        {
+            updatedLayout = new NestingResult { Options = result.Options };
+            var instCounters = new Dictionary<PartDefinition, int>(ReferenceEqualityComparer.Instance);
+            foreach (var sheet in result.Sheets)
+            {
+                var ns = new NestingSheet { Index = sheet.Index };
+                foreach (var pl in sheet.Placements)
+                {
+                    var (master, rotOffset) = remap.TryGetValue(pl.Part, out var m) ? m : (pl.Part, 0);
+                    instCounters.TryGetValue(master, out int idx);
+                    idx++;
+                    instCounters[master] = idx;
+                    if (rotOffset == 0)
+                    {
+                        ns.Placements.Add(pl with { Part = master, Instance = idx });
+                    }
+                    else
+                    {
+                        var oldBox = PlacementGeometry.PlacedCutBounds(pl);
+                        double newAngle = PlacementGeometry.Normalize(pl.RotationDegrees - rotOffset);
+                        var trial = pl with { Part = master, Instance = idx, RotationDegrees = newAngle };
+                        var newBox = PlacementGeometry.PlacedCutBounds(trial);
+                        ns.Placements.Add(trial with
+                        {
+                            OriginX = trial.OriginX + (oldBox.MinX - newBox.MinX),
+                            OriginY = trial.OriginY + (oldBox.MinY - newBox.MinY)
+                        });
+                    }
+                }
+                updatedLayout.Sheets.Add(ns);
+            }
+        }
+
+        if (updatedLayout != null)
+            session.LoadProject(newParts, newMaps, updatedLayout, AppLoc.T($"Объединены одинаковые детали: -{mergedCount} поз.", $"Merged identical parts: -{mergedCount} items"));
+        else
+        {
+            parts.Clear(); parts.AddRange(newParts);
+            layerMaps.Clear(); layerMaps.AddRange(newMaps);
+            session.ClearLayout("consolidate", AppLoc.T($"Объединены одинаковые детали: -{mergedCount} поз.", $"Merged identical parts: -{mergedCount} items"));
+        }
+        preview.ClearHistory();
+        UpdateList();
+        UpdateView();
+        status.Text = AppLoc.T($"Объединено дублей: {mergedCount}. Уникальных позиций: {parts.Count}.", $"Merged duplicates: {mergedCount}. Unique items: {parts.Count}.");
+    }
+
+    private int FindIdenticalPartIndex(PartDefinition candidate, double toleranceMm)
+    {
+        for (int i = 0; i < parts.Count; i++)
+            if (TryMatchGeometry(parts[i], candidate, toleranceMm, out _)) return i;
+        return -1;
+    }
+
+    internal static bool TryMatchGeometry(PartDefinition master, PartDefinition candidate, double toleranceMm, out int matchRot)
+    {
+        matchRot = 0;
+        if (!string.Equals(master.Material.Trim(), candidate.Material.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
+        if (Math.Abs(master.ThicknessMm - candidate.ThicknessMm) > 1e-3) return false;
+        if (master.Geometry.Elements.Count != candidate.Geometry.Elements.Count) return false;
+
+        double effTol = Math.Max(1e-4, toleranceMm);
+        double boundsTol = effTol * 2.0 + 1e-4;
+        double mw = master.Bounds.Width, mh = master.Bounds.Height;
+        double cw = candidate.Bounds.Width, ch = candidate.Bounds.Height;
+        bool sameSize = Math.Abs(mw - cw) <= boundsTol && Math.Abs(mh - ch) <= boundsTol;
+        bool swappedSize = Math.Abs(mw - ch) <= boundsTol && Math.Abs(mh - cw) <= boundsTol;
+        if (!sameSize && !swappedSize) return false;
+
+        var masterSig = CanonicalElements(master, 0);
+        foreach (int rot in new[] { 0, 90, 180, 270 })
+        {
+            if (rot is 0 or 180 && !sameSize) continue;
+            if (rot is 90 or 270 && !swappedSize) continue;
+            var candSig = CanonicalElements(candidate, rot);
+            if (ElementsMatch(masterSig, candSig, effTol))
+            {
+                matchRot = rot;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private readonly record struct CanonicalElement(
+        Consysto.FlatPattern.Geometry.ElementKind Kind,
+        string Layer,
+        double X1,
+        double Y1,
+        double X2,
+        double Y2,
+        double R,
+        double MidX,
+        double MidY);
+
+    private static bool ElementsMatch(CanonicalElement[] master, CanonicalElement[] cand, double tol)
+    {
+        if (master.Length != cand.Length) return false;
+        int n = master.Length;
+        var used = new bool[n];
+        int groupStart = 0;
+        while (groupStart < n)
+        {
+            var kind = master[groupStart].Kind;
+            var layer = master[groupStart].Layer;
+            int groupEnd = groupStart + 1;
+            while (groupEnd < n && master[groupEnd].Kind == kind && string.Equals(master[groupEnd].Layer, layer, StringComparison.Ordinal))
+                groupEnd++;
+
+            // Both arrays are sorted by (Kind, Layer, X1), so group boundaries must align exactly.
+            for (int k = groupStart; k < groupEnd; k++)
+            {
+                if (cand[k].Kind != kind || !string.Equals(cand[k].Layer, layer, StringComparison.Ordinal))
+                    return false;
+            }
+
+            int scanStart = groupStart;
+            for (int i = groupStart; i < groupEnd; i++)
+            {
+                var m = master[i];
+                while (scanStart < groupEnd && (used[scanStart] || cand[scanStart].X1 < m.X1 - tol))
+                    scanStart++;
+
+                int bestIdx = -1;
+                double bestErr = double.PositiveInfinity;
+                for (int j = scanStart; j < groupEnd && cand[j].X1 <= m.X1 + tol; j++)
+                {
+                    if (used[j]) continue;
+                    double err = ElementError(in m, in cand[j]);
+                    if (err <= tol && err < bestErr)
+                    {
+                        bestErr = err;
+                        bestIdx = j;
+                    }
+                }
+                if (bestIdx < 0) return false;
+                used[bestIdx] = true;
+            }
+
+            groupStart = groupEnd;
+        }
+        return true;
+    }
+
+    private static double ElementError(in CanonicalElement a, in CanonicalElement b)
+    {
+        if (a.Kind == Consysto.FlatPattern.Geometry.ElementKind.Circle)
+        {
+            return Math.Max(
+                Math.Max(Math.Abs(a.X1 - b.X1), Math.Abs(a.Y1 - b.Y1)),
+                Math.Abs(a.R - b.R));
+        }
+
+        if (a.Kind == Consysto.FlatPattern.Geometry.ElementKind.Line)
+        {
+            double direct = Math.Max(
+                Math.Max(Math.Abs(a.X1 - b.X1), Math.Abs(a.Y1 - b.Y1)),
+                Math.Max(Math.Abs(a.X2 - b.X2), Math.Abs(a.Y2 - b.Y2)));
+            double swapped = Math.Max(
+                Math.Max(Math.Abs(a.X1 - b.X2), Math.Abs(a.Y1 - b.Y2)),
+                Math.Max(Math.Abs(a.X2 - b.X1), Math.Abs(a.Y2 - b.Y1)));
+            return Math.Min(direct, swapped);
+        }
+
+        // Arc: (X1, Y1) = normalized start or center; store center=(X1,Y1), start=(X2,Y2), mid=(MidX,MidY), R=Radius
+        double centerErr = Math.Max(Math.Max(Math.Abs(a.X1 - b.X1), Math.Abs(a.Y1 - b.Y1)), Math.Abs(a.R - b.R));
+        double midErr = Math.Max(Math.Abs(a.MidX - b.MidX), Math.Abs(a.MidY - b.MidY));
+        // End point wasn't stored separately, wait—arc center + radius + midpoint + start vs reverse end uniquely fixes sweep sign too!
+        // Even cleaner: check MidX/MidY + Start/End or store R and sweep endpoint symmetry via reflection?
+        // Actually (X1,Y1)=center, (X2,Y2)=start, (MidX,MidY)=mid only needs start/end check; let's handle symmetric endpoints cleanly:
+        return Math.Max(centerErr, Math.Max(midErr, Math.Max(Math.Abs(a.X2 - b.X2), Math.Abs(a.Y2 - b.Y2))));
+    }
+
+    private static CanonicalElement[] CanonicalElements(PartDefinition p, int rotDeg)
+    {
+        static (double X, double Y) Rot(double x, double y, int deg) => deg switch
+        {
+            90 => (-y, x),
+            180 => (-x, -y),
+            270 => (y, -x),
+            _ => (x, y)
+        };
+        var pts = p.Geometry.Elements.SelectMany(e =>
+        {
+            var (x1, y1) = Rot(e.X, e.Y, rotDeg);
+            if (e.Kind == Consysto.FlatPattern.Geometry.ElementKind.Line)
+            {
+                var (x2, y2) = Rot(e.X2, e.Y2, rotDeg);
+                return new[] { (x1, y1), (x2, y2) };
+            }
+            if (e.Kind == Consysto.FlatPattern.Geometry.ElementKind.Circle)
+                return new[] { (x1 - e.Radius, y1 - e.Radius), (x1 + e.Radius, y1 + e.Radius) };
+            double s = (e.StartDegrees + rotDeg) * Math.PI / 180.0, sw = e.SweepDegrees * Math.PI / 180.0;
+            return new[]
+            {
+                (x1 + e.Radius * Math.Cos(s), y1 + e.Radius * Math.Sin(s)),
+                (x1 + e.Radius * Math.Cos(s + sw * 0.5), y1 + e.Radius * Math.Sin(s + sw * 0.5)),
+                (x1 + e.Radius * Math.Cos(s + sw), y1 + e.Radius * Math.Sin(s + sw))
+            };
+        }).ToArray();
+        double minX = pts.Length > 0 ? pts.Min(t => t.Item1) : 0;
+        double minY = pts.Length > 0 ? pts.Min(t => t.Item2) : 0;
+
+        return p.Geometry.Elements
+            .Select(e =>
+            {
+                var (rx1, ry1) = Rot(e.X, e.Y, rotDeg);
+                double x1 = rx1 - minX, y1 = ry1 - minY;
+                if (e.Kind == Consysto.FlatPattern.Geometry.ElementKind.Line)
+                {
+                    var (rx2, ry2) = Rot(e.X2, e.Y2, rotDeg);
+                    double x2 = rx2 - minX, y2 = ry2 - minY;
+                    if (x2 < x1 || (x2 == x1 && y2 < y1))
+                        (x1, y1, x2, y2) = (x2, y2, x1, y1);
+                    return new CanonicalElement(e.Kind, e.Layer, x1, y1, x2, y2, 0, 0, 0);
+                }
+                if (e.Kind == Consysto.FlatPattern.Geometry.ElementKind.Arc)
+                {
+                    double s = (e.StartDegrees + rotDeg) * Math.PI / 180.0;
+                    double sw = e.SweepDegrees * Math.PI / 180.0;
+                    double sx = (rx1 + e.Radius * Math.Cos(s)) - minX;
+                    double sy = (ry1 + e.Radius * Math.Sin(s)) - minY;
+                    double ex = (rx1 + e.Radius * Math.Cos(s + sw)) - minX;
+                    double ey = (ry1 + e.Radius * Math.Sin(s + sw)) - minY;
+                    double mx = (rx1 + e.Radius * Math.Cos(s + sw * 0.5)) - minX;
+                    double my = (ry1 + e.Radius * Math.Sin(s + sw * 0.5)) - minY;
+                    // Canonicalize arc endpoint pair so opposite-direction CAD arcs still match
+                    if (ex < sx || (ex == sx && ey < sy))
+                        (sx, sy) = (ex, ey);
+                    return new CanonicalElement(e.Kind, e.Layer, x1, y1, sx, sy, e.Radius, mx, my);
+                }
+                return new CanonicalElement(e.Kind, e.Layer, x1, y1, 0, 0, e.Radius, 0, 0);
+            })
+            .OrderBy(t => (int)t.Kind)
+            .ThenBy(t => t.Layer, StringComparer.Ordinal)
+            .ThenBy(t => t.X1)
+            .ThenBy(t => t.Y1)
+            .ThenBy(t => t.X2)
+            .ThenBy(t => t.Y2)
+            .ToArray();
+    }
+
     void EditLayers()
     {
-        int index=items.SelectedIndex;
-        if(index<0||index>=parts.Count){MessageBox.Show(this,"Выберите деталь в списке.");return;}
+        int index = SelectedPartIndex;
+        if (index < 0 || index >= parts.Count) { MessageBox.Show(this, AppLoc.T("Выберите деталь в списке.", "Select a part in the list.")); return; }
         try
         {
-            var inspection=DxfLayerMapping.Inspect(parts[index].SourcePath);
-            using var dialog=new LayerMappingForm(inspection,layerMaps[index]);
-            if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-            var map=new Dictionary<string,LayerOperation>(dialog.Assignments,StringComparer.OrdinalIgnoreCase);
-            var old=parts[index];
-            var newer=DxfLayerMapping.Build(inspection,old.Quantity,map);
-            parts[index]=newer with {Material=old.Material,ThicknessMm=old.ThicknessMm};
-            layerMaps[index]=map;session.ClearLayout("layer-map",$"Назначены слои для «{newer.Name}»");preview.ClearHistory();UpdateList(index);UpdateView();
-            status.Text=$"Для {old.Name} назначены операции исходным слоям.";
+            bool useSoft = uiSettings.SoftDxfImport || parts[index].UsedSoftImport;
+            var inspection = DxfLayerMapping.Inspect(parts[index].SourcePath, useSoft);
+            using var dialog = new LayerMappingForm(inspection, layerMaps[index], uiSettings.ContourStitchToleranceMm, useSoft);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var map = new Dictionary<string, LayerOperation>(dialog.Assignments, StringComparer.OrdinalIgnoreCase);
+            var old = parts[index];
+            var newer = BuildPartForImport(inspection, old.Quantity, map, uiSettings.ContourStitchToleranceMm, out _, useSoft);
+            parts[index] = newer with { Material = old.Material, ThicknessMm = old.ThicknessMm, AllowAutoMirror = old.AllowAutoMirror };
+            layerMaps[index] = map;
+            session.ClearLayout("layer-map", AppLoc.T($"Назначены слои для «{newer.Name}»", $"Assigned layers for \"{newer.Name}\""));
+            preview.ClearHistory(); UpdateList(index); UpdateView();
+            status.Text = AppLoc.T($"Для «{old.Name}» назначены операции исходным слоям.", $"Assigned operations to source layers for \"{old.Name}\".");
         }
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"Слои DXF",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, AppLoc.T("Слои DXF", "DXF Layers"), MessageBoxButtons.OK, MessageBoxIcon.Warning); }
     }
-    void UpdateList(int selected=-1)
+
+    void UpdateList(int selected = -1)
     {
-        items.Items.Clear();foreach(var p in parts)items.Items.Add($"{p.Name}   ·   {p.Bounds.Width:0.#} × {p.Bounds.Height:0.#} мм   ·   {p.Quantity} шт.");
-        if(selected>=0&&selected<parts.Count)items.SelectedIndex=selected;
+        syncingGrid = true;
+        try
+        {
+            partsGrid.Rows.Clear();
+            foreach (var p in parts)
+            {
+                var thumb = PartPreviewRenderer.GetThumbnail(p);
+                var info = $"{p.Name}\n{p.Bounds.Width:0.#} × {p.Bounds.Height:0.#} " + AppLoc.T("мм", "mm");
+                partsGrid.Rows.Add(thumb, info, p.Quantity.ToString(), p.AllowAutoMirror);
+            }
+            if (selected >= 0 && selected < partsGrid.RowCount)
+            {
+                partsGrid.ClearSelection();
+                partsGrid.Rows[selected].Selected = true;
+            }
+        }
+        finally { syncingGrid = false; }
     }
-    private static double Compactness(NestingResult layout)=>NestingQuality.Score(layout);
+
+    private static double Compactness(NestingResult layout) => NestingQuality.EffectiveScore(layout);
+
+    private IrregularNestingSettings BuildOptimizeSettings(bool singleSheet)
+    {
+        int rotation = angleSelector.SelectedIndex switch { 1 => 45, 2 => 30, 3 => 15, 4 => 1, _ => 90 };
+        var corner = uiSettings.DefaultPackingCorner;
+        if (singleSheet)
+        {
+            return (effortSelector.SelectedIndex switch
+            {
+                0 => new IrregularNestingSettings(Trials: 3, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 180, TimeLimitSeconds: 15),
+                2 => new IrregularNestingSettings(Trials: 12, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 420, TimeLimitSeconds: 45),
+                3 => new IrregularNestingSettings(Trials: 18, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 520, TimeLimitSeconds: 90),
+                4 => new IrregularNestingSettings(Trials: 24, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 600, TimeLimitSeconds: 150),
+                5 => new IrregularNestingSettings(Trials: 30, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 700, TimeLimitSeconds: 240),
+                _ => new IrregularNestingSettings(Trials: 6, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 300, TimeLimitSeconds: 20)
+            }) with { CornerPreference = corner, MinimumRemnantDimensionMm = uiSettings.MinimumRemnantDimensionMm };
+        }
+        return (effortSelector.SelectedIndex switch
+        {
+            0 => new IrregularNestingSettings(Trials: 3, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 180, TimeLimitSeconds: 15),
+            2 => new IrregularNestingSettings(Trials: 16, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 480, TimeLimitSeconds: 90),
+            3 => new IrregularNestingSettings(Trials: 24, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 560, TimeLimitSeconds: 180),
+            4 => new IrregularNestingSettings(Trials: 28, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 640, TimeLimitSeconds: 300),
+            5 => new IrregularNestingSettings(Trials: 36, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 720, TimeLimitSeconds: 600),
+            _ => new IrregularNestingSettings(Trials: 7, RotationStepDegrees: rotation, MaxCandidatesPerPlacement: 300, TimeLimitSeconds: 30)
+        }) with { CornerPreference = corner, MinimumRemnantDimensionMm = uiSettings.MinimumRemnantDimensionMm };
+    }
 
     private static string OccupiedFootprint(NestingResult layout)
     {
-        return string.Join("; ",layout.Sheets.Where(s=>s.Placements.Count>0).Select(s=>
+        return string.Join("; ", layout.Sheets.Where(s => s.Placements.Count > 0).Select(s =>
         {
-            double width=s.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
-            double height=s.Placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxY);
-            return $"{width:0.#} × {height:0.#} мм";
+            double w = s.Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+            double h = s.Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxY);
+            return $"{w:0.#} × {h:0.#} " + AppLoc.T("мм", "mm");
         }));
     }
+
     private void SetOptimizationBusy(bool busy)
     {
-        foreach(var control in busyControls)
+        foreach (var control in busyControls)
         {
-            // Only the existing current-layout export may be unsafe; disabled during search.
-            if(!control.IsDisposed)control.Enabled=!busy;
+            if (!control.IsDisposed) control.Enabled = !busy;
         }
-        stopButton.Enabled=busy;
-        optimizationButton.Enabled=!busy;
-        if(!busy)UpdateView();
+        foreach (var item in busyRibbonItems)
+        {
+            item.Enabled = !busy;
+        }
+        if (stopBtn != null) stopBtn.Enabled = busy;
+        if (optimizeBtn != null) optimizeBtn.Enabled = !busy;
+        if (optimizeSheetBtn != null) optimizeSheetBtn.Enabled = !busy;
+        if (!busy) UpdateView();
     }
 
-    private async Task OptimizeAsync()
+    private async Task OptimizeCurrentSheetAsync()
     {
-        if(activeOptimization!=null)return;
-        if(parts.Count==0)
+        if (activeOptimization != null) return;
+        if (result == null || currentSheet < 0 || currentSheet >= result.Sheets.Count)
         {
-            MessageBox.Show(this,"Сначала добавьте DXF-развёртки.","Нестинг",
-                MessageBoxButtons.OK,MessageBoxIcon.Information);return;
-        }
-        var distinctMaterials=parts.Select(p=>(Material:p.Material.Trim().ToUpperInvariant(),
-            Thickness:Math.Round(p.ThicknessMm,4))).Distinct().Count();
-        if(distinctMaterials>1)
-        {
-            MessageBox.Show(this,"В одной карте раскроя обнаружены разные материалы или толщины. "+
-                "Автоматическое объединение таких деталей пока запрещено.",
-                "Несовместимые заготовки",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            MessageBox.Show(this, AppLoc.T("Сначала создайте раскладку или откройте лист.", "Create a layout or open a sheet first."), AppLoc.T("Оптимизация листа", "Optimize Sheet"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        if(result!=null &&
-            MessageBox.Show(this,"Нестинг может заменить текущую ручную раскладку более компактной. "+
-                "Рекомендуется сначала сохранить её через «Проект → Сохранить». Продолжить?",
-                "Оптимизация текущей раскладки",MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
-            return;
-        var sheetOptions=new NestingOptions((double)width.Value,(double)height.Value,
-            (double)gap.Value,(double)margin.Value);
-        int rotation=angleSelector.SelectedIndex switch{1=>45,2=>30,3=>15,_=>90};
-        var settings=effortSelector.SelectedIndex switch
+        var targetSheet = result.Sheets[currentSheet];
+        if (targetSheet.Placements.Count < 2)
         {
-            0=>new IrregularNestingSettings(Trials:3,RotationStepDegrees:rotation,
-                MaxCandidatesPerPlacement:180,TimeLimitSeconds:15),
-            2=>new IrregularNestingSettings(Trials:16,RotationStepDegrees:rotation,
-                MaxCandidatesPerPlacement:480,TimeLimitSeconds:90),
-            _=>new IrregularNestingSettings(Trials:7,RotationStepDegrees:rotation,
-                MaxCandidatesPerPlacement:300,TimeLimitSeconds:30)
-        };
-        var current=result;
-        using var cancel=new CancellationTokenSource();
-        activeOptimization=cancel;
-        var stopwatch=System.Diagnostics.Stopwatch.StartNew();
+            status.Text = AppLoc.T("На текущем листе меньше 2 деталей — оптимизировать нечего.", "Fewer than 2 parts on the current sheet — nothing to optimize.");
+            return;
+        }
+
+        var sheetOptions = new NestingOptions((double)width.Value, (double)height.Value,
+            (double)gap.Value, (double)margin.Value);
+        var settings = BuildOptimizeSettings(singleSheet: true);
+
+        var groups = targetSheet.Placements.GroupBy(p => p.Part).ToList();
+        var tempParts = groups.Select(g => g.Key with { Quantity = g.Count() }).ToArray();
+        if (!AuditPartsBeforeNesting(tempParts)) return;
+        var partMap = new Dictionary<PartDefinition, PartDefinition>(ReferenceEqualityComparer.Instance);
+        var queues = new Dictionary<PartDefinition, Queue<NestingPlacement>>(ReferenceEqualityComparer.Instance);
+        for (int gi = 0; gi < groups.Count; gi++)
+        {
+            partMap[groups[gi].Key] = tempParts[gi];
+            queues[tempParts[gi]] = new Queue<NestingPlacement>(groups[gi]);
+        }
+
+        var seed = new NestingResult { Options = sheetOptions };
+        var seedSheet = new NestingSheet { Index = 0 };
+        foreach (var p in targetSheet.Placements)
+            seedSheet.Placements.Add(p with { Part = partMap[p.Part], SheetIndex = 0 });
+        seed.Sheets.Add(seedSheet);
+        bool seedValid = LayoutSafety.ValidateAll(seed, out _);
+
+        using var cancel = new CancellationTokenSource();
+        activeOptimization = cancel;
+        activeLiveLayout = result;
+        webIsSingleSheetBusy = true;
+        webProgressLimit = $"{TimeSpan.FromSeconds(settings.TimeLimitSeconds):mm\\:ss}";
+        webProgressElapsed = "00:00";
+        webProgressStage = AppLoc.T($"Оптимизация Листа {currentSheet + 1} ({targetSheet.Placements.Count} дет.)...", $"Optimizing Sheet {currentSheet + 1} ({targetSheet.Placements.Count} pcs)...");
+        NestingResult? latestSheetWorkerPreview = null;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         SetOptimizationBusy(true);
-        status.Text="Подготовка контуров. Далее: вложение в вырезы, GA/ALNS и переуплотнение...";
-        var progress=new Progress<IrregularNestingProgress>(p=>
+        status.Text = webProgressStage;
+        if (webActive && webReady) SendWebState();
+
+        static NestingResult BuildUpdatedSheetLayout(
+            NestingResult fullLayout,
+            int sheetIdx,
+            NestingResult singleSheetLayout,
+            Dictionary<PartDefinition, Queue<NestingPlacement>> partQueues)
         {
-            if(!IsDisposed && ReferenceEquals(activeOptimization,cancel))
-                status.Text=$"Нестинг: {p.Message} · "+
-                    $"{p.Sheets} лист(ов), использование {p.UtilizationPercent:0.##}%. "+
-                    "«Стоп» — прервать.";
+            var updatedFull = new NestingResult { Options = fullLayout.Options };
+            for (int si = 0; si < fullLayout.Sheets.Count; si++)
+            {
+                var ns = new NestingSheet { Index = si };
+                if (si == sheetIdx)
+                {
+                    foreach (var np in singleSheetLayout.Sheets[0].Placements)
+                    {
+                        var orig = partQueues[np.Part].Dequeue();
+                        ns.Placements.Add(orig with
+                        {
+                            OriginX = np.OriginX,
+                            OriginY = np.OriginY,
+                            RotationDegrees = np.RotationDegrees,
+                            Mirrored = np.Mirrored,
+                            SheetIndex = sheetIdx
+                        });
+                    }
+                }
+                else
+                {
+                    ns.Placements.AddRange(fullLayout.Sheets[si].Placements);
+                }
+                updatedFull.Sheets.Add(ns);
+            }
+            return updatedFull;
+        }
+
+        var progress = new Progress<IrregularNestingProgress>(p =>
+        {
+            if (!IsDisposed && ReferenceEquals(activeOptimization, cancel))
+            {
+                webProgressElapsed = $"{stopwatch.Elapsed:mm\\:ss}";
+                webProgressStage = p.Message;
+                status.Text = AppLoc.T($"Лист {currentSheet + 1}: {p.Message} · «Стоп» — прервать.", $"Sheet {currentSheet + 1}: {p.Message} · \"Stop\" to abort.");
+                SendWebProgressTick();
+            }
+        });
+
+        try
+        {
+            var outcome = await Task.Run(() => IrregularNestingOptimizer.Optimize(
+                tempParts, sheetOptions, settings,
+                p =>
+                {
+                    if (p.PreviewLayout != null) Volatile.Write(ref latestSheetWorkerPreview, p.PreviewLayout);
+                    ((IProgress<IrregularNestingProgress>)progress).Report(p);
+                },
+                cancel.Token, seedValid ? seed : null), cancel.Token);
+            if (IsDisposed) return;
+
+            if (outcome.Layout.Sheets.Count != 1)
+            {
+                status.Text = AppLoc.T($"Не удалось уплотнить Лист {currentSheet + 1} в пределах одного листа. Раскладка сохранена.", $"Could not compact Sheet {currentSheet + 1} within a single sheet. Original layout kept.");
+                return;
+            }
+
+            double oldScore = seedValid ? Compactness(seed) : double.PositiveInfinity;
+            double newScore = Compactness(outcome.Layout);
+            if (!seedValid || newScore + 1e-6 < oldScore)
+            {
+                var updatedFull = BuildUpdatedSheetLayout(result, currentSheet, outcome.Layout, queues);
+
+                session.AdoptLayout(updatedFull, "optimize-sheet",
+                    AppLoc.T($"Оптимизация Листа {currentSheet + 1}: {targetSheet.Placements.Count} дет.", $"Optimize Sheet {currentSheet + 1}: {targetSheet.Placements.Count} pcs"), true,
+                    AppLoc.T($"{stopwatch.Elapsed.TotalSeconds:0.#} с", $"{stopwatch.Elapsed.TotalSeconds:0.#} s"));
+                preview.ClearHistory();
+                UpdateView();
+                var rem = NestingQuality.Measure(outcome.Layout).LargestCleanEdgeRemnantMm2 / 1e6;
+                status.Text = AppLoc.T(
+                    $"Лист {currentSheet + 1} уплотнён за {stopwatch.Elapsed.TotalSeconds:0.#} с. Чистый остаток: {rem:0.###} м².",
+                    $"Sheet {currentSheet + 1} compacted in {stopwatch.Elapsed.TotalSeconds:0.#} s. Clean remnant: {rem:0.###} m².");
+            }
+            else
+            {
+                status.Text = AppLoc.T(
+                    $"Лист {currentSheet + 1} проверен за {stopwatch.Elapsed.TotalSeconds:0.#} с — текущая раскладка уже оптимальна.",
+                    $"Sheet {currentSheet + 1} checked in {stopwatch.Elapsed.TotalSeconds:0.#} s — current layout is already optimal.");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            var candidate = Volatile.Read(ref latestSheetWorkerPreview);
+            if (!IsDisposed && candidate != null && candidate.Sheets.Count == 1 &&
+                LayoutSafety.ValidateAll(candidate, out _) &&
+                (!seedValid || Compactness(candidate) + 1e-6 < Compactness(seed)))
+            {
+                var updatedFull = BuildUpdatedSheetLayout(result, currentSheet, candidate, queues);
+                session.AdoptLayout(updatedFull, "optimize-sheet-stop",
+                    AppLoc.T($"Остановка на Листе {currentSheet + 1}: сохранён лучший найденный расклад", $"Stopped on Sheet {currentSheet + 1}: best found layout saved"), true,
+                    AppLoc.T($"{stopwatch.Elapsed.TotalSeconds:0.#} с", $"{stopwatch.Elapsed.TotalSeconds:0.#} s"));
+                preview.ClearHistory();
+                var rem = NestingQuality.Measure(candidate).LargestCleanEdgeRemnantMm2 / 1e6;
+                status.Text = AppLoc.T(
+                    $"Оптимизация Листа {currentSheet + 1} остановлена за {stopwatch.Elapsed.TotalSeconds:0.#} с — сохранён лучший найденный расклад (чистый остаток {rem:0.###} м²).",
+                    $"Sheet {currentSheet + 1} optimization stopped in {stopwatch.Elapsed.TotalSeconds:0.#} s — best found layout saved (clean remnant {rem:0.###} m²).");
+            }
+            else if (!IsDisposed)
+            {
+                status.Text = AppLoc.T($"Оптимизация Листа {currentSheet + 1} остановлена. Исходная раскладка сохранена.", $"Sheet {currentSheet + 1} optimization stopped. Original layout kept.");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) MessageBox.Show(this, ex.Message, AppLoc.T("Ошибка оптимизации листа", "Sheet optimization error"),
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            activeLiveLayout = null;
+            activeOptimization = null;
+            if (!IsDisposed)
+            {
+                SetOptimizationBusy(false);
+                UpdateView();
+            }
+        }
+    }
+
+    private Task OptimizeAsync() => RunOptimizeAsync(skipConfirm: false);
+
+    private async Task ReplicateSelectedPairAsync()
+    {
+        if (activeOptimization != null) return;
+        if (result == null || currentSheet < 0 || currentSheet >= result.Sheets.Count)
+        {
+            SendWebToast(AppLoc.T("Сначала разместите хотя бы две детали на листе.", "Place at least two parts on a sheet first."));
+            return;
+        }
+        var sel = preview.SelectedIndices;
+        if (sel.Count != 2)
+        {
+            SendWebToast(AppLoc.T("Выделите на листе ровно 2 детали, сложенные в нужный замок.", "Select exactly 2 parts on the sheet arranged into the desired pair."));
+            return;
+        }
+        var sheet = result.Sheets[currentSheet];
+        if (sel[0] < 0 || sel[0] >= sheet.Placements.Count || sel[1] < 0 || sel[1] >= sheet.Placements.Count)
+            return;
+
+        var pA = sheet.Placements[sel[0]];
+        var pB = sheet.Placements[sel[1]];
+        int pairCount = ReferenceEquals(pA.Part, pB.Part)
+            ? pA.Part.Quantity / 2
+            : Math.Min(pA.Part.Quantity, pB.Part.Quantity);
+        if (pairCount < 1)
+        {
+            SendWebToast(AppLoc.T("Недостаточно деталей для тиражирования пары.", "Not enough part instances to replicate this pair."));
+            return;
+        }
+
+        var sheetOptions = new NestingOptions((double)width.Value, (double)height.Value,
+            (double)gap.Value, (double)margin.Value);
+        var builtPair = PairCompositeBuilder.BuildFromPlacements(pA, pB, sheetOptions, pairCount, out string err);
+        if (builtPair == null)
+        {
+            SendWebToast(err);
+            return;
+        }
+
+        await RunOptimizeAsync(skipConfirm: true, customPairs: new[] { builtPair });
+    }
+
+    private bool AuditPartsBeforeNesting(IReadOnlyList<PartDefinition> list)
+    {
+        var failures = new List<string>();
+        for (int i = 0; i < list.Count; i++)
+        {
+            var part = list[i];
+            try
+            {
+                NestingPolygonGeometry.AuditForNesting(part);
+            }
+            catch (Exception ex)
+            {
+                failures.Add($"№ {i + 1} «{part.Name}»: {ex.Message}");
+            }
+        }
+        if (failures.Count == 0) return true;
+        string shown = string.Join("\n", failures.Take(12));
+        if (failures.Count > 12)
+            shown += AppLoc.T($"\n… и ещё {failures.Count - 12}", $"\n… and {failures.Count - 12} more");
+        string body = AppLoc.T(
+            $"Нестинг не запущен — обнаружены проблемы геометрии:\n\n{shown}",
+            $"Nesting aborted — geometry issues found:\n\n{shown}");
+        MessageBox.Show(this, body, AppLoc.T("Аудит деталей перед нестингом", "Pre-nesting part audit"),
+            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        return false;
+    }
+
+    private async Task RunOptimizeAsync(bool skipConfirm, IReadOnlyList<PairCompositeBuilder.Built>? customPairs = null)
+    {
+        if (activeOptimization != null) return;
+        if (parts.Count == 0)
+        {
+            string noParts = AppLoc.T("Сначала добавьте DXF-развёртки.", "Add DXF parts first.");
+            if (webActive && webReady) SendWebToast(noParts);
+            else MessageBox.Show(this, noParts, AppLoc.T("Нестинг", "Nesting"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var distinctMaterials = parts.Select(p => (Material: p.Material.Trim().ToUpperInvariant(),
+            Thickness: Math.Round(p.ThicknessMm, 4))).Distinct().Count();
+        if (distinctMaterials > 1)
+        {
+            string matMsg = AppLoc.T(
+                "В одной карте раскроя обнаружены разные материалы или толщины. Автоматическое объединение таких деталей пока запрещено.",
+                "Different materials or thicknesses detected in one layout. Automatic mixing of such parts is currently disallowed.");
+            if (webActive && webReady) SendWebToast(matMsg);
+            else MessageBox.Show(this, matMsg, AppLoc.T("Несовместимые заготовки", "Incompatible stock"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (!skipConfirm && result != null &&
+            MessageBox.Show(this,
+                AppLoc.T(
+                    "Нестинг может заменить текущую ручную раскладку более компактной. Рекомендуется сначала сохранить её через «Сохранить». Продолжить?",
+                    "Nesting may replace the current manual layout with a more compact one. Consider saving it first via \"Save\". Continue?"),
+                AppLoc.T("Оптимизация текущей раскладки", "Optimize current layout"), MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        var sheetOptions = new NestingOptions((double)width.Value, (double)height.Value,
+            (double)gap.Value, (double)margin.Value);
+        if (!AuditPartsBeforeNesting(parts)) return;
+        var settings = BuildOptimizeSettings(singleSheet: false);
+        var current = result;
+        using var cancel = new CancellationTokenSource();
+        activeOptimization = cancel;
+        activeLiveLayout = current;
+        webIsSingleSheetBusy = false;
+        NestingResult? latestWorkerPreview = null;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        SetOptimizationBusy(true);
+        string latestStage = AppLoc.T(
+            "Подготовка контуров. Далее: крупный скелет, вложения, GA/ALNS и ребаланс...",
+            "Preparing contours. Next: large skeleton, pockets, GA/ALNS & rebalance...");
+        string limitText = $"{TimeSpan.FromSeconds(settings.TimeLimitSeconds):mm\\:ss}";
+        webProgressLimit = limitText;
+        void RefreshStatusText()
+        {
+            if (IsDisposed || !ReferenceEquals(activeOptimization, cancel)) return;
+            webProgressElapsed = $"{stopwatch.Elapsed:mm\\:ss}";
+            webProgressStage = latestStage;
+            status.Text = AppLoc.T(
+                $"Нестинг [{webProgressElapsed} / {limitText}]: {latestStage} · «Стоп» — прервать.",
+                $"Nesting [{webProgressElapsed} / {limitText}]: {latestStage} · \"Stop\" to abort.");
+            SendWebProgressTick();
+        }
+        RefreshStatusText();
+        if (webActive && webReady) SendWebState();
+        using var liveClock = new System.Windows.Forms.Timer { Interval = 1000 };
+        liveClock.Tick += (_, _) => RefreshStatusText();
+        liveClock.Start();
+        var lastPreviewPaint = DateTime.MinValue;
+        int lastPreviewSheetCount = current?.Sheets.Count ?? -1;
+        var progress = new Progress<IrregularNestingProgress>(p =>
+        {
+            if (IsDisposed || !ReferenceEquals(activeOptimization, cancel)) return;
+            latestStage = AppLoc.T(
+                $"{p.Message} · {p.Sheets} лист(ов), использование {p.UtilizationPercent:0.##}%",
+                $"{p.Message} · {p.Sheets} sheet(s), utilization {p.UtilizationPercent:0.##}%");
+            RefreshStatusText();
+            if (p.PreviewLayout != null)
+            {
+                activeLiveLayout = p.PreviewLayout;
+                bool sheetCountChanged = p.PreviewLayout.Sheets.Count != lastPreviewSheetCount;
+                if (sheetCountChanged || (DateTime.UtcNow - lastPreviewPaint).TotalMilliseconds >= 1800)
+                {
+                    lastPreviewPaint = DateTime.UtcNow;
+                    lastPreviewSheetCount = p.PreviewLayout.Sheets.Count;
+                    int totalQty = parts.Sum(pt => pt.Quantity);
+                    if (sheetCountChanged && p.PreviewLayout.TotalCount < totalQty)
+                        currentSheet = p.PreviewLayout.Sheets.Count - 1;
+                    else
+                        currentSheet = Math.Clamp(currentSheet, 0, Math.Max(0, p.PreviewLayout.Sheets.Count - 1));
+                    preview.Data = p.PreviewLayout;
+                    preview.Sheet = currentSheet;
+                    preview.Invalidate();
+                    RefreshSheetThumbnails(p.PreviewLayout);
+                    if (webActive && webReady) SendWebState();
+                }
+            }
         });
         try
         {
-            var outcome=await Task.Run(()=>IrregularNestingOptimizer.Optimize(
-                parts.ToArray(),sheetOptions,settings,p=>
-                    ((IProgress<IrregularNestingProgress>)progress).Report(p),
-                cancel.Token,current),cancel.Token);
-            if(IsDisposed)return;
-            bool currentSafe=current!=null && current.TotalCount==parts.Sum(p=>p.Quantity) &&
-                LayoutSafety.ValidateAll(current,out _);
-            bool better=!currentSafe||Compactness(outcome.Layout)+1e-6<Compactness(current!);
-            if(better)
+            var outcome = await Task.Run(() => IrregularNestingOptimizer.Optimize(
+                parts.ToArray(), sheetOptions, settings, p =>
+                {
+                    if (p.PreviewLayout != null) Volatile.Write(ref latestWorkerPreview, p.PreviewLayout);
+                    ((IProgress<IrregularNestingProgress>)progress).Report(p);
+                },
+                cancel.Token, customPairs != null ? null : current, customPairs), cancel.Token);
+            if (IsDisposed) return;
+            liveClock.Stop();
+            bool currentSafe = current != null && current.TotalCount == parts.Sum(p => p.Quantity) &&
+                LayoutSafety.ValidateAll(current, out _);
+            bool better = customPairs != null
+                ? LayoutSafety.ValidateAll(outcome.Layout, out _)
+                : (!currentSafe || Compactness(outcome.Layout) + 1e-6 < Compactness(current!));
+            if (better)
             {
-                session.AdoptLayout(outcome.Layout,"optimize",
-                    $"Геометрическая оптимизация: {outcome.Layout.Sheets.Count} лист(ов), "+
-                    $"использование {outcome.UtilizationPercent:0.##}%",true,
-                    $"попыток {outcome.Attempts}, {stopwatch.Elapsed.TotalSeconds:0.#} с");
-                currentSheet=0;
+                string opKind = customPairs != null ? "replicate-pair" : "optimize";
+                string opDesc = customPairs != null
+                    ? AppLoc.T(
+                        $"Размножение пары: {outcome.Layout.Sheets.Count} лист(ов), использование {outcome.UtilizationPercent:0.##}%",
+                        $"Replicate pair: {outcome.Layout.Sheets.Count} sheet(s), utilization {outcome.UtilizationPercent:0.##}%")
+                    : AppLoc.T(
+                        $"Геометрическая оптимизация: {outcome.Layout.Sheets.Count} лист(ов), использование {outcome.UtilizationPercent:0.##}%",
+                        $"Geometric optimization: {outcome.Layout.Sheets.Count} sheet(s), utilization {outcome.UtilizationPercent:0.##}%");
+                session.AdoptLayout(outcome.Layout, opKind, opDesc,
+                    true,
+                    AppLoc.T($"попыток {outcome.Attempts}, {stopwatch.Elapsed.TotalSeconds:0.#} с", $"{outcome.Attempts} attempts, {stopwatch.Elapsed.TotalSeconds:0.#} s"));
+                currentSheet = 0;
                 preview.ClearHistory();
                 UpdateView();
+                if (customPairs != null && webActive && webReady)
+                    SendWebToast(opDesc);
             }
             else
             {
                 session.RecordAttempt("optimize",
-                    "Оптимизация не улучшила текущую раскладку",false,
-                    $"попыток {outcome.Attempts}, {stopwatch.Elapsed.TotalSeconds:0.#} с");
+                    AppLoc.T("Оптимизация не улучшила текущую раскладку", "Optimization did not improve the current layout"), false,
+                    AppLoc.T($"попыток {outcome.Attempts}, {stopwatch.Elapsed.TotalSeconds:0.#} с", $"{outcome.Attempts} attempts, {stopwatch.Elapsed.TotalSeconds:0.#} s"));
             }
-            status.Text=better?
-                $"Нестинг: {outcome.Layout.Sheets.Count} лист(ов), "+
-                $"использование {outcome.UtilizationPercent:0.##}%, "+
-                $"попыток {outcome.Attempts}, время {stopwatch.Elapsed.TotalSeconds:0.#} с. "+
-                $"Занято: {OccupiedFootprint(outcome.Layout)}. "+
-                $"Наибольший краевой прямоугольный остаток: {NestingQuality.Measure(outcome.Layout).LargestCleanEdgeRemnantMm2/1e6:0.###} м².":
-                $"Поиск завершён за {stopwatch.Elapsed.TotalSeconds:0.#} с. "+
-                "Текущая раскладка не хуже найденной; она сохранена без изменений.";
+            status.Text = better
+                ? AppLoc.T(
+                    $"Нестинг: {outcome.Layout.Sheets.Count} лист(ов), использование {outcome.UtilizationPercent:0.##}%, попыток {outcome.Attempts}, время {stopwatch.Elapsed.TotalSeconds:0.#} с. Занято: {OccupiedFootprint(outcome.Layout)}. Наибольший краевой прямоугольный остаток: {NestingQuality.Measure(outcome.Layout).LargestCleanEdgeRemnantMm2 / 1e6:0.###} м².",
+                    $"Nesting: {outcome.Layout.Sheets.Count} sheet(s), utilization {outcome.UtilizationPercent:0.##}%, attempts {outcome.Attempts}, time {stopwatch.Elapsed.TotalSeconds:0.#} s. Footprint: {OccupiedFootprint(outcome.Layout)}. Largest clean edge remnant: {NestingQuality.Measure(outcome.Layout).LargestCleanEdgeRemnantMm2 / 1e6:0.###} m².")
+                : AppLoc.T(
+                    $"Поиск завершён за {stopwatch.Elapsed.TotalSeconds:0.#} с. Текущая раскладка не хуже найденной; она сохранена без изменений.",
+                    $"Search finished in {stopwatch.Elapsed.TotalSeconds:0.#} s. Current layout is at least as good; kept unchanged.");
         }
-        catch(OperationCanceledException)
+        catch (OperationCanceledException)
         {
-            if(!IsDisposed)status.Text="Поиск остановлен. Предыдущая раскладка сохранена.";
+            liveClock.Stop();
+            var candidate = Volatile.Read(ref latestWorkerPreview) ?? activeLiveLayout;
+            int expectedCount = parts.Sum(p => p.Quantity);
+            bool candValid = candidate != null && candidate.TotalCount == expectedCount &&
+                LayoutSafety.ValidateAll(candidate, out _);
+            bool currentSafe = current != null && current.TotalCount == expectedCount &&
+                LayoutSafety.ValidateAll(current, out _);
+            bool better = candValid && candidate != null && (!currentSafe || Compactness(candidate) + 1e-6 < Compactness(current!));
+            if (!IsDisposed && better && candidate != null)
+            {
+                double partsArea = parts.Sum(p => NestingPolygonGeometry.Build(p, 0, false).MaterialAreaMm2 * p.Quantity);
+                double util = partsArea /
+                    (Math.Max(1, candidate.Sheets.Count) * sheetOptions.SheetWidthMm * sheetOptions.SheetHeightMm) * 100.0;
+                session.AdoptLayout(candidate, "optimize-stop",
+                    AppLoc.T($"Остановка нестинга: сохранён лучший найденный расклад ({candidate.Sheets.Count} лист(ов), {util:0.##}%)", $"Nesting stopped: best found layout saved ({candidate.Sheets.Count} sheet(s), {util:0.##}%)"),
+                    true, AppLoc.T($"{stopwatch.Elapsed.TotalSeconds:0.#} с", $"{stopwatch.Elapsed.TotalSeconds:0.#} s"));
+                currentSheet = Math.Clamp(currentSheet, 0, Math.Max(0, candidate.Sheets.Count - 1));
+                preview.ClearHistory();
+                status.Text = AppLoc.T(
+                    $"Нестинг остановлен за {stopwatch.Elapsed.TotalSeconds:0.#} с — сохранён лучший найденный расклад: {candidate.Sheets.Count} лист(ов), использование {util:0.##}%, краевой остаток {NestingQuality.Measure(candidate).LargestCleanEdgeRemnantMm2 / 1e6:0.###} м².",
+                    $"Nesting stopped in {stopwatch.Elapsed.TotalSeconds:0.#} s — best found layout saved: {candidate.Sheets.Count} sheet(s), utilization {util:0.##}%, edge remnant {NestingQuality.Measure(candidate).LargestCleanEdgeRemnantMm2 / 1e6:0.###} m².");
+            }
+            else if (!IsDisposed)
+            {
+                status.Text = AppLoc.T("Поиск остановлен. Текущая раскладка не хуже найденной — она сохранена.", "Search stopped. Current layout is at least as good — kept unchanged.");
+            }
         }
-        catch(Exception ex)
+        catch (Exception ex)
         {
-            if(!IsDisposed)MessageBox.Show(this,ex.Message,"Ошибка нестинга",
-                MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            if (!IsDisposed) MessageBox.Show(this, ex.Message, AppLoc.T("Ошибка нестинга", "Nesting error"),
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
-            activeOptimization=null;
-            if(!IsDisposed)SetOptimizationBusy(false);
-        }
-    }
-    void Calculate()
-    {
-        try
-        {
-            var layout=ShelfNesting.Place(parts,new((double)width.Value,(double)height.Value,(double)gap.Value,(double)margin.Value));
-            session.AdoptLayout(layout,"shelf",$"Простая раскладка: {layout.Sheets.Count} лист(ов)");
-            currentSheet=0;preview.ClearHistory();UpdateView();status.Text=$"{layout.TotalCount} деталей, {layout.Sheets.Count} листов. Алгоритм: размещение по габаритам, без поворота.";
-        }
-        catch(Exception ex){session.ClearLayout("shelf","Раскладка не удалась: "+ex.Message);preview.ClearHistory();UpdateView();MessageBox.Show(this,ex.Message,"Не удалось разместить",MessageBoxButtons.OK,MessageBoxIcon.Error);}
-    }
-    void UpdateView(){preview.Data=result;preview.Sheet=currentSheet;preview.ResetSelection();preview.Revalidate();preview.Invalidate();export.Enabled=CanExport();}
-    void SavePreview()
-    {
-        if(result==null)return;
-        using var dlg=new SaveFileDialog{
-            Title="Сохранить изображение раскладки",
-            Filter="Изображение PNG (*.png)|*.png",
-            DefaultExt="png",AddExtension=true,
-            FileName=$"ConsystoNest_sheet_{currentSheet+1:000}.png"
-        };
-        if(dlg.ShowDialog(this)!=DialogResult.OK)return;
-        try
-        {
-            using var image=new Bitmap(Math.Max(preview.Width,1),Math.Max(preview.Height,1));
-            preview.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));
-            image.Save(dlg.FileName,System.Drawing.Imaging.ImageFormat.Png);
-            status.Text="Снимок раскладки сохранён: "+dlg.FileName;
-        }
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"Ошибка сохранения PNG",MessageBoxButtons.OK,MessageBoxIcon.Error);}
-    }
-    void SaveProject()
-    {
-        if(result==null){MessageBox.Show(this,"Сначала рассчитайте раскладку.");return;}
-        if(!LayoutSafety.ValidateAll(result,out var reason))
-        {MessageBox.Show(this,"Нельзя сохранить небезопасную раскладку: "+reason);return;}
-        using var dialog=new SaveFileDialog{Title="Сохранить раскладку Consysto",
-            Filter="Проект Consysto Nesting (*.cnest)|*.cnest",
-            DefaultExt="cnest",AddExtension=true,FileName="Consysto Nesting.cnest"};
-        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-        try
-        {
-            NestingProjectStore.Save(dialog.FileName,parts,layerMaps,result,allowDraft:true);
-            status.Text=(CanExport()?"Сохранён проект: ":"Сохранён ЧЕРНОВИК с пересечениями: ")+dialog.FileName;
-        }
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"Не удалось сохранить проект",MessageBoxButtons.OK,MessageBoxIcon.Error);}
-    }
-    void OpenProject()
-    {
-        using var dialog=new OpenFileDialog{Title="Открыть раскладку Consysto",
-            Filter="Проект Consysto Nesting (*.cnest)|*.cnest"};
-        if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-        try
-        {
-            var loaded=NestingProjectStore.Load(dialog.FileName);
-            var o=loaded.Layout.Options;
-            if(o.SheetWidthMm<(double)width.Minimum||o.SheetWidthMm>(double)width.Maximum||
-               o.SheetHeightMm<(double)height.Minimum||o.SheetHeightMm>(double)height.Maximum||
-               o.GapMm<(double)gap.Minimum||o.GapMm>(double)gap.Maximum||
-               o.MarginMm<(double)margin.Minimum||o.MarginMm>(double)margin.Maximum)
-                throw new InvalidDataException("Параметры сохранённого листа выходят за пределы интерфейса.");
-            preview.ClearHistory();
-            width.Value=(decimal)o.SheetWidthMm;height.Value=(decimal)o.SheetHeightMm;
-            gap.Value=(decimal)o.GapMm;margin.Value=(decimal)o.MarginMm;
-            session.LoadProject(loaded.Parts,loaded.LayerMaps,loaded.Layout,
-                "Открыт проект: "+dialog.FileName);
-            currentSheet=0;
-            UpdateList();UpdateView();
-            status.Text="Открыт проект: "+dialog.FileName;
-        }
-        catch(Exception ex){MessageBox.Show(this,ex.Message,"Не удалось открыть проект",MessageBoxButtons.OK,MessageBoxIcon.Error);}
-    }
-    void Export()
-    {
-        if(result==null)return;
-        using var dlg=new FolderBrowserDialog{Description="Папка для карт раскроя DXF"};
-        if(dlg.ShowDialog(this)!=DialogResult.OK)return;
-        int count=0;
-        try
-        {
-            var stamp=DateTime.Now.ToString("yyyyMMdd_HHmmss");
-            foreach(var sheet in result.Sheets)
+            liveClock.Stop();
+            activeLiveLayout = null;
+            activeOptimization = null;
+            if (!IsDisposed)
             {
-                string target=Path.Combine(dlg.SelectedPath,$"ConsystoNest_{stamp}_{sheet.Index+1:000}.dxf");
-                DxfSheetWriter.Export(result,sheet.Index,target);count++;
+                SetOptimizationBusy(false);
+                UpdateView();
             }
-            status.Text=$"Экспортировано {count} листов (CUT + ENGRAVE). Гибы и исключённые слои не экспортируются; контроль CAM обязателен.";
         }
-        catch(Exception ex){MessageBox.Show(this,$"Готовых листов: {count}. Ошибка: "+ex.Message,"Экспорт",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     }
 
-    private static string VersionText=>
-        typeof(MainForm).Assembly.GetName().Version?.ToString(3)??"0.1.11";
+    void Calculate()
+    {
+        if (!AuditPartsBeforeNesting(parts)) return;
+        try
+        {
+            var layout = ShelfNesting.Place(parts, new((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value));
+            session.AdoptLayout(layout, "shelf", AppLoc.T($"Простая раскладка: {layout.Sheets.Count} лист(ов)", $"Simple layout: {layout.Sheets.Count} sheet(s)"));
+            currentSheet = 0; preview.ClearHistory(); UpdateView();
+            status.Text = AppLoc.T(
+                $"{layout.TotalCount} деталей, {layout.Sheets.Count} листов. Алгоритм: размещение по габаритам, без поворота.",
+                $"{layout.TotalCount} parts, {layout.Sheets.Count} sheet(s). Algorithm: bounding-box placement, no rotation.");
+        }
+        catch (Exception ex)
+        {
+            session.ClearLayout("shelf", AppLoc.T("Раскладка не удалась: ", "Layout failed: ") + ex.Message);
+            preview.ClearHistory(); UpdateView();
+            string err = AppLoc.T("Не удалось разместить: ", "Failed to place parts: ") + ex.Message;
+            if (webActive && webReady) SendWebToast(err);
+            else MessageBox.Show(this, ex.Message, AppLoc.T("Не удалось разместить", "Placement failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    void UpdateView()
+    {
+        updatingView = true;
+        try
+        {
+            currentSheet = Math.Clamp(currentSheet, 0, Math.Max(0, (result?.Sheets.Count ?? 1) - 1));
+            preview.Data = result;
+            preview.Sheet = currentSheet;
+            preview.ResetSelection();
+            preview.Revalidate();
+            preview.Invalidate();
+            RefreshSheetThumbnails(result);
+            if (exportBtn != null) exportBtn.Enabled = CanExport();
+            if (exportLxdsBtn != null) exportLxdsBtn.Enabled = CanExport();
+            if (webActive && webReady) SendWebState();
+        }
+        finally
+        {
+            updatingView = false;
+        }
+    }
+
+    void SavePreview()
+    {
+        if (result == null) return;
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T("Сохранить изображение раскладки", "Save layout snapshot"),
+            Filter = AppLoc.T("Изображение PNG (*.png)|*.png", "PNG image (*.png)|*.png"),
+            DefaultExt = "png",
+            AddExtension = true,
+            FileName = $"ConsystoNest_sheet_{currentSheet + 1:000}.png"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            using var image = new Bitmap(Math.Max(preview.Width, 1), Math.Max(preview.Height, 1));
+            preview.DrawToBitmap(image, new Rectangle(0, 0, image.Width, image.Height));
+            image.Save(dlg.FileName, System.Drawing.Imaging.ImageFormat.Png);
+            status.Text = AppLoc.T("Снимок раскладки сохранён: ", "Layout snapshot saved: ") + dlg.FileName;
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, AppLoc.T("Ошибка сохранения PNG", "PNG save error"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    }
+
+    bool SaveProject()
+    {
+        if (result == null) { MessageBox.Show(this, AppLoc.T("Сначала рассчитайте раскладку.", "Calculate a layout first.")); return false; }
+        using var dialog = new SaveFileDialog
+        {
+            Title = AppLoc.T("Сохранить раскладку Consysto", "Save Consysto layout"),
+            Filter = AppLoc.T("Проект Consysto Nesting (*.cnest)|*.cnest", "Consysto Nesting project (*.cnest)|*.cnest"),
+            DefaultExt = "cnest",
+            AddExtension = true,
+            FileName = "Consysto Nesting.cnest"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return false;
+        try
+        {
+            NestingProjectStore.Save(dialog.FileName, parts, layerMaps, result, allowDraft: true);
+            MarkProjectClean();
+            status.Text = (CanExport() ? AppLoc.T("Сохранён проект: ", "Saved project: ") : AppLoc.T("Сохранён ЧЕРНОВИК с пересечениями: ", "Saved DRAFT with overlaps: ")) + dialog.FileName;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppLoc.T("Не удалось сохранить проект", "Failed to save project"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+    }
+
+    void OpenProject()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = AppLoc.T("Открыть раскладку (.cnest / CypCut .lxds)", "Open layout (.cnest / CypCut .lxds)"),
+            Filter = AppLoc.T(
+                "Проекты раскроя (*.cnest;*.lxds)|*.cnest;*.lxds|Проект Consysto (*.cnest)|*.cnest|Проект CypCut (*.lxds)|*.lxds",
+                "Nesting projects (*.cnest;*.lxds)|*.cnest;*.lxds|Consysto project (*.cnest)|*.cnest|CypCut project (*.lxds)|*.lxds")
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            LoadProjectFile(dialog.FileName);
+    }
+
+    void OpenLxdsProject()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = AppLoc.T("Открыть проект CypCut (.lxds)", "Open CypCut project (.lxds)"),
+            Filter = AppLoc.T(
+                "Проект CypCut (*.lxds)|*.lxds|Все файлы проектов (*.lxds;*.cnest)|*.lxds;*.cnest",
+                "CypCut project (*.lxds)|*.lxds|All project files (*.lxds;*.cnest)|*.lxds;*.cnest")
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            LoadProjectFile(dialog.FileName);
+    }
+
+    void LoadProjectFile(string filePath)
+    {
+        try
+        {
+            LoadedNestingProject loaded;
+            string openedSummary;
+            if (filePath.EndsWith(".lxds", StringComparison.OrdinalIgnoreCase))
+            {
+                var lxds = LxdsProjectReader.Load(filePath);
+                loaded = lxds.Project;
+                if (lxds.KerfContourCount > 0 || lxds.LeadInCount > 0 || lxds.MicrojointCount > 0)
+                {
+                    var dc = lxds.CamOptions;
+                    uiSettings.CamEnableKerf = dc.EnableKerf;
+                    uiSettings.CamOuterKerfMm = dc.OuterKerfMm;
+                    uiSettings.CamInnerKerfMm = dc.InnerKerfMm;
+                    uiSettings.CamEnableLead = dc.EnableLead;
+                    uiSettings.CamLeadStyle = dc.LeadStyle;
+                    uiSettings.CamLeadLengthMm = dc.LeadInLengthMm;
+                    uiSettings.CamLeadArcRadiusMm = dc.LeadArcRadiusMm;
+                    uiSettings.CamEnableMicrojoints = dc.EnableMicrojoints;
+                    uiSettings.CamMicrojointSizeMm = dc.MicrojointSizeMm;
+                    uiSettings.CamShowOverlay = true;
+                    uiSettings.Save();
+                }
+                openedSummary = AppLoc.T(
+                    $"Открыт проект CypCut: {Path.GetFileName(filePath)} (дет.: {loaded.Layout.TotalCount}, блоков: {lxds.CombinedGroupCount}, врезок: {lxds.LeadInCount}, перемычек: {lxds.MicrojointCount}).",
+                    $"Opened CypCut project: {Path.GetFileName(filePath)} (parts: {loaded.Layout.TotalCount}, blocks: {lxds.CombinedGroupCount}, lead-ins: {lxds.LeadInCount}, microjoints: {lxds.MicrojointCount}).");
+            }
+            else
+            {
+                loaded = NestingProjectStore.Load(filePath);
+                openedSummary = AppLoc.T("Открыт проект: ", "Opened project: ") + filePath;
+            }
+            var o = loaded.Layout.Options;
+            webStateBuilder.ResetSentVariants();
+            double clampedW = Math.Clamp(o.SheetWidthMm, (double)width.Minimum, (double)width.Maximum);
+            double clampedH = Math.Clamp(o.SheetHeightMm, (double)height.Minimum, (double)height.Maximum);
+            double clampedG = Math.Clamp(o.GapMm, (double)gap.Minimum, (double)gap.Maximum);
+            double clampedM = Math.Clamp(o.MarginMm, (double)margin.Minimum, (double)margin.Maximum);
+            if (Math.Abs(clampedW - o.SheetWidthMm) > 1e-4 || Math.Abs(clampedH - o.SheetHeightMm) > 1e-4)
+            {
+                var adjusted = new NestingResult { Options = new NestingOptions(clampedW, clampedH, clampedG, clampedM) };
+                adjusted.Sheets.AddRange(loaded.Layout.Sheets);
+                loaded = loaded with { Layout = adjusted };
+                o = adjusted.Options;
+            }
+            preview.ClearHistory();
+            syncingSheetControls = true;
+            try
+            {
+                width.Value = (decimal)o.SheetWidthMm; height.Value = (decimal)o.SheetHeightMm;
+                gap.Value = (decimal)o.GapMm; margin.Value = (decimal)o.MarginMm;
+                SyncPresetSelectionToCurrentSize();
+            }
+            finally { syncingSheetControls = false; }
+            session.LoadProject(loaded.Parts, loaded.LayerMaps, loaded.Layout, openedSummary);
+            currentSheet = 0;
+            pendingFitSheet = true;
+            UpdateList(); UpdateView();
+            MarkProjectClean();
+            status.Text = openedSummary;
+            if (webActive && webReady) { SendWebToast(openedSummary); SendWebState(); }
+        }
+        catch (Exception ex)
+        {
+            string openErr = AppLoc.T("Не удалось открыть проект: ", "Failed to open project: ") + ex.Message;
+            if (webActive && webReady) SendWebToast(openErr);
+            else MessageBox.Show(this, ex.Message, AppLoc.T("Не удалось открыть проект", "Failed to open project"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    void Export()
+    {
+        if (result == null) return;
+        using var dlg = new FolderBrowserDialog { Description = AppLoc.T("Папка для карт раскроя DXF", "Folder for DXF nesting sheets") };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        int count = 0;
+        try
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            var numbering = uiSettings.ToNumberingOptions();
+            var remnantCut = uiSettings.ToRemnantCutOptions();
+            foreach (var sheet in result.Sheets)
+            {
+                if (sheet.Placements.Count == 0 && sheet.Graphics.Count == 0) continue;
+                string target = Path.Combine(dlg.SelectedPath, $"ConsystoNest_{stamp}_{sheet.Index + 1:000}.dxf");
+                DxfSheetWriter.Export(result, sheet.Index, target, numbering, parts, remnantCut); count++;
+            }
+            NotifyExportCompleted(
+                AppLoc.T(
+                    $"Экспортировано {count} листов (CUT + ENGRAVE). Гибы и исключённые слои не экспортируются; контроль CAM обязателен.",
+                    $"Exported {count} sheet(s) (CUT + ENGRAVE). Bends and excluded layers are omitted; CAM verification required."),
+                AppLoc.T("Экспорт DXF", "DXF Export"));
+        }
+        catch (Exception ex) { MessageBox.Show(this, AppLoc.T($"Готовых листов: {count}. Ошибка: ", $"Exported sheets: {count}. Error: ") + ex.Message, AppLoc.T("Экспорт", "Export"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    }
+
+    void ExportLxds()
+    {
+        if (result == null) return;
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T("Экспорт проекта CypCut (.lxds)", "Export CypCut project (.lxds)"),
+            Filter = AppLoc.T("Проект CypCut (*.lxds)|*.lxds", "CypCut project (*.lxds)|*.lxds"),
+            DefaultExt = "lxds",
+            AddExtension = true,
+            FileName = "ConsystoNest.lxds"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var lxdsOpts = uiSettings.ToLxdsOptions();
+            LxdsSheetWriter.Export(result, dlg.FileName, uiSettings.ToNumberingOptions(), parts, lxdsOpts, uiSettings.ToRemnantCutOptions());
+            NotifyExportCompleted(
+                AppLoc.T(
+                    $"Экспортирован проект CypCut ({result.Sheets.Count} лист., гравировка слой {lxdsOpts.EngraveChannelPort}): {dlg.FileName}",
+                    $"Exported CypCut project ({result.Sheets.Count} sheet(s), engrave layer {lxdsOpts.EngraveChannelPort}): {dlg.FileName}"),
+                AppLoc.T("Экспорт CypCut (.lxds)", "CypCut Export (.lxds)"));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppLoc.T("Экспорт LXDS", "Export LXDS"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void NotifyExportCompleted(string baseSummary, string dialogTitle)
+    {
+        if (!uiSettings.ShowRemnants)
+        {
+            string note = AppLoc.T(
+                "Деловые куски в раскладку не сохранены, так как их показ отключён.",
+                "Usable remnants were not saved because remnant display is disabled.");
+            string full = $"{baseSummary} {note}";
+            status.Text = full;
+            if (webActive && webReady) SendWebToast(full, "warn");
+            MessageBox.Show(this, note + "\n\n" + baseSummary,
+                AppLoc.T("Экспорт без деловых кусков", "Exported without usable remnants"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (!uiSettings.CutRemnants)
+        {
+            string full = baseSummary + " " + AppLoc.T(
+                "Деловые куски не включены (вырез остатков отключён).",
+                "Usable remnants omitted (remnant export is disabled).");
+            status.Text = full;
+            if (webActive && webReady) SendWebToast(full);
+            return;
+        }
+        status.Text = baseSummary;
+        if (webActive && webReady) SendWebToast(baseSummary);
+    }
+
+    void ExportProductionReport()
+    {
+        if (result == null || result.Sheets.Count == 0)
+        {
+            string needLayout = AppLoc.T("Сначала выполните раскладку деталей.", "Nest the parts first.");
+            if (webActive && webReady) SendWebToast(needLayout);
+            else MessageBox.Show(this, needLayout, AppLoc.T("Производственный отчёт", "Production Report"));
+            return;
+        }
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T("Производственный отчёт (.xlsx)", "Production Report (.xlsx)"), Filter = AppLoc.T("Таблица Excel (*.xlsx)|*.xlsx", "Excel workbook (*.xlsx)|*.xlsx"),
+            DefaultExt = "xlsx", AddExtension = true,
+            FileName = AppLoc.IsEnglish
+                ? $"ConsystoNest_Production_{DateTime.Now:yyyyMMdd_HHmm}.xlsx"
+                : $"ConsystoNest_Производство_{DateTime.Now:yyyyMMdd_HHmm}.xlsx"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var report = ProductionAnalysis.BuildReport(parts, result, uiSettings.ToProductionSettings());
+            ProductionReportExporter.ExportXlsx(dlg.FileName, report);
+            status.Text = AppLoc.T($"Производственный отчёт сохранён: {dlg.FileName}", $"Production report saved: {dlg.FileName}");
+            if (report.Warnings.Count > 0)
+            {
+                string warningText = string.Join(Environment.NewLine, report.Warnings);
+                if (webActive && webReady) SendWebToast(AppLoc.T("Отчёт сохранён с предупреждениями о неполных параметрах.", "Report saved with warnings about incomplete parameters."));
+                else MessageBox.Show(this, warningText, AppLoc.T("Допущения производственного расчёта", "Production calculation assumptions"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            if (webActive && webReady) SendWebToast(AppLoc.T("Производственный отчёт сохранён.", "Production report saved."));
+        }
+        catch (Exception ex)
+        {
+            if (webActive && webReady) SendWebToast(AppLoc.T("Ошибка производственного отчёта: ", "Production report error: ") + ex.Message);
+            else MessageBox.Show(this, ex.Message, AppLoc.T("Производственный отчёт", "Production Report"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+    void ExportNumberingTable()
+    {
+        if (parts.Count == 0 && result == null)
+        {
+            string noTableParts = AppLoc.T("Нет деталей для выгрузки таблицы.", "No parts to export to table.");
+            if (webActive && webReady) SendWebToast(noTableParts);
+            else MessageBoxShowNumbering(noTableParts);
+            return;
+        }
+        void MessageBoxShowNumbering(string msg) => MessageBox.Show(this, msg, AppLoc.T("Таблица нумерации", "Numbering Table"));
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T("Скачать таблицу нумерации деталей (.xlsx)", "Download part numbering table (.xlsx)"),
+            Filter = AppLoc.T("Таблица Excel (*.xlsx)|*.xlsx", "Excel workbook (*.xlsx)|*.xlsx"),
+            DefaultExt = "xlsx",
+            AddExtension = true,
+            FileName = AppLoc.IsEnglish
+                ? $"ConsystoNest_Numbering_{DateTime.Now:yyyyMMdd_HHmm}.xlsx"
+                : $"ConsystoNest_Нумерация_{DateTime.Now:yyyyMMdd_HHmm}.xlsx"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            PartNumberingTableExporter.ExportXlsx(dlg.FileName, parts, result, uiSettings.ToNumberingOptions());
+            status.Text = AppLoc.T("Таблица нумерации сохранена: ", "Numbering table saved: ") + dlg.FileName;
+        }
+        catch (Exception ex)
+        {
+            if (webActive && webReady) SendWebToast(AppLoc.T("Ошибка выгрузки таблицы: ", "Table export error: ") + ex.Message);
+            else MessageBox.Show(this, ex.Message, AppLoc.T("Таблица нумерации", "Numbering Table"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static string VersionText =>
+        typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "0.1.57";
 
     private void StartIpc()
     {
-        if(ipc!=null||router==null)return;
-        ipc=new NestingIpcServer((operation,arguments)=>
-            Task.FromResult(router.Execute(operation,arguments)));
-        if(ipc.TryStart(out var error))return;
-        ipc=null;
+        if (ipc != null || router == null) return;
+        ipc = new NestingIpcServer((operation, arguments) =>
+            Task.FromResult(router.Execute(operation, arguments)));
+        if (ipc.TryStart(out var error)) return;
+        ipc = null;
         try
         {
-            string folder=Path.Combine(Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData),"Consysto","Nesting");
+            string folder = Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData), "Consysto", "Nesting");
             Directory.CreateDirectory(folder);
-            File.AppendAllText(Path.Combine(folder,"ipc-errors.log"),
+            File.AppendAllText(Path.Combine(folder, "ipc-errors.log"),
                 $"{DateTimeOffset.Now:O} {error}{Environment.NewLine}");
         }
-        catch{/* The application works without the local MCP bridge. */}
+        catch { /* The application works without the local MCP bridge. */ }
     }
 
-    /// <summary>Shows or hides the yellow proposal bar. While a proposal is
-    /// pending the canvas switches to review mode: edits are suspended so the
-    /// operator decides on exactly the layout the agent measured.</summary>
     private void ShowProposalState()
     {
-        var pending=workspace.Pending;
-        if(proposalBar==null||proposalLabel==null||proposalRow==null)return;
-        if(pending==null)
+        var pending = workspace.Pending;
+        if (proposalBar == null || proposalLabel == null || proposalRow == null) return;
+        if (pending == null)
         {
-            proposalBar.Visible=false;
-            proposalRow.Height=0;
-            preview.ReviewMode=false;
+            proposalBar.Visible = false;
+            proposalRow.Height = 0;
+            preview.ReviewMode = false;
+            if (webActive && webReady) SendWebState();
             return;
         }
-        var shown=LayoutSnapshot.Proposal(pending);
-        var current=LayoutSnapshot.Evaluate(session)?.UtilizationPercent??0;
-        proposalLabel.Text=$"Предложение ИИ: листов {pending.Layout.Sheets.Count}, "+
-            $"деталей {pending.Layout.TotalCount}"+
-            (shown.Evaluation==null?"":$", использование {shown.Evaluation.UtilizationPercent:0.##}% "+
-            $"(сейчас {current:0.##}%)")+
-            " — применить? Текущая раскладка защищена до вашего решения.";
-        proposalBar.Visible=true;
-        proposalRow.Height=44;
-        preview.ReviewMode=true;
-        status.Text="ИИ предложил вариант раскладки. Применить или отклонить.";
+        var shown = LayoutSnapshot.Proposal(pending);
+        var current = LayoutSnapshot.Evaluate(session)?.UtilizationPercent ?? 0;
+        proposalLabel.Text = AppLoc.T(
+            $"Предложение ИИ: листов {pending.Layout.Sheets.Count}, деталей {pending.Layout.TotalCount}" +
+            (shown.Evaluation == null ? "" : $", использование {shown.Evaluation.UtilizationPercent:0.##}% (сейчас {current:0.##}%)") +
+            " — применить? Текущая раскладка защищена до вашего решения.",
+            $"AI proposal: {pending.Layout.Sheets.Count} sheet(s), {pending.Layout.TotalCount} part(s)" +
+            (shown.Evaluation == null ? "" : $", utilization {shown.Evaluation.UtilizationPercent:0.##}% (currently {current:0.##}%)") +
+            " — apply? Your current layout is preserved until you decide.");
+        proposalBar.Visible = true;
+        proposalRow.Height = 40;
+        preview.ReviewMode = true;
+        status.Text = AppLoc.T("ИИ предложил вариант раскладки. Применить или отклонить.", "AI proposed a layout option. Apply or reject.");
+        if (webActive && webReady) SendWebState();
     }
 
     private void ApplyProposal()
     {
-        var outcome=workspace.ApplyPending();
-        status.Text=outcome.Ok?outcome.Reason:"Не применено: "+outcome.Reason;
-        if(outcome.Ok)
+        var outcome = workspace.ApplyPending();
+        status.Text = outcome.Ok ? outcome.Reason : AppLoc.T("Не применено: ", "Not applied: ") + outcome.Reason;
+        if (outcome.Ok)
         {
             preview.ClearHistory();
-            currentSheet=0;
+            currentSheet = 0;
             UpdateView();
         }
     }

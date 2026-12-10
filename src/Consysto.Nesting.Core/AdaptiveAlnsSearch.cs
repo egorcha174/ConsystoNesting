@@ -9,7 +9,9 @@ public enum AlnsDestroyOperator
     LargestFirst,
     ExposedEdge,
     RelatedBySize,
-    EvacuateSheet
+    EvacuateSheet,
+    MultiSheetGlobal,
+    EjectionChain
 }
 
 public enum AlnsRepairOperator
@@ -18,14 +20,15 @@ public enum AlnsRepairOperator
     BottomLeft,
     RegretTwo,
     PreservePositions,
-    FullRepack
+    FullRepack,
+    ContourPocketRepair
 }
 
 public sealed record AlnsOperatorScore(string Name,double Weight,int Used,int Rewarded);
 
 public sealed record AdaptiveAlnsProgress(int Iterations,int AcceptedWorse,
     int Improvements,int Sheets,double LargestCleanRemnantMm2,
-    string Stage);
+    string Stage,NestingResult? Layout=null);
 
 public sealed record AdaptiveAlnsOutcome(
     NestingResult Layout,int Iterations,int AcceptedWorse,int Improvements,
@@ -34,19 +37,16 @@ public sealed record AdaptiveAlnsOutcome(
     IReadOnlyList<AlnsOperatorScore> RepairOperators);
 
 /// <summary>
-/// Adaptive Large Neighborhood Search on the actual sheet layout.
-/// Removes subsets of placed parts, freezes the others, and reinserts
-/// the removed parts with alternative rotations, coordinates and
-/// per-part permitted reflection. Destroy and repair operators have
-/// independently updated roulette weights. Simulated annealing permits
-/// temporary non-improving, fully valid states; the best is protected.
-/// The slower FullRepack repair can rearrange ALL parts when frozen
-/// neighbors block substantial improvements.
+/// Adaptive Large Neighborhood Search on the actual sheet layout:
+/// - Adaptive neighborhood sizing (grows under stagnation, contracts on improvement).
+/// - Multi-sheet global destroy/repair (jointly rebuilds trailing + earlier sheets
+///   trying to eliminate the trailing sheet first).
+/// - Ejection-chain displacement moves (depth up to 3) to break local geometric locks.
+/// - Contour-pocket anchors and adaptive coarse rotation steps.
 /// </summary>
 public static class AdaptiveAlnsSearch
 {
-    private readonly record struct Address(int Sheet,int Index);
-    private sealed record Removal(NestingPlacement Placement,int OldSheet);
+    private readonly record struct Removal(NestingPlacement Placement,int OldSheet);
     private sealed record Option(NestingPlacement Placement,double Cost);
     private sealed record AttemptResult(NestingResult Layout,bool IsComplete);
     private sealed class Weights<T> where T:struct,Enum
@@ -108,13 +108,15 @@ public static class AdaptiveAlnsSearch
         return delta<=0 || uniform01<Math.Exp(-Math.Min(700,
             delta/temperature));
     }
+
     public static AdaptiveAlnsOutcome Refine(
         IReadOnlyList<PartDefinition> parts,NestingOptions options,
         NestingResult incumbent,TimeSpan budget,
         Action<AdaptiveAlnsProgress>? progress=null,
         CancellationToken cancellationToken=default,
         int randomSeed=20261120,
-        int adaptationSegment=35)
+        int adaptationSegment=35,
+        int rotationStep=90)
     {
         if(budget<TimeSpan.Zero)throw new ArgumentOutOfRangeException(nameof(budget));
         if(adaptationSegment is <2 or >500)throw new ArgumentOutOfRangeException(nameof(adaptationSegment));
@@ -126,6 +128,72 @@ public static class AdaptiveAlnsSearch
         if(!LayoutSafety.ValidateAll(incumbent,out var invalid))
             throw new InvalidDataException("ALNS cannot start from invalid layout: "+invalid);
 
+        var globalClock=Stopwatch.StartNew();
+        int workerCount=(budget>=TimeSpan.FromMilliseconds(350)&&Environment.ProcessorCount>=4&&incumbent.TotalCount>=4)
+            ?Math.Clamp(Environment.ProcessorCount/2,2,10)
+            :1;
+
+        var outcomes=new (NestingResult Best,NestingQualityMetrics Quality,int Iterations,int AcceptedWorse,int Improvements,IReadOnlyList<AlnsOperatorScore> DestroyWeights,IReadOnlyList<AlnsOperatorScore> RepairWeights)[workerCount];
+        Parallel.For(0,workerCount,new ParallelOptions{CancellationToken=cancellationToken,MaxDegreeOfParallelism=workerCount},workerIdx=>
+        {
+            int seed=workerIdx==0?randomSeed:unchecked(randomSeed+workerIdx*7919);
+            outcomes[workerIdx]=RunSingleWorker(
+                incumbent,options,budget,globalClock,
+                workerIdx==0?progress:null,
+                cancellationToken,seed,adaptationSegment,rotationStep);
+        });
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var chosen=outcomes[0];
+        int totalIterations=0,totalAcceptedWorse=0,totalImprovements=0;
+        for(int i=0;i<workerCount;i++)
+        {
+            var o=outcomes[i];
+            totalIterations+=o.Iterations;
+            totalAcceptedWorse+=o.AcceptedWorse;
+            totalImprovements+=o.Improvements;
+            if(i>0 &&
+               (o.Best.Sheets.Count<chosen.Best.Sheets.Count ||
+                (o.Best.Sheets.Count==chosen.Best.Sheets.Count && o.Quality.Objective+1e-6<chosen.Quality.Objective)))
+            {
+                chosen=o;
+            }
+        }
+        if(!LayoutSafety.ValidateAll(chosen.Best,out var reason) ||
+           chosen.Best.TotalCount!=incumbent.TotalCount)
+            throw new InvalidDataException("Best ALNS solution failed final validation: "+reason);
+        static IReadOnlyList<AlnsOperatorScore> MergeOperatorScores(
+            IReadOnlyList<AlnsOperatorScore> chosenList,
+            IEnumerable<IReadOnlyList<AlnsOperatorScore>> allLists)
+        {
+            var merged=new List<AlnsOperatorScore>(chosenList.Count);
+            for(int idx=0;idx<chosenList.Count;idx++)
+            {
+                var c=chosenList[idx];
+                int used=0,rewarded=0;
+                foreach(var l in allLists)
+                {
+                    used+=l[idx].Used;
+                    rewarded+=l[idx].Rewarded;
+                }
+                merged.Add(new AlnsOperatorScore(c.Name,c.Weight,used,rewarded));
+            }
+            return merged;
+        }
+        var mergedDestroy=workerCount==1?chosen.DestroyWeights:MergeOperatorScores(chosen.DestroyWeights,outcomes.Select(o=>o.DestroyWeights));
+        var mergedRepair=workerCount==1?chosen.RepairWeights:MergeOperatorScores(chosen.RepairWeights,outcomes.Select(o=>o.RepairWeights));
+        progress?.Invoke(new AdaptiveAlnsProgress(totalIterations,totalAcceptedWorse,
+            totalImprovements,chosen.Best.Sheets.Count,chosen.Quality.LargestCleanEdgeRemnantMm2,
+            CoreLoc.T("ALNS · поиск завершён", "ALNS · search finished")));
+        return new AdaptiveAlnsOutcome(chosen.Best,totalIterations,totalAcceptedWorse,totalImprovements,
+            chosen.Quality,mergedDestroy,mergedRepair);
+    }
+
+    private static (NestingResult Best,NestingQualityMetrics Quality,int Iterations,int AcceptedWorse,int Improvements,IReadOnlyList<AlnsOperatorScore> DestroyWeights,IReadOnlyList<AlnsOperatorScore> RepairWeights) RunSingleWorker(
+        NestingResult incumbent,NestingOptions options,TimeSpan budget,Stopwatch clock,
+        Action<AdaptiveAlnsProgress>? progress,CancellationToken cancellationToken,
+        int randomSeed,int adaptationSegment,int rotationStep)
+    {
         var best=incumbent;
         var current=incumbent;
         var bestQuality=NestingQuality.Measure(best);
@@ -133,13 +201,18 @@ public static class AdaptiveAlnsSearch
         double currentScore=bestScore;
         var destroyWeights=new Weights<AlnsDestroyOperator>();
         var repairWeights=new Weights<AlnsRepairOperator>();
-        var clock=Stopwatch.StartNew();
         var random=new Random(randomSeed);
         int iterations=0,acceptedWorse=0,improvements=0;
         double stockArea=options.SheetWidthMm*options.SheetHeightMm;
         double temperature=Math.Max(100,stockArea*12);
         double minTemperature=Math.Max(.01,stockArea*.0001);
-        var lastProgress=TimeSpan.Zero;
+        var lastProgress=clock.Elapsed;
+        var lastImprovement=clock.Elapsed;
+
+        // Adaptive neighborhood sizing state
+        double neighborhoodFraction=0.10;
+        int itersSinceImprove=0;
+        int consecutiveFailures=0;
 
         while(clock.Elapsed<budget)
         {
@@ -147,32 +220,75 @@ public static class AdaptiveAlnsSearch
             iterations++;
             var (destroy,di)=destroyWeights.Choose(random);
             var (repair,ri)=repairWeights.Choose(random);
-            var removed=SelectRemovals(current,destroy,random);
-            // Some exact-contour neighborhoods are much more expensive than
-            // a full MaxRects rebuild. Keep ALNS anytime: no single attempt
-            // may monopolize the entire user-selected time budget.
-            if(repair!=AlnsRepairOperator.FullRepack &&
-               removed.Count>Math.Max(4,(int)Math.Ceiling(current.TotalCount*.11)))
-                removed=removed.Take(Math.Max(4,
-                    (int)Math.Ceiling(current.TotalCount*.11))).ToList();
-            TimeSpan deadline=clock.Elapsed+TimeSpan.FromMilliseconds(220);
+
+            bool isTargetedMultiSheet=destroy is AlnsDestroyOperator.EvacuateSheet or AlnsDestroyOperator.MultiSheetGlobal;
+            int attemptSliceMs=destroy==AlnsDestroyOperator.EjectionChain || isTargetedMultiSheet ? 380 : 220;
+            TimeSpan deadline=clock.Elapsed+TimeSpan.FromMilliseconds(attemptSliceMs);
             if(deadline>budget)deadline=budget;
-            AttemptResult? trial=repair==AlnsRepairOperator.FullRepack
-                ?Repack(current,removed,random,options,clock,deadline,cancellationToken)
-                :PartialRepair(current,removed,repair,random,options,clock,deadline,cancellationToken);
+
+            AttemptResult? trial;
+            if(destroy==AlnsDestroyOperator.EjectionChain)
+            {
+                trial=TryEjectionChain(current,random,options,rotationStep,clock,deadline,cancellationToken);
+            }
+            else
+            {
+                var removed=SelectRemovals(current,destroy,random,neighborhoodFraction);
+                if(repair!=AlnsRepairOperator.FullRepack &&
+                   repair!=AlnsRepairOperator.ContourPocketRepair &&
+                   !isTargetedMultiSheet &&
+                   removed.Count>Math.Max(4,(int)Math.Ceiling(current.TotalCount*.14)))
+                {
+                    removed=removed.Take(Math.Max(4,(int)Math.Ceiling(current.TotalCount*.14))).ToList();
+                }
+
+                if(repair==AlnsRepairOperator.FullRepack)
+                {
+                    trial=Repack(current,removed,random,options,rotationStep,clock,deadline,cancellationToken);
+                }
+                else if(destroy==AlnsDestroyOperator.MultiSheetGlobal && current.Sheets.Count>=2)
+                {
+                    // First try collapsing onto Sheets.Count - 1 sheets (sheet elimination goal).
+                    var effectiveRepair=AlnsRepairOperator.ContourPocketRepair;
+                    trial=PartialRepair(current,removed,effectiveRepair,random,options,rotationStep,
+                        clock,deadline,cancellationToken,dropLastEmptyFirst:true);
+                    if(trial is not {IsComplete:true} && clock.Elapsed<deadline)
+                    {
+                        trial=PartialRepair(current,removed,repair,random,options,rotationStep,
+                            clock,deadline,cancellationToken,dropLastEmptyFirst:false);
+                    }
+                }
+                else
+                {
+                    trial=PartialRepair(current,removed,repair,random,options,rotationStep,
+                        clock,deadline,cancellationToken,dropLastEmptyFirst:false);
+                }
+            }
+
             double reward=.2;
+            bool attemptComplete=false;
             if(trial is {IsComplete:true} &&
                LayoutSafety.ValidateAll(trial.Layout,out _))
             {
+                attemptComplete=true;
+                consecutiveFailures=0;
                 var candidate=trial.Layout;
                 var quality=NestingQuality.Measure(candidate);
                 double score=quality.Objective;
                 double delta=score-currentScore;
-                if(score+1e-5<bestScore)
+                if(candidate.Sheets.Count<=best.Sheets.Count && score+1e-5<bestScore)
                 {
                     best=candidate;bestScore=score;bestQuality=quality;
                     improvements++;reward=9;
+                    lastImprovement=clock.Elapsed;
+                    itersSinceImprove=0;
+                    neighborhoodFraction=Math.Max(0.08,neighborhoodFraction*0.75);
                 }
+                else
+                {
+                    itersSinceImprove++;
+                }
+
                 if(delta<-.00001)
                 {
                     current=candidate;currentScore=score;
@@ -186,6 +302,22 @@ public static class AdaptiveAlnsSearch
                     reward=Math.Max(reward,delta>0?2:.8);
                 }
             }
+            else
+            {
+                itersSinceImprove++;
+                consecutiveFailures++;
+                if(consecutiveFailures>=10)
+                {
+                    neighborhoodFraction=Math.Max(0.08,neighborhoodFraction*0.85);
+                    consecutiveFailures=0;
+                }
+            }
+
+            if(!attemptComplete && itersSinceImprove>0 && itersSinceImprove%25==0)
+                neighborhoodFraction=Math.Min(0.36,neighborhoodFraction+0.04);
+            else if(attemptComplete && itersSinceImprove>0 && itersSinceImprove%25==0)
+                neighborhoodFraction=Math.Min(0.36,neighborhoodFraction+0.04);
+
             destroyWeights.Reward(di,reward);
             repairWeights.Reward(ri,reward);
             if(iterations%adaptationSegment==0)
@@ -193,8 +325,6 @@ public static class AdaptiveAlnsSearch
                 destroyWeights.Adapt(.25);
                 repairWeights.Adapt(.25);
             }
-            // Cooling depends on the elapsed fraction, not the machine's
-            // iteration rate. Reheat from the best if stagnation persists.
             double progressFraction=budget.TotalSeconds>0?
                 Math.Clamp(clock.Elapsed.TotalSeconds/budget.TotalSeconds,0,1):1;
             temperature=Math.Max(minTemperature,
@@ -203,42 +333,49 @@ public static class AdaptiveAlnsSearch
             {
                 current=best;currentScore=bestScore;
             }
-            if(clock.Elapsed-lastProgress>=TimeSpan.FromMilliseconds(900))
+            if(progress!=null && clock.Elapsed-lastProgress>=TimeSpan.FromMilliseconds(900))
             {
                 lastProgress=clock.Elapsed;
+                progress.Invoke(new AdaptiveAlnsProgress(iterations,acceptedWorse,
+                    improvements,best.Sheets.Count,bestQuality.LargestCleanEdgeRemnantMm2,
+                    CoreLoc.T($"ALNS · {iterations} попыток · улучшений {improvements}", $"ALNS · {iterations} trials · improvements {improvements}"),
+                    best));
+            }
+            if(budget.TotalSeconds>=6.0 &&
+               iterations>=200 &&
+               clock.Elapsed.TotalSeconds>=Math.Min(10.0,budget.TotalSeconds*0.30) &&
+               (clock.Elapsed-lastImprovement).TotalSeconds>=Math.Clamp(budget.TotalSeconds*0.28,3.5,16.0))
+            {
                 progress?.Invoke(new AdaptiveAlnsProgress(iterations,acceptedWorse,
                     improvements,best.Sheets.Count,bestQuality.LargestCleanEdgeRemnantMm2,
-                    $"ALNS · {iterations} попыток · улучшений {improvements}"));
+                    CoreLoc.T("ALNS: раскладка стабилизировалась, перехожу к причёсыванию", "ALNS: layout stabilized, switching to remnant polishing"),
+                    best));
+                break;
             }
             if(iterations>=100000)break;
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        // Adapt even a partially finished segment to expose meaningful
-        // probabilities in the test/diagnostic UI.
         destroyWeights.Adapt(.25);repairWeights.Adapt(.25);
-        if(!LayoutSafety.ValidateAll(best,out var reason) ||
-           best.TotalCount!=incumbent.TotalCount)
-            throw new InvalidDataException("Best ALNS solution failed final validation: "+reason);
-        progress?.Invoke(new AdaptiveAlnsProgress(iterations,acceptedWorse,
-            improvements,best.Sheets.Count,bestQuality.LargestCleanEdgeRemnantMm2,
-            "ALNS · поиск завершён"));
-        return new AdaptiveAlnsOutcome(best,iterations,acceptedWorse,improvements,
-            bestQuality,destroyWeights.Snapshot(),repairWeights.Snapshot());
+        return (best,bestQuality,iterations,acceptedWorse,improvements,
+            destroyWeights.Snapshot(),repairWeights.Snapshot());
     }
 
     private static List<Removal> SelectRemovals(NestingResult layout,
-        AlnsDestroyOperator strategy,Random rng)
+        AlnsDestroyOperator strategy,Random rng,double neighborhoodFraction)
     {
         var all=layout.Sheets.SelectMany(sh=>sh.Placements
             .Select(p=>new Removal(p,sh.Index))).ToArray();
         int n=all.Length;
-        int count=Math.Clamp((int)Math.Ceiling(n*(.12+rng.NextDouble()*.26)),Math.Min(n,2),Math.Min(n,32));
+        double jitter=neighborhoodFraction*(0.85+rng.NextDouble()*0.35);
+        int count=Math.Clamp((int)Math.Ceiling(n*jitter),Math.Min(n,2),Math.Min(n,32));
         if(n<=2)count=n;
         var pivot=all[rng.Next(n)];
         var anchor=PlacementGeometry.PlacedCutBounds(pivot.Placement);
         double cx=(anchor.MinX+anchor.MaxX)/2;
         double cy=(anchor.MinY+anchor.MaxY)/2;
-        var chosen=strategy switch
+        var effectiveStrategy=strategy==AlnsDestroyOperator.MultiSheetGlobal && layout.Sheets.Count<2
+            ? AlnsDestroyOperator.ExposedEdge
+            : strategy;
+        var chosen=effectiveStrategy switch
         {
             AlnsDestroyOperator.RandomRemoval=>all.OrderBy(_=>rng.Next()).Take(count),
             AlnsDestroyOperator.SpatialCluster=>all
@@ -261,7 +398,8 @@ public static class AdaptiveAlnsSearch
                 (x.OldSheet==pivot.OldSheet?0:.5))
                 .Take(count),
             AlnsDestroyOperator.EvacuateSheet=>Evacuation(layout,all,count),
-            _=>throw new ArgumentOutOfRangeException(nameof(strategy))
+            AlnsDestroyOperator.MultiSheetGlobal=>SelectMultiSheetGlobal(layout,rng),
+            _=>all.OrderBy(_=>rng.Next()).Take(count)
         };
         return chosen.ToList();
     }
@@ -277,11 +415,254 @@ public static class AdaptiveAlnsSearch
                 return all.Where(x=>x.OldSheet==smallest.Index)
                     .Concat(all.Where(x=>x.OldSheet!=smallest.Index)
                         .OrderByDescending(x=>Area(x.Placement)))
-                    .Take(Math.Max(count,smallest.Placements.Count));
+                    .Take(Math.Min(28,Math.Max(count,smallest.Placements.Count)));
         }
         return all.OrderByDescending(x=>
             PlacementGeometry.PlacedCutBounds(x.Placement).MaxX)
             .Take(count);
+    }
+
+    private static IEnumerable<Removal> SelectMultiSheetGlobal(NestingResult layout,Random rng)
+    {
+        if(layout.Sheets.Count<2)return Array.Empty<Removal>();
+        var list=new List<Removal>();
+        var donor=layout.Sheets.LastOrDefault(s=>s.Placements.Count>0)
+            ?? layout.Sheets.Where(s=>s.Placements.Count>0).OrderBy(s=>s.Placements.Count).First();
+
+        var donorPicks=donor.Placements.Count<=14
+            ? donor.Placements
+            : donor.Placements.OrderByDescending(p=>PlacementGeometry.PlacedCutBounds(p).MaxX).Take(10);
+        foreach(var p in donorPicks)
+            list.Add(new Removal(p,donor.Index));
+
+        var otherSheets=layout.Sheets
+            .Where(s=>s.Index!=donor.Index && s.Placements.Count>=2)
+            .OrderBy(_=>rng.Next())
+            .Take(2);
+        foreach(var sh in otherSheets)
+        {
+            int take=Math.Min(4,Math.Max(2,sh.Placements.Count/6));
+            var exposed=sh.Placements
+                .OrderByDescending(p=>PlacementGeometry.PlacedCutBounds(p).MaxX)
+                .Take(take);
+            foreach(var p in exposed)
+                list.Add(new Removal(p,sh.Index));
+        }
+        return list;
+    }
+
+    private static AttemptResult? TryEjectionChain(
+        NestingResult current,
+        Random rng,
+        NestingOptions options,
+        int rotationStep,
+        Stopwatch clock,
+        TimeSpan deadline,
+        CancellationToken token)
+    {
+        if(current.TotalCount<3 || clock.Elapsed>=deadline)return null;
+
+        // Build mutable copy of sheets
+        var work=new NestingResult{Options=options};
+        foreach(var s in current.Sheets)
+        {
+            var ns=new NestingSheet{Index=s.Index};
+            ns.Placements.AddRange(s.Placements);
+            work.Sheets.Add(ns);
+        }
+
+        // Pick a seed placement A to move leftward or onto an earlier sheet.
+        int seedSheetIdx;
+        if(work.Sheets.Count>1 && rng.Next(2)==0)
+        {
+            seedSheetIdx=work.Sheets.Count-1;
+        }
+        else
+        {
+            seedSheetIdx=rng.Next(work.Sheets.Count);
+        }
+        var seedSheet=work.Sheets[seedSheetIdx];
+        if(seedSheet.Placements.Count==0)return null;
+
+        var exposedPool=seedSheet.Placements
+            .Select((p,i)=>(Placement:p,Index:i,MaxX:PlacementGeometry.PlacedCutBounds(p).MaxX))
+            .OrderByDescending(x=>x.MaxX)
+            .Take(Math.Min(6,seedSheet.Placements.Count))
+            .ToArray();
+        var chosen=exposedPool[rng.Next(exposedPool.Length)];
+        var seedA=chosen.Placement;
+        seedSheet.Placements.RemoveAt(chosen.Index);
+
+        var visited=new Dictionary<PartDefinition,HashSet<int>>(ReferenceEqualityComparer.Instance);
+        void MarkVisited(NestingPlacement p)
+        {
+            if(!visited.TryGetValue(p.Part,out var set))
+                visited[p.Part]=set=new HashSet<int>();
+            set.Add(p.Instance);
+        }
+        bool IsVisited(NestingPlacement p)=>
+            visited.TryGetValue(p.Part,out var set) && set.Contains(p.Instance);
+
+        MarkVisited(seedA);
+
+        var ejectedQueue=new Queue<(NestingPlacement Placement,int OldSheet,int Depth)>();
+        // Step 1: place seedA in an earlier sheet or leftward position, allowing 0..2 blockers to be ejected.
+        if(!TryPlaceWithEjection(work,seedA,seedSheetIdx,depth:0,maxBlockers:2,
+            options,rotationStep,rng,clock,deadline,token,IsVisited,out var ejected1))
+            return null;
+
+        foreach(var b in ejected1)
+        {
+            MarkVisited(b.Placement);
+            ejectedQueue.Enqueue((b.Placement,b.OldSheet,1));
+        }
+
+        int totalMoved=1;
+        while(ejectedQueue.Count>0)
+        {
+            token.ThrowIfCancellationRequested();
+            if(clock.Elapsed>=deadline || totalMoved>5)return null;
+
+            var (cur,oldSh,depth)=ejectedQueue.Dequeue();
+            var removal=new Removal(cur,oldSh);
+            var cleanOpts=FindInsertions(work,removal,AlnsRepairOperator.ContourPocketRepair,
+                rng,options,rotationStep,clock,deadline,token,limit:1);
+            if(cleanOpts.Count>0)
+            {
+                work.Sheets[cleanOpts[0].Placement.SheetIndex].Placements.Add(cleanOpts[0].Placement);
+                totalMoved++;
+                continue;
+            }
+            if(depth>=3)return null;
+
+            if(!TryPlaceWithEjection(work,cur,oldSh,depth,maxBlockers:1,
+                options,rotationStep,rng,clock,deadline,token,IsVisited,out var nextEjected))
+                return null;
+
+            totalMoved++;
+            foreach(var b in nextEjected)
+            {
+                MarkVisited(b.Placement);
+                ejectedQueue.Enqueue((b.Placement,b.OldSheet,depth+1));
+            }
+        }
+
+        var normalized=NormalizeNonEmptySheets(work,options);
+        if(normalized.TotalCount!=current.TotalCount)return null;
+        return new AttemptResult(normalized,true);
+    }
+
+    private static bool TryPlaceWithEjection(
+        NestingResult work,
+        NestingPlacement moving,
+        int oldSheetIdx,
+        int depth,
+        int maxBlockers,
+        NestingOptions options,
+        int rotationStep,
+        Random rng,
+        Stopwatch clock,
+        TimeSpan deadline,
+        CancellationToken token,
+        Func<NestingPlacement,bool> isVisited,
+        out List<(NestingPlacement Placement,int OldSheet)> ejected)
+    {
+        ejected=new List<(NestingPlacement,int)>();
+        var movingBounds=PlacementGeometry.PlacedCutBounds(moving);
+        var angles=AdaptiveAngleHelper.GetCoarseAngles(moving.Part,rotationStep);
+        var mirrors=moving.Part.AllowAutoMirror && !AdaptiveAngleHelper.AnalyzePart(moving.Part).IsNearRectangular
+            ? new[]{moving.Mirrored,!moving.Mirrored}
+            : new[]{moving.Mirrored};
+
+        int maxTargetSheet=depth==0 && work.Sheets.Count>1 && oldSheetIdx==work.Sheets.Count-1
+            ? work.Sheets.Count-2
+            : Math.Min(oldSheetIdx,work.Sheets.Count-1);
+        double maxAnchorX=depth==0 && maxTargetSheet==oldSheetIdx
+            ? movingBounds.MaxX-12.0
+            : options.SheetWidthMm-options.MarginMm;
+
+        for(int si=0;si<=maxTargetSheet;si++)
+        {
+            if(clock.Elapsed>=deadline)return false;
+            var sh=work.Sheets[si];
+            var pockets=ContourPocketRefiner.FindPockets(sh.Placements,si,options);
+            var placedBounds=sh.Placements.Select(PlacementGeometry.PlacedCutBounds).ToArray();
+
+            foreach(double ang in angles)
+            foreach(bool mir in mirrors)
+            {
+                if(clock.Elapsed>=deadline)return false;
+                token.ThrowIfCancellationRequested();
+                var dims=PlacementGeometry.RotatedCutBounds(moving.Part,ang,mir);
+                if(dims.Width>options.SheetWidthMm-2*options.MarginMm+1e-7 ||
+                   dims.Height>options.SheetHeightMm-2*options.MarginMm+1e-7)
+                    continue;
+
+                var candidateCoords=new List<(double X,double Y)>();
+                double g=options.GapMm+.16;
+                foreach(var pk in pockets)
+                {
+                    if(pk.Width>=dims.Width+2*g && pk.Height>=dims.Height+2*g)
+                        foreach(var pos in ContourPocketRefiner.Positions(pk,dims,g,sh.Placements,-1).Take(6))
+                            candidateCoords.Add(pos);
+                }
+                foreach(int bi in Enumerable.Range(0,placedBounds.Length).OrderBy(_=>rng.Next()).Take(10))
+                {
+                    var ob=placedBounds[bi];
+                    candidateCoords.Add((ob.MinX,ob.MinY));
+                    candidateCoords.Add((ob.MaxX+g,ob.MinY));
+                    candidateCoords.Add((ob.MinX,ob.MaxY+g));
+                }
+                candidateCoords.Add((options.MarginMm,options.MarginMm));
+
+                int checks=0;
+                foreach(var (tx,ty) in candidateCoords)
+                {
+                    if(clock.Elapsed>=deadline || checks>=24)break;
+                    if(tx<options.MarginMm-1e-6 || ty<options.MarginMm-1e-6 ||
+                       tx+dims.Width>Math.Min(options.SheetWidthMm-options.MarginMm,maxAnchorX)+1e-6 ||
+                       ty+dims.Height>options.SheetHeightMm-options.MarginMm+1e-6)
+                        continue;
+                    checks++;
+
+                    var cand=moving with{OriginX=tx,OriginY=ty,RotationDegrees=ang,Mirrored=mir,SheetIndex=si};
+                    var cb=PlacementGeometry.PlacedCutBounds(cand);
+                    var blockers=new List<int>();
+                    bool blockedByVisited=false;
+                    double gap=options.GapMm+.04;
+
+                    var pairTest=new NestingResult{Options=options};
+                    var pairSheet=new NestingSheet{Index=0};
+                    pairTest.Sheets.Add(pairSheet);
+                    for(int j=0;j<sh.Placements.Count;j++)
+                    {
+                        var ob=placedBounds[j];
+                        if(ob.MaxX+gap<=cb.MinX || cb.MaxX+gap<=ob.MinX ||
+                           ob.MaxY+gap<=cb.MinY || cb.MaxY+gap<=ob.MinY)
+                            continue;
+                        pairSheet.Placements.Clear();
+                        pairSheet.Placements.Add(sh.Placements[j] with{SheetIndex=0});
+                        pairSheet.Placements.Add(cand with{SheetIndex=0});
+                        if(!LayoutSafety.Validate(pairTest,0,out _))
+                        {
+                            if(isVisited(sh.Placements[j])){blockedByVisited=true;break;}
+                            blockers.Add(j);
+                            if(blockers.Count>maxBlockers)break;
+                        }
+                    }
+                    if(blockedByVisited || blockers.Count>maxBlockers)continue;
+
+                    foreach(int bi in blockers.OrderByDescending(x=>x))
+                    {
+                        ejected.Add((sh.Placements[bi],si));
+                        sh.Placements.RemoveAt(bi);
+                    }
+                    sh.Placements.Add(cand);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static double Area(NestingPlacement p)
@@ -299,7 +680,7 @@ public static class AdaptiveAlnsSearch
 
     private static AttemptResult? Repack(
         NestingResult current,IReadOnlyList<Removal> removed,Random rng,
-        NestingOptions options,Stopwatch clock,TimeSpan budget,CancellationToken token)
+        NestingOptions options,int rotationStep,Stopwatch clock,TimeSpan budget,CancellationToken token)
     {
         if(clock.Elapsed>=budget)return null;
         token.ThrowIfCancellationRequested();
@@ -310,10 +691,19 @@ public static class AdaptiveAlnsSearch
         var displaced=removed.OrderBy(_=>rng.Next()).ToList();
         foreach(var item in displaced)
             kept.Insert(rng.Next(kept.Count+1),item);
-        var genes=kept.Select(x=>new FastRectanglePacker.Gene(
-            x.Placement.Part,x.Placement.Instance,
-            rng.NextDouble()<.12?!ToRightAngle(x.Placement):
-                ToRightAngle(x.Placement))).ToArray();
+        var genes=kept.Select(x=>
+        {
+            double ang=PlacementGeometry.Normalize(x.Placement.RotationDegrees);
+            if(rng.NextDouble()<.15)
+            {
+                var choices=AdaptiveAngleHelper.GetCoarseAngles(x.Placement.Part,rotationStep);
+                ang=choices[rng.Next(choices.Length)];
+            }
+            bool mir=x.Placement.Mirrored;
+            if(x.Placement.Part.AllowAutoMirror && rng.NextDouble()<.15)
+                mir=!mir;
+            return new FastRectanglePacker.Gene(x.Placement.Part,x.Placement.Instance,ang,mir);
+        }).ToArray();
         NestingResult? result;
         try
         {
@@ -325,23 +715,26 @@ public static class AdaptiveAlnsSearch
         return new AttemptResult(result,true);
     }
 
-    private static bool ToRightAngle(NestingPlacement p)=>
-        Math.Abs(Math.Round(p.RotationDegrees/90))%2==1;
-
     private static AttemptResult? PartialRepair(
         NestingResult current,IReadOnlyList<Removal> removed,
-        AlnsRepairOperator repair,Random rng,NestingOptions options,
-        Stopwatch clock,TimeSpan budget,CancellationToken token)
+        AlnsRepairOperator repair,Random rng,NestingOptions options,int rotationStep,
+        Stopwatch clock,TimeSpan budget,CancellationToken token,bool dropLastEmptyFirst=false)
     {
         var removedSet=removed.Select(x=>(x.OldSheet,x.Placement)).ToHashSet();
         var layout=new NestingResult{Options=options};
-        foreach(var sheet in current.Sheets)
+        int maxSheetsToCopy=dropLastEmptyFirst && current.Sheets.Count>=2
+            ? current.Sheets.Count-1
+            : current.Sheets.Count;
+        for(int si=0;si<maxSheetsToCopy;si++)
         {
+            var sheet=current.Sheets[si];
             var copy=new NestingSheet{Index=sheet.Index};
             copy.Placements.AddRange(sheet.Placements.Where(
                 p=>!removedSet.Contains((sheet.Index,p))));
             layout.Sheets.Add(copy);
         }
+        if(dropLastEmptyFirst && layout.Sheets.Count==0)return null;
+
         var remaining=repair switch
         {
             AlnsRepairOperator.GreedyArea=>removed.OrderByDescending(x=>Area(x.Placement)).ToList(),
@@ -349,6 +742,7 @@ public static class AdaptiveAlnsSearch
                 .ThenBy(x=>x.Placement.OriginX).ToList(),
             AlnsRepairOperator.PreservePositions=>removed.OrderBy(x=>x.OldSheet)
                 .ThenBy(x=>x.Placement.OriginX).ToList(),
+            AlnsRepairOperator.ContourPocketRepair=>removed.OrderByDescending(x=>Area(x.Placement)).ToList(),
             _=>removed.OrderBy(_=>rng.Next()).ToList()
         };
         while(remaining.Count>0)
@@ -359,14 +753,12 @@ public static class AdaptiveAlnsSearch
             Option? option;
             if(repair==AlnsRepairOperator.RegretTwo)
             {
-                // Highest regret first: a hard part whose second-best location
-                // is far worse gets priority over easy-to-place rectangles.
                 Removal? winner=null;Option? winnerOption=null;
                 double regret=double.NegativeInfinity;
                 foreach(var candidate in remaining)
                 {
                     var opts=FindInsertions(layout,candidate,repair,rng,options,
-                        clock,budget,token,limit:2);
+                        rotationStep,clock,budget,token,limit:2);
                     if(opts.Count==0)continue;
                     double gap=opts.Count>1?opts[1].Cost-opts[0].Cost:
                         Math.Max(100,Math.Abs(opts[0].Cost)*.1);
@@ -376,19 +768,25 @@ public static class AdaptiveAlnsSearch
                     }
                 }
                 if(winner==null || winnerOption==null)return null;
-                next=winner;option=winnerOption;
+                next=winner.Value;option=winnerOption;
             }
             else
             {
                 next=remaining[0];
                 option=FindInsertions(layout,next,repair,rng,options,
-                    clock,budget,token,limit:1).FirstOrDefault();
+                    rotationStep,clock,budget,token,limit:1).FirstOrDefault();
                 if(option==null)return null;
             }
             layout.Sheets[option.Placement.SheetIndex].Placements.Add(option.Placement);
             remaining.Remove(next);
         }
-        // Compact empty sheets and keep every placement's explicit sheet ID in sync.
+        var normalized=NormalizeNonEmptySheets(layout,options);
+        if(normalized.TotalCount!=current.TotalCount)return null;
+        return new AttemptResult(normalized,true);
+    }
+
+    private static NestingResult NormalizeNonEmptySheets(NestingResult layout,NestingOptions options)
+    {
         var nonempty=layout.Sheets.Where(sh=>sh.Placements.Count>0).ToArray();
         var normalized=new NestingResult{Options=options};
         for(int i=0;i<nonempty.Length;i++)
@@ -398,25 +796,27 @@ public static class AdaptiveAlnsSearch
                 p with{SheetIndex=i}));
             normalized.Sheets.Add(newSheet);
         }
-        if(normalized.TotalCount!=current.TotalCount)return null;
-        return new AttemptResult(normalized,true);
+        return normalized;
     }
 
     private static IReadOnlyList<Option> FindInsertions(
         NestingResult layout,Removal removed,AlnsRepairOperator repair,
-        Random rng,NestingOptions options,Stopwatch clock,TimeSpan deadline,
+        Random rng,NestingOptions options,int rotationStep,Stopwatch clock,TimeSpan deadline,
         CancellationToken token,int limit)
     {
         var source=removed.Placement;
         var possible=new List<Option>(700);
         var orientations=new List<(double angle,bool mirrored)>
         {
-            (source.RotationDegrees,source.Mirrored),
-            (0,false),(90,false),(180,false),(270,false)
+            (PlacementGeometry.Normalize(source.RotationDegrees),source.Mirrored)
         };
-        if(source.Part.AllowAutoMirror)
-            orientations.AddRange(new[]{0d,90d,180d,270d}
-                .Select(x=>(x,true)));
+        var coarseAngles=AdaptiveAngleHelper.GetCoarseAngles(source.Part,rotationStep);
+        bool canMirror=source.Part.AllowAutoMirror && !AdaptiveAngleHelper.AnalyzePart(source.Part).IsNearRectangular;
+        foreach(double ang in coarseAngles)
+        {
+            orientations.Add((ang,false));
+            if(canMirror)orientations.Add((ang,true));
+        }
         foreach(var (angle,mirrored) in orientations.Distinct())
         {
             if(clock.Elapsed>=deadline)break;
@@ -432,8 +832,6 @@ public static class AdaptiveAlnsSearch
                 if(clock.Elapsed>=deadline)break;
                 var placement=source with{OriginX=xy.X,OriginY=xy.Y,
                     RotationDegrees=angle,Mirrored=mirrored,SheetIndex=sheet.Index};
-                // Cheap scoring BEFORE expensive pairwise geometric checks
-                // is essential for tight 43-piece layouts with long contours.
                 double cost=InsertionScore(sheet,placement,repair,removed,options);
                 int risky=BoundingProximityCount(sheet,placement,options);
                 possible.Add(new Option(placement,cost+
@@ -442,9 +840,6 @@ public static class AdaptiveAlnsSearch
         }
         if(possible.Count==0)return Array.Empty<Option>();
 
-        // Ensure at least one exactly-preserved coordinate is attempted.
-        // This makes a no-change repair fast and protects the current layout
-        // even when bounding boxes of concave parts overlap.
         var original=possible.Where(p=>
             p.Placement.SheetIndex==removed.OldSheet &&
             Math.Abs(p.Placement.OriginX-source.OriginX)<.0001 &&
@@ -452,8 +847,6 @@ public static class AdaptiveAlnsSearch
             Math.Abs(p.Placement.RotationDegrees-source.RotationDegrees)<.0001 &&
             p.Placement.Mirrored==source.Mirrored).Take(1);
 
-        // Multiple orientations remain in the queue so a cheap but
-        // suboptimal 0-degree position does not crowd out a 90-degree fit.
         var contenders=possible.GroupBy(x=>(
             x.Placement.SheetIndex,x.Placement.RotationDegrees,x.Placement.Mirrored))
             .SelectMany(g=>g.OrderBy(o=>o.Cost).Take(12))
@@ -492,6 +885,7 @@ public static class AdaptiveAlnsSearch
         }
         return risky;
     }
+
     private static IReadOnlyList<(double X,double Y)> ProposeAnchors(
         NestingResult layout,NestingSheet sheet,Removal removed,
         double angle,bool mirrored,Random rng,AlnsRepairOperator repair,
@@ -511,11 +905,21 @@ public static class AdaptiveAlnsSearch
             var key=((long)Math.Round(x*1000),(long)Math.Round(y*1000));
             if(seen.Add(key))anchors.Add((x,y));
         }
-        // Preserve existing legal placements when possible. This is critical
-        // for large-neighborhood repair: not every move has to relocate.
+
         if(removed.OldSheet==sheet.Index)
             Add(removed.Placement.OriginX,removed.Placement.OriginY);
         Add(options.MarginMm,options.MarginMm);
+
+        if(repair==AlnsRepairOperator.ContourPocketRepair && sheet.Placements.Count>0)
+        {
+            var pockets=ContourPocketRefiner.FindPockets(sheet.Placements,sheet.Index,options);
+            foreach(var pk in pockets)
+            {
+                if(pk.Width<dims.Width+2*gap || pk.Height<dims.Height+2*gap)continue;
+                foreach(var pos in ContourPocketRefiner.Positions(pk,dims,gap,sheet.Placements,-1).Take(8))
+                    Add(pos.X,pos.Y);
+            }
+        }
 
         var edges=sheet.Placements.Select(p=>
             (Placement:p,Bounds:PlacementGeometry.PlacedCutBounds(p))).ToArray();
@@ -533,9 +937,6 @@ public static class AdaptiveAlnsSearch
             Add(b.MaxX+gap,b.MaxY-dims.Height);
         }
 
-        // Two-axis combinations expose rectangular free corridors between
-        // distant parts. Include x/y values from ALL placed parts before
-        // considering more local contour contacts.
         var xs=new SortedSet<double>{options.MarginMm};
         var ys=new SortedSet<double>{options.MarginMm};
         foreach(var e in edges)
@@ -547,8 +948,6 @@ public static class AdaptiveAlnsSearch
             ys.Add(e.Bounds.MaxY+gap);
             ys.Add(e.Bounds.MinY-dims.Height-gap);
         }
-        // Keep the grid bounded on complex sheets; the other operators
-        // will explore different locations over subsequent ALNS iterations.
         var xv=SampleAxes(xs.ToArray(),Math.Min(xs.Count,14));
         var yv=SampleAxes(ys.ToArray(),Math.Min(ys.Count,14));
         foreach(var y in yv)
@@ -557,10 +956,6 @@ public static class AdaptiveAlnsSearch
 
         if(anchors.Count<limit)
         {
-            // Actual contour-vertex contact proposals let ALNS place a part
-            // inside a notch or cavity, beyond its rectangular envelope.
-            // They are merely proposals; final placement uses the complete
-            // independent boundary/gap checker.
             var candidate=removed.Placement with{
                 OriginX=0,OriginY=0,RotationDegrees=angle,Mirrored=mirrored,
                 SheetIndex=sheet.Index
@@ -585,9 +980,7 @@ public static class AdaptiveAlnsSearch
         }
         if(anchors.Count>limit)
         {
-            // Preserve priority anchors (old position and sheet corners);
-            // draw a stratified sample from the remaining candidates.
-            var keep=anchors.Take(Math.Min(8,limit/4)).ToList();
+            var keep=anchors.Take(Math.Min(12,limit/3)).ToList();
             var remainder=anchors.Skip(keep.Count).ToArray();
             foreach(var p in SampleAxes(remainder,limit-keep.Count))
                 keep.Add(p);
@@ -687,8 +1080,6 @@ public static class AdaptiveAlnsSearch
         double edgeStrip=Math.Max(right>=100?right*usableHeight:0,
             top>=100?top*usableWidth:0);
         double envelope=maxX*maxY;
-        // Sheet count is fixed by the partially rebuilt solution.
-        // A small preference for earlier sheets helps empty trailing sheets.
         double sheetPreference=sheet.Index*options.SheetWidthMm*8;
         return repair switch
         {
