@@ -1523,6 +1523,84 @@ try
     Check(costHtml.Contains("Смета на лазерную резку") && costHtml.Contains("Тестовая деталь") && costHtml.Contains("₸"),
         "cost estimate printable HTML contains title, part and currency");
 
+    var defRates = CostCalculatorSettings.Default.PriceList;
+    var steel2 = defRates.FirstOrDefault(r => r.Material == "Сталь" && Math.Abs(r.ThicknessMm - 2.0) < 1e-6);
+    Check(defRates.Any(r => r.Material == "Оцинкованная сталь") &&
+          defRates.Any(r => r.Material == "Латунь") &&
+          defRates.Any(r => r.Material == "Медь") &&
+          defRates.Any(r => r.Material == "Сталь" && Math.Abs(r.ThicknessMm - 1.2) < 1e-6) &&
+          steel2 != null && Math.Abs(steel2.MetalPricePerM2 - 1413) < 1e-6,
+        "default price list includes galvanized steel, brass, copper, 1.2mm steel, and computed per-m2 rates");
+
+    var extCostCfg = new CostCalculatorSettings("₽", MetalCostMode.PartMass, false, 30, 0,
+        costRates, EngravePricePerMeter: 50, SheetPrepPrice: 100, MetalMarkupPercent: 10, MinimumOrderCost: 500, VatPercent: 20);
+    var extCostRep = CostCalculator.Calculate(new[] { bendPart }, bendLayout, extCostCfg, prodSettings);
+    // Metal=9.42*1.10=10.36, Cut=32, Pierce=10, SheetPrep=100 -> Subtotal=152.36 -> MinOrderAdj=347.64 -> BeforeVat=500 -> VAT(20%)=100 -> Total=600
+    Check(Math.Abs(extCostRep.MetalCost - 10.36) < 0.03 &&
+          Math.Abs(extCostRep.SheetPrepCost - 100.0) < 0.01 &&
+          Math.Abs(extCostRep.MinimumOrderAdjustment - (500.0 - extCostRep.SubtotalCost)) < 0.05 &&
+          Math.Abs(extCostRep.VatCost - 100.0) < 0.05 &&
+          Math.Abs(extCostRep.TotalCost - 600.0) < 0.05,
+        $"extended cost calculator handles +10% metal, sheet prep, min order, and VAT (total={extCostRep.TotalCost})");
+
+    var part2mm = bendPart with { Name = "Part2mm", ThicknessMm = 2.0, Quantity = 1 };
+    var part3mm = bendPart with { Name = "Part3mm", ThicknessMm = 3.0, Quantity = 1 };
+    var multiShelf = ShelfNesting.PlaceByMaterialAndThickness(new[] { part2mm, part3mm }, new NestingOptions(500, 500, 5, 10));
+    Check(multiShelf.Sheets.Count == 2 &&
+          Math.Abs(multiShelf.Sheets[0].ThicknessMm - 2.0) < 0.01 &&
+          Math.Abs(multiShelf.Sheets[1].ThicknessMm - 3.0) < 0.01 &&
+          LayoutSafety.ValidateAll(multiShelf, out _),
+        "multi-thickness shelf packing separates parts onto thickness-tagged sheets");
+
+    var multiOpt = IrregularNestingOptimizer.OptimizeByMaterialAndThickness(
+        new[] { part2mm, part3mm },
+        new NestingOptions(500, 500, 5, 10),
+        new IrregularNestingSettings(Trials: 2, RotationStepDegrees: 90, MaxCandidatesPerPlacement: 60, TimeLimitSeconds: 6));
+    Check(multiOpt.Layout.Sheets.Count == 2 &&
+          Math.Abs(multiOpt.Layout.Sheets[0].ThicknessMm - 2.0) < 0.01 &&
+          Math.Abs(multiOpt.Layout.Sheets[1].ThicknessMm - 3.0) < 0.01 &&
+          LayoutSafety.ValidateAll(multiOpt.Layout, out _),
+        "multi-thickness optimizer separates parts onto thickness-tagged sheets");
+
+    var thkSession = new LayoutSession();
+    thkSession.AdoptLayout(multiOpt.Layout, "test", "multi");
+    var badTransfer = thkSession.Transfer(1, new[] { 0 }, 0);
+    Check(!badTransfer.Ok, "layout session rejects transferring 3mm part onto 2mm sheet");
+    var badSetThk = thkSession.SetSheetThickness(0, 5.0);
+    Check(!badSetThk.Ok, "layout session rejects setting mismatched sheet thickness");
+
+    string priceCsv = Path.Combine(dir, "rates.csv");
+    string priceXlsx = Path.Combine(dir, "rates.xlsx");
+    CostEstimateExporter.ExportPriceListCsv(priceCsv, defRates);
+    CostEstimateExporter.ExportPriceListXlsx(priceXlsx, defRates, "₽");
+    var fromCsv = CostEstimateExporter.ImportPriceList(priceCsv);
+    var fromXlsx = CostEstimateExporter.ImportPriceList(priceXlsx);
+    Check(fromCsv.Count == defRates.Count && fromXlsx.Count == defRates.Count &&
+          fromCsv[0].Material == defRates[0].Material && Math.Abs(fromXlsx[^1].CutPricePerMeter - defRates[^1].CutPricePerMeter) < 1e-6,
+        $"price list CSV/XLSX roundtrip preserves all {defRates.Count} rates");
+
+    var cat = FileNameMetadataParser.BuiltInTemplateCatalog;
+    var pUnitOverPrefix = FileNameMetadataParser.Parse("Bracket_T1_3mm_5pcs.dxf", FileNameMetadataParser.DefaultTemplates);
+    var pOts = FileNameMetadataParser.Parse("Кожух_ОЦ_0.8мм_12шт.dxf", FileNameMetadataParser.DefaultTemplates);
+    var pFolder = FileNameMetadataParser.Parse(@"D:\Orders\Нержавейка 2мм\Кронштейн(4).dxf", FileNameMetadataParser.DefaultTemplates);
+    var pCopySuffix = FileNameMetadataParser.Parse("(2)ST-DV.001(0g0,5)_1.dxf", FileNameMetadataParser.DefaultTemplates);
+    var pCypcut = FileNameMetadataParser.Parse("3мм_Ст3_2шт_имядетали.dxf", FileNameMetadataParser.DefaultTemplates);
+    var pLeadThk = FileNameMetadataParser.Parse("(3)Кронштейн.dxf", FileNameMetadataParser.DefaultTemplates);
+    var pLeadThkQty = FileNameMetadataParser.Parse("(3)Кронштейн_10шт.dxf", FileNameMetadataParser.DefaultTemplates);
+    var pLeadThkReal = FileNameMetadataParser.Parse("(3)ST-TK.14071108.029(0g)_1.dxf", FileNameMetadataParser.DefaultTemplates);
+    var pPosNum = FileNameMetadataParser.Parse("105_Крышка_Q2_3мм.dxf", FileNameMetadataParser.DefaultTemplates);
+    Check(cat.Count >= 14 &&
+          pUnitOverPrefix.ThicknessMm == 3.0 && pUnitOverPrefix.Quantity == 5 &&
+          pOts.Material == "Оцинкованная сталь" && Math.Abs((pOts.ThicknessMm ?? 0) - 0.8) < 1e-6 && pOts.Quantity == 12 &&
+          pFolder.Material == "Нержавеющая сталь" && pFolder.ThicknessMm == 2.0 && pFolder.Quantity == 4 &&
+          pCopySuffix.Quantity == 2 && pCopySuffix.BendCount == 0 && Math.Abs((pCopySuffix.ThicknessMm ?? 0) - 0.5) < 1e-6 &&
+          pCypcut.ThicknessMm == 3.0 && pCypcut.Material == "Сталь" && pCypcut.Quantity == 2 &&
+          pLeadThk.ThicknessMm == 3.0 && pLeadThk.Quantity == null &&
+          pLeadThkReal.ThicknessMm == 3.0 && pLeadThkReal.Quantity == null && pLeadThkReal.BendCount == 0 &&
+          pLeadThkQty.ThicknessMm == 3.0 && pLeadThkQty.Quantity == 10 &&
+          pPosNum.ThicknessMm == 3.0 && pPosNum.Quantity == null,
+        $"file name parser handles {cat.Count} templates, leading (3) thickness, CypCut 3мм_Ст3_2шт, mm priority, ОЦ, parent folder, and _1 suffix");
+
     // FileNameMetadataParser checks
     var fn1 = FileNameMetadataParser.Parse("(2)ST-DV.02022026.001(0g0,5)_1.dxf");
     Check(fn1.Quantity == 2 && fn1.BendCount == 0 && Math.Abs((fn1.ThicknessMm ?? 0) - 0.5) < 1e-6,
@@ -3141,6 +3219,78 @@ try
         Check(sbsOut != null && sbsOut.TotalCount == 22 && sbsOut.Sheets.Count <= 3 &&
               sbsOut.Sheets[0].Placements.Count >= 6 && LayoutSafety.ValidateAll(sbsOut, out _),
             $"PackSheetBySheet fills Sheet 1 densely before opening subsequent sheets (sheets={sbsOut?.Sheets.Count ?? -1}, s0={sbsOut?.Sheets[0].Placements.Count ?? -1}, total={sbsOut?.TotalCount ?? -1})");
+
+        // Regression 40: RayTools .nsp XML export (outer/inner, CUT/ENGRAVE, bulge arcs/circles, kerf/lead, metadata)
+        var nspDraw = new DxfDrawing();
+        nspDraw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 0, 120, 0));
+        nspDraw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 120, 0, 120, 70));
+        nspDraw.Elements.Add(new DxfElement(ElementKind.Arc, "CUT", 110, 70, 0, 0, 10, 0, 90));
+        nspDraw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 110, 80, 0, 80));
+        nspDraw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 80, 0, 0));
+        nspDraw.Elements.Add(new DxfElement(ElementKind.Circle, "CUT", 40, 40, 0, 0, 12));
+        nspDraw.Elements.Add(new DxfElement(ElementKind.Line, "ENGRAVE", 65, 25, 95, 25));
+        var nspPart = new PartDefinition(Guid.NewGuid().ToString("N"), "NspPart", nspDraw,
+            new Bounds2D(0, 0, 120, 80), 1, Material: "Ст3", ThicknessMm: 3.0);
+        var nspLayout = ShelfNesting.Place(new[] { nspPart }, new NestingOptions(1000, 500, 5, 10));
+        nspLayout.Sheets[0].ThicknessMm = 3.0;
+        nspLayout.Sheets[0].Material = "Ст3";
+        var nspPath = Path.Combine(dir, "raytools-test.nsp");
+        var nspCam = new LaserCamOptions
+        {
+            EnableKerf = true, OuterKerfMm = 0.20, InnerKerfMm = 0.15,
+            EnableLead = true, LeadStyle = CamLeadStyle.LineAndArc, LeadInLengthMm = 3.0, LeadArcRadiusMm = 1.0
+        };
+        NspSheetWriter.Export(nspLayout, 0, nspPath, null, new[] { nspPart }, new NspExportOptions(nspCam));
+        var nspXml = new System.Xml.XmlDocument();
+        nspXml.Load(nspPath);
+        var nspRoot = nspXml.DocumentElement!;
+        var nspNodes = nspXml.SelectNodes("//GroupNode/shapes/PolylineNode")!.Cast<System.Xml.XmlElement>().ToList();
+        var nspOuter = nspNodes.FirstOrDefault(n => n.SelectSingleNode("CommonProperty")?.Attributes?["layer"]?.Value == "O"
+            && n.SelectSingleNode("CommonProperty")?.Attributes?["tlayerb"]?.Value == "CUT");
+        var nspInner = nspNodes.FirstOrDefault(n => n.SelectSingleNode("CommonProperty")?.Attributes?["layer"]?.Value == "I"
+            && n.SelectSingleNode("CommonProperty")?.Attributes?["tlayerb"]?.Value == "CUT");
+        var nspEngr = nspNodes.FirstOrDefault(n => n.SelectSingleNode("CommonProperty")?.Attributes?["tlayerb"]?.Value == "ENGRAVE");
+        bool hasCircleBulges = nspInner?.SelectNodes("pListAndBulges/endNode")?.Cast<System.Xml.XmlElement>()
+            .Count(e => e.GetAttribute("bul") == "1") == 2;
+        bool hasArcBulge = nspOuter?.SelectNodes("pListAndBulges/endNode")?.Cast<System.Xml.XmlElement>()
+            .Any(e => e.GetAttribute("bul") != "0") == true;
+        Check(nspRoot.GetAttribute("NormalThickness") == "3" && nspRoot.GetAttribute("NormalMaterial") == "Ст3" &&
+              nspNodes.Count == 3 && nspOuter != null && nspInner != null && nspEngr != null &&
+              hasCircleBulges && hasArcBulge &&
+              nspOuter.SelectSingleNode("CommonProperty")?.Attributes?["offsetDis"]?.Value == "0.2" &&
+              nspInner.SelectSingleNode("CommonProperty")?.Attributes?["offsetDis"]?.Value == "-0.15" &&
+              nspOuter.SelectSingleNode("leadIn")?.Attributes?["Type"]?.Value == "3",
+            "NspSheetWriter exports valid RayTools .nsp XML with O/I contours, CUT/ENGRAVE, arc/circle bulges, kerf, and leads");
+
+        // Regression 41: NspProjectReader roundtrip + real RayTools .nsp file load
+        var nspLoaded = NspProjectReader.Load(nspPath);
+        var reloadedPart = nspLoaded.Project.Parts.Single();
+        Check(nspLoaded.Project.Layout.TotalCount == 1 &&
+              reloadedPart.ThicknessMm == 3.0 && reloadedPart.Material == "Ст3" &&
+              reloadedPart.Geometry.Elements.Any(e => e.Kind == ElementKind.Arc && e.Layer == "CUT") &&
+              reloadedPart.Geometry.Elements.Any(e => e.Kind == ElementKind.Circle && e.Layer == "CUT") &&
+              reloadedPart.Geometry.Elements.Any(e => e.Layer == "ENGRAVE") &&
+              nspLoaded.CamOptions.EnableKerf && nspLoaded.CamOptions.EnableLead &&
+              LayoutSafety.ValidateAll(nspLoaded.Project.Layout, out _),
+            "NspProjectReader roundtrips exported .nsp back into validated PartDefinition, sheet, and CAM options");
+
+        string realNsp = @"D:\РАБОТА\ТЕСТЫ\NEST\ConsystoNest_20261215_001229_006.nsp";
+        if (File.Exists(realNsp))
+        {
+            var realLoaded = NspProjectReader.Load(realNsp);
+            foreach (var rp in realLoaded.Project.Parts) NestingPolygonGeometry.AuditForNesting(rp);
+            Check(realLoaded.Project.Parts.Count > 0 && realLoaded.Project.Layout.TotalCount > 0 &&
+                  LayoutSafety.ValidateAll(realLoaded.Project.Layout, out _),
+                $"NspProjectReader opens real RayTools .nsp cleanly (types={realLoaded.Project.Parts.Count}, parts={realLoaded.Project.Layout.TotalCount})");
+        }
+        string realNsp3 = @"D:\РАБОТА\ТЕСТЫ\NEST\ConsystoNest_20261215_003619_003.nsp";
+        if (File.Exists(realNsp3))
+        {
+            var realLoaded3 = NspProjectReader.Load(realNsp3);
+            foreach (var rp in realLoaded3.Project.Parts) NestingPolygonGeometry.AuditForNesting(rp);
+            Check(realLoaded3.Project.Parts.Count == 9 && realLoaded3.Project.Layout.TotalCount == 9,
+                $"NspProjectReader opens complex RayTools .nsp and passes AuditForNesting on all 9 parts");
+        }
     }
 
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");

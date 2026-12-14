@@ -44,5 +44,47 @@ public static class ShelfNesting
         }
         return output;
     }
+
+    public static NestingResult PlaceByMaterialAndThickness(IEnumerable<PartDefinition> definitions, NestingOptions options)
+    {
+        var all = definitions.ToArray();
+        var groups = all.GroupBy(p => (Mat: p.Material.Trim().ToUpperInvariant(), Thk: Math.Round(p.ThicknessMm, 3))).ToArray();
+        if (groups.Length <= 1)
+        {
+            var single = Place(all, options);
+            if (all.Length > 0)
+            {
+                var rep = all[0];
+                foreach (var sh in single.Sheets)
+                {
+                    sh.ThicknessMm = Math.Round(rep.ThicknessMm, 3);
+                    sh.Material = rep.Material;
+                }
+            }
+            return single;
+        }
+
+        var combined = new NestingResult { Options = options };
+        foreach (var grp in groups.OrderBy(g => g.Key.Thk).ThenBy(g => g.Key.Mat))
+        {
+            var grpParts = grp.ToArray();
+            var grpLayout = Place(grpParts, options);
+            var rep = grpParts[0];
+            foreach (var sh in grpLayout.Sheets)
+            {
+                int idx = combined.Sheets.Count;
+                var copy = new NestingSheet
+                {
+                    Index = idx,
+                    ThicknessMm = Math.Round(rep.ThicknessMm, 3),
+                    Material = rep.Material
+                };
+                foreach (var pl in sh.Placements)
+                    copy.Placements.Add(pl with { SheetIndex = idx });
+                combined.Sheets.Add(copy);
+            }
+        }
+        return combined;
+    }
 }
 

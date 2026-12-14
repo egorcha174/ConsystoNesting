@@ -246,6 +246,8 @@ internal sealed class NestingWebState
                     index = si,
                     count = sh.Placements.Count,
                     graphicsCount = sh.Graphics.Count,
+                    thicknessMm = Math.Round(sh.ThicknessMm, 3),
+                    material = sh.Material ?? "",
                     utilization = Math.Round(shMat / sheetArea * 100.0, 1),
                     valid = shValid,
                     error = shValid ? "" : (shErr ?? AppLoc.T("Наложение или выход за край", "Overlap or out of sheet bounds")),
@@ -373,6 +375,13 @@ internal sealed class NestingWebState
                 softDxfImport = uiSettings.SoftDxfImport,
                 autoParseFileNames = uiSettings.AutoParseFileNames,
                 fileNameTemplates = uiSettings.FileNameTemplates,
+                fileNameTemplateCatalog = FileNameMetadataParser.BuiltInTemplateCatalog.Select(x => new
+                {
+                    template = x.Template,
+                    descRu = x.DescriptionRu,
+                    descEn = x.DescriptionEn,
+                    example = x.Example
+                }).ToArray(),
                 stitchTol = uiSettings.ContourStitchToleranceMm,
                 dupTol = uiSettings.DuplicateGeometryToleranceMm,
                 leftPanelWidthPx = uiSettings.LeftPanelWidthPx,

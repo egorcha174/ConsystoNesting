@@ -12,33 +12,97 @@ public sealed record FileNameParseResult(
     double? TotalBendLengthMm,
     string? MatchedTemplate);
 
+public sealed record FileNameTemplatePreset(
+    string Template,
+    string DescriptionRu,
+    string DescriptionEn,
+    string Example);
+
 /// <summary>Extracts thickness, quantity, material, bend count, and bend lengths from DXF/CAD file names using custom templates and built-in heuristics.</summary>
 public static class FileNameMetadataParser
 {
-    public static IReadOnlyList<string> DefaultTemplates { get; } = new[]
+    public static IReadOnlyList<FileNameTemplatePreset> BuiltInTemplateCatalog { get; } = new FileNameTemplatePreset[]
     {
-        "({qty}){name}({bends}g{thk})",
-        "{name}_{mat}_t{thk}_{qty}шт",
-        "{name}-{mat}-s{thk}-{qty}pcs"
+        new("{thk}мм_{mat}_{qty}шт_{name}",
+            "CypCut / общепром: сортировка по толщине и металлу, затем кол-во и имя",
+            "CypCut / shop-floor: sort by thickness & material, then qty & name",
+            "3мм_Ст3_2шт_Кронштейн.dxf"),
+        new("({qty}){name}({bends}g{thk})",
+            "Количество в скобках в начале, гибы и толщина в скобках в конце",
+            "Leading qty in parens, bends and thickness in trailing parens",
+            "(2)ST-DV.001(0g0,5).dxf"),
+        new("({thk}){name}_{qty}шт",
+            "Толщина в скобках в начале, имя детали и количество (шт)",
+            "Leading thickness in parens, part name and qty (pcs)",
+            "(3)Кронштейн_10шт.dxf"),
+        new("({thk}){name}",
+            "Толщина в скобках в начале и имя детали",
+            "Leading thickness in parens and part name",
+            "(3)Кронштейн.dxf"),
+        new("{name}_{mat}_t{thk}_{qty}шт",
+            "Имя, материал, толщина с префиксом t и количество (шт) через _",
+            "Name, material, t-thickness and qty (pcs) separated by _",
+            "Кронштейн_Сталь_t3_10шт.dxf"),
+        new("{name}-{mat}-s{thk}-{qty}pcs",
+            "Имя, материал, толщина с префиксом s и количество (pcs) через дефис",
+            "Name, material, s-thickness and pcs separated by hyphen",
+            "Bracket-AISI304-s2-4pcs.dxf"),
+        new("{name}_{thk}мм_{qty}шт",
+            "Имя, толщина с единицей «мм» и количество «шт»",
+            "Name, thickness with mm unit and qty in pcs",
+            "Планка_1,5мм_20шт.dxf"),
+        new("{name}_{mat}_{thk}мм_{qty}шт",
+            "Имя, материал, толщина «мм» и количество «шт»",
+            "Name, material, thickness (mm) and qty (pcs)",
+            "Кожух_ОЦ_0.8мм_12шт.dxf"),
+        new("{qty}шт_{name}_{mat}_{thk}мм",
+            "Количество «шт» в начале, затем имя, материал и толщина",
+            "Leading qty (pcs), then name, material and thickness",
+            "5шт_Уголок_Ст3_4мм.dxf"),
+        new("{name} ({qty}шт) {mat} {thk}мм",
+            "Пробелы и скобки: количество (шт) в скобках, материал и толщина",
+            "Spaces & parens: qty (pcs) in parens, material and thickness",
+            "Фланец (8шт) Нержавейка 3мм.dxf"),
+        new("{name}_t{thk}_{bends}г_{qty}шт",
+            "Имя, толщина t, число гибов (г) и количество (шт)",
+            "Name, t-thickness, bend count (г) and qty (pcs)",
+            "Швеллер_t2_4г_6шт.dxf"),
+        new("{name}_{qty}шт_t{thk}",
+            "Имя, количество (шт) и толщина t в конце",
+            "Name, qty (pcs) and trailing t-thickness",
+            "Заглушка_50шт_t1.5.dxf"),
+        new("{mat}_{thk}мм_{name}_x{qty}",
+            "Материал и толщина в начале, количество xN в конце",
+            "Leading material & thickness, trailing xN qty",
+            "АМг6_3мм_Корпус_x4.dxf"),
+        new("{name}({qty})",
+            "Имя детали и количество в круглых скобках в конце",
+            "Part name with trailing qty in parentheses",
+            "Шайба(25).dxf")
     };
+
+    public static IReadOnlyList<string> DefaultTemplates { get; } =
+        BuiltInTemplateCatalog.Select(x => x.Template).ToArray();
 
     private static readonly (Regex Pattern, string CanonicalMaterial)[] MaterialPatterns =
     {
-        (new Regex(@"(?<![\p{L}\d])(?:AISI\s*304|AISI\s*316|AISI\s*430|AISI\s*201|SS\s*304|12[ХX]18[НH]10[ТT]|08[ХX]18[НH]10|Нержавеющ\p{L}*|Нерж\p{L}*|Inox)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Нержавеющая сталь"),
-        (new Regex(@"(?<![\p{L}\d])(?:АМг\d*|АМц\d*|Д16\p{L}*|Алюмин\p{L}*|Алюм\p{L}*|AlMg\d*|AlSi\d*|Al)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Алюминий"),
+        (new Regex(@"(?<![\p{L}\d])(?:AISI\s*304|AISI\s*316|AISI\s*430|AISI\s*201|AISI\s*310|AISI\s*321|SS\s*304|12[ХX]18[НH]10[ТT]|08[ХX]18[НH]10|Нержавеющ\p{L}*|Нерж\p{L}*|Inox)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Нержавеющая сталь"),
+        (new Regex(@"(?<![\p{L}\d])(?:АМг\d*|АМц\d*|АД\d+|Д16\p{L}*|Алюмин\p{L}*|Алюм\p{L}*|AlMg\d*|AlSi\d*|Al\s*5052|Al\s*6061|Al)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Алюминий"),
         (new Regex(@"(?<![\p{L}\d])(?:Латунь|Л63|ЛС59|Brass)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Латунь"),
         (new Regex(@"(?<![\p{L}\d])(?:Медь|М1|М2|Copper)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Медь"),
-        (new Regex(@"(?<![\p{L}\d])(?:Оцинк\p{L}*|08пс\s*оц|Galv\p{L}*|Zn)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Оцинкованная сталь"),
-        (new Regex(@"(?<![\p{L}\d])(?:Ст\s*3|St\s*3|Сталь\s*3|09Г2С|08пс|08кп|S235\p{L}*|S355\p{L}*|Ч[её]рн\p{L}*|Сталь|Steel)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Сталь")
+        (new Regex(@"(?<![\p{L}\d])(?:Оцинк\p{L}*|08пс\s*оц|ОЦ\.?|Galv\p{L}*|Zn)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Оцинкованная сталь"),
+        (new Regex(@"(?<![\p{L}\d])(?:Ст\s*3|St\s*3|Сталь\s*3|09Г2С|08пс|08кп|S235\p{L}*|S355\p{L}*|х/к|хк|г/к|гк|Ч[её]рн\p{L}*|Сталь|Steel)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Сталь")
     };
 
     private static readonly Regex CombinedBendsThicknessRx = new(@"\((\d{1,3})[gг](\d+(?:[.,]\d+)?)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex LeadingQtyParensRx = new(@"^\((\d{1,5})\)", RegexOptions.Compiled);
+    private static readonly Regex LeadingQtyParensRx = new(@"^\((\d+(?:[.,]\d+)?)\)", RegexOptions.Compiled);
+    private static readonly Regex TrailingQtyParensRx = new(@"\((\d{1,4})\)$", RegexOptions.Compiled);
+    private static readonly Regex LeadingQtyBareRx = new(@"^([1-9]\d{0,3})[xх](?=[_\s\-]|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ThicknessPrefixedRx = new(@"(?:^|[\s_\-\(\[\.])(?:t|т|s|thk)\s*[=:]?\s*(\d+(?:[.,]\d+)?)(?:\s*(?:мм|mm))?(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ThicknessUnitRx = new(@"(?<![\p{L}\d.])(\d+(?:[.,]\d+)?)\s*(?:мм|mm)(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex QtySuffixRx = new(@"(?<![\p{L}\d])(\d{1,5})\s*(?:шт\.?|pcs|pc)(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex QtyPrefixRx = new(@"(?:^|[\s_\-\(\[])(?:x|х|\*|qty|q|кол)[=:\s]?(\d{1,5})(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex BendsRx = new(@"(?<![\p{L}\d])(\d{1,3})\s*(?:гиб(?:а|ов)?|bends?|bend)(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex QtyPrefixRx = new(@"(?:^|[\s_\-\(\[])(?:(?:x|х|\*|qty|кол)[=:\s]?|q[=:])(\d{1,5})(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex BendsRx = new(@"(?<![\p{L}\d])(\d{1,2})\s*(?:гиб(?:а|ов)?|bends?|bend|[гg])(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex BendLengthsRx = new(@"(?:L[gг]|Lg|гиб[ыа]?|bends?)\s*[=:]\s*(\d+(?:[.,]\d+)?(?:\s*\+\s*\d+(?:[.,]\d+)?)*)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static FileNameParseResult Parse(string fileNameOrPath, IReadOnlyList<string>? customTemplates = null)
@@ -86,23 +150,16 @@ public static class FileNameMetadataParser
                 thk = ct;
         }
 
-        if (qty == null)
-        {
-            var lq = LeadingQtyParensRx.Match(name);
-            if (lq.Success && int.TryParse(lq.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int lqv) && lqv is >= 1 and <= 100000)
-                qty = lqv;
-        }
-
         if (thk == null)
         {
-            var tm = ThicknessPrefixedRx.Match(name);
-            if (tm.Success && TryParseNum(tm.Groups[1].Value, out double tv) && tv is >= 0.1 and <= 100.0)
-                thk = tv;
+            var tum = ThicknessUnitRx.Match(name);
+            if (tum.Success && TryParseNum(tum.Groups[1].Value, out double tuv) && tuv is >= 0.1 and <= 100.0)
+                thk = tuv;
             else
             {
-                var tum = ThicknessUnitRx.Match(name);
-                if (tum.Success && TryParseNum(tum.Groups[1].Value, out double tuv) && tuv is >= 0.1 and <= 100.0)
-                    thk = tuv;
+                var tm = ThicknessPrefixedRx.Match(name);
+                if (tm.Success && TryParseNum(tm.Groups[1].Value, out double tv) && tv is >= 0.1 and <= 100.0)
+                    thk = tv;
             }
         }
 
@@ -116,6 +173,42 @@ public static class FileNameMetadataParser
                 var qpm = QtyPrefixRx.Match(name);
                 if (qpm.Success && int.TryParse(qpm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int qpv) && qpv is >= 1 and <= 100000)
                     qty = qpv;
+                else
+                {
+                    var tqp = TrailingQtyParensRx.Match(name);
+                    if (tqp.Success && int.TryParse(tqp.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int tqv) && tqv is >= 1 and <= 9999 && tqv is < 1990 or > 2099)
+                        qty = tqv;
+                    else
+                    {
+                        var lqb = LeadingQtyBareRx.Match(name);
+                        if (lqb.Success && int.TryParse(lqb.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int lbv) && lbv is >= 1 and <= 9999)
+                            qty = lbv;
+                    }
+                }
+            }
+        }
+
+        bool templateClaimedLeadingAsThk = matchedTpl != null &&
+            matchedTpl.StartsWith("({thk})", StringComparison.OrdinalIgnoreCase);
+
+        var lq = LeadingQtyParensRx.Match(name);
+        if (!templateClaimedLeadingAsThk && lq.Success && TryParseNum(lq.Groups[1].Value, out double lNum))
+        {
+            bool isInteger = Math.Abs(lNum - Math.Round(lNum)) < 1e-6;
+            if (!isInteger && thk == null && lNum is >= 0.1 and <= 100.0)
+            {
+                // Fractional value in leading parens like (1,5) or (0.8) is thickness, not quantity
+                thk = lNum;
+            }
+            else if (qty != null && thk == null && lNum is >= 0.1 and <= 100.0)
+            {
+                // Explicit quantity already found elsewhere -> leading (3) is thickness
+                thk = lNum;
+            }
+            else if (qty == null && isInteger && lNum is >= 1 and <= 100000 &&
+                     (thk == null || Math.Abs(lNum - thk.Value) > 1e-6))
+            {
+                qty = (int)Math.Round(lNum);
             }
         }
 
@@ -155,6 +248,34 @@ public static class FileNameMetadataParser
                 {
                     mat = canonical;
                     break;
+                }
+            }
+        }
+
+        // 3. Fallback: inspect parent folder name (1 level up) for material and thickness
+        if ((mat == null || thk == null) && (fileNameOrPath.Contains('\\') || fileNameOrPath.Contains('/')))
+        {
+            string? parentDir = Path.GetFileName(Path.GetDirectoryName(fileNameOrPath.Trim()) ?? "");
+            if (!string.IsNullOrWhiteSpace(parentDir))
+            {
+                if (mat == null)
+                {
+                    foreach (var (rx, canonical) in MaterialPatterns)
+                    {
+                        if (rx.IsMatch(parentDir)) { mat = canonical; break; }
+                    }
+                }
+                if (thk == null)
+                {
+                    var tum = ThicknessUnitRx.Match(parentDir);
+                    if (tum.Success && TryParseNum(tum.Groups[1].Value, out double ptv) && ptv is >= 0.1 and <= 100.0)
+                        thk = ptv;
+                    else
+                    {
+                        var tm = ThicknessPrefixedRx.Match(parentDir);
+                        if (tm.Success && TryParseNum(tm.Groups[1].Value, out double pt) && pt is >= 0.1 and <= 100.0)
+                            thk = pt;
+                    }
                 }
             }
         }
@@ -251,6 +372,11 @@ public static class FileNameMetadataParser
             }
 
             var m = rx.Match(name);
+            if (!m.Success && !template.StartsWith("regex:", StringComparison.OrdinalIgnoreCase))
+            {
+                string relaxedPattern = rx.ToString().TrimEnd('$') + @"(?:_\d+)?$";
+                m = new Regex(relaxedPattern, RegexOptions.IgnoreCase).Match(name);
+            }
             if (!m.Success) return false;
 
             if (m.Groups["mat"].Success)

@@ -28,7 +28,12 @@ public sealed record CostCalculatorSettings(
     bool IncludeBends,
     double DefaultBendPrice,
     double MarkupPercent,
-    IReadOnlyList<CuttingPriceRate> PriceList)
+    IReadOnlyList<CuttingPriceRate> PriceList,
+    double EngravePricePerMeter = 0,
+    double SheetPrepPrice = 0,
+    double MetalMarkupPercent = 0,
+    double MinimumOrderCost = 0,
+    double VatPercent = 0)
 {
     public static CostCalculatorSettings Default { get; } = new(
         "₽",
@@ -36,50 +41,93 @@ public sealed record CostCalculatorSettings(
         false,
         30,
         0,
-        BuildDefaultPriceList());
+        BuildDefaultPriceList(),
+        EngravePricePerMeter: 30,
+        SheetPrepPrice: 100,
+        MetalMarkupPercent: 10,
+        MinimumOrderCost: 0,
+        VatPercent: 0);
+
+    private static CuttingPriceRate Rate(string material, double thk, double cut, double pierce, double perKg, double bend)
+    {
+        double density = ProductionSettings.Default.DensityFor(material);
+        double perM2 = Math.Round(perKg * (thk / 1000.0) * density, 0, MidpointRounding.AwayFromZero);
+        return new(material, thk, cut, pierce, perKg, perM2, bend);
+    }
 
     private static IReadOnlyList<CuttingPriceRate> BuildDefaultPriceList() => new CuttingPriceRate[]
     {
-        // Черная сталь (ориентировочные базовые тарифы)
-        new("Сталь", 0.5, 40, 3, 85, 0, 20),
-        new("Сталь", 0.8, 40, 3, 85, 0, 20),
-        new("Сталь", 1.0, 50, 3, 85, 0, 20),
-        new("Сталь", 1.5, 50, 3, 85, 0, 25),
-        new("Сталь", 2.0, 50, 6, 85, 0, 25),
-        new("Сталь", 3.0, 65, 6, 85, 0, 30),
-        new("Сталь", 4.0, 65, 6, 85, 0, 35),
-        new("Сталь", 5.0, 90, 7.5, 85, 0, 40),
-        new("Сталь", 6.0, 115, 9, 85, 0, 50),
-        new("Сталь", 8.0, 160, 11.7, 85, 0, 65),
-        new("Сталь", 10.0, 210, 15, 85, 0, 80),
-        new("Сталь", 12.0, 300, 15, 85, 0, 100),
-        new("Сталь", 14.0, 300, 15, 85, 0, 120),
-        new("Сталь", 16.0, 500, 15, 85, 0, 140),
-        new("Сталь", 20.0, 500, 20, 85, 0, 180),
+        // Черная сталь (ориентир: расчет заказа.xlsx + актуальные цены листа ~85–90 ₽/кг)
+        Rate("Сталь", 0.5, 38, 3, 90, 20),
+        Rate("Сталь", 0.8, 40, 3, 90, 20),
+        Rate("Сталь", 1.0, 42, 3, 90, 20),
+        Rate("Сталь", 1.2, 44, 3, 90, 25),
+        Rate("Сталь", 1.5, 45, 3, 90, 25),
+        Rate("Сталь", 2.0, 47, 3, 90, 25),
+        Rate("Сталь", 3.0, 60, 3, 90, 30),
+        Rate("Сталь", 4.0, 75, 4, 85, 35),
+        Rate("Сталь", 5.0, 92, 4, 85, 40),
+        Rate("Сталь", 6.0, 110, 4, 85, 50),
+        Rate("Сталь", 8.0, 155, 4, 85, 65),
+        Rate("Сталь", 10.0, 205, 4, 85, 80),
+        Rate("Сталь", 12.0, 255, 6, 85, 100),
+        Rate("Сталь", 14.0, 340, 6, 85, 120),
+        Rate("Сталь", 16.0, 445, 6, 85, 140),
+        Rate("Сталь", 20.0, 550, 10, 85, 180),
+
+        // Оцинкованная сталь
+        Rate("Оцинкованная сталь", 0.5, 45, 3, 110, 20),
+        Rate("Оцинкованная сталь", 0.8, 48, 3, 110, 20),
+        Rate("Оцинкованная сталь", 1.0, 50, 3, 110, 20),
+        Rate("Оцинкованная сталь", 1.2, 52, 3, 110, 25),
+        Rate("Оцинкованная сталь", 1.5, 55, 3, 110, 25),
+        Rate("Оцинкованная сталь", 2.0, 60, 3, 110, 25),
+        Rate("Оцинкованная сталь", 3.0, 75, 4, 110, 30),
 
         // Нержавеющая сталь
-        new("Нержавеющая сталь", 0.5, 80, 4, 400, 0, 25),
-        new("Нержавеющая сталь", 1.0, 100, 5, 400, 0, 25),
-        new("Нержавеющая сталь", 1.5, 100, 5, 400, 0, 30),
-        new("Нержавеющая сталь", 2.0, 110, 8, 400, 0, 35),
-        new("Нержавеющая сталь", 3.0, 130, 10, 400, 0, 40),
-        new("Нержавеющая сталь", 4.0, 150, 12, 400, 0, 50),
-        new("Нержавеющая сталь", 5.0, 180, 14, 400, 0, 60),
-        new("Нержавеющая сталь", 6.0, 230, 16, 400, 0, 70),
-        new("Нержавеющая сталь", 8.0, 320, 22, 400, 0, 90),
-        new("Нержавеющая сталь", 10.0, 420, 28, 400, 0, 110),
-        new("Нержавеющая сталь", 12.0, 600, 35, 400, 0, 130),
+        Rate("Нержавеющая сталь", 0.5, 55, 3, 400, 25),
+        Rate("Нержавеющая сталь", 0.8, 58, 3, 400, 25),
+        Rate("Нержавеющая сталь", 1.0, 65, 3, 400, 25),
+        Rate("Нержавеющая сталь", 1.5, 90, 3, 400, 30),
+        Rate("Нержавеющая сталь", 2.0, 115, 3, 400, 35),
+        Rate("Нержавеющая сталь", 3.0, 155, 3, 400, 40),
+        Rate("Нержавеющая сталь", 4.0, 205, 3, 400, 50),
+        Rate("Нержавеющая сталь", 5.0, 295, 5, 400, 60),
+        Rate("Нержавеющая сталь", 6.0, 390, 5, 400, 70),
+        Rate("Нержавеющая сталь", 8.0, 520, 8, 400, 90),
+        Rate("Нержавеющая сталь", 10.0, 680, 10, 400, 110),
+        Rate("Нержавеющая сталь", 12.0, 850, 15, 400, 130),
 
         // Алюминий
-        new("Алюминий", 1.0, 70, 4, 400, 0, 25),
-        new("Алюминий", 1.5, 80, 4, 400, 0, 25),
-        new("Алюминий", 2.0, 90, 6, 400, 0, 30),
-        new("Алюминий", 3.0, 110, 8, 400, 0, 35),
-        new("Алюминий", 4.0, 130, 10, 400, 0, 45),
-        new("Алюминий", 5.0, 160, 12, 400, 0, 55),
-        new("Алюминий", 6.0, 200, 14, 400, 0, 65),
-        new("Алюминий", 8.0, 280, 18, 400, 0, 85),
-        new("Алюминий", 10.0, 360, 24, 400, 0, 100),
+        Rate("Алюминий", 1.0, 53, 3, 450, 25),
+        Rate("Алюминий", 1.5, 88, 3, 450, 25),
+        Rate("Алюминий", 2.0, 110, 3, 450, 30),
+        Rate("Алюминий", 3.0, 150, 3, 450, 35),
+        Rate("Алюминий", 4.0, 200, 3, 450, 45),
+        Rate("Алюминий", 5.0, 239, 3, 450, 55),
+        Rate("Алюминий", 6.0, 279, 6, 450, 65),
+        Rate("Алюминий", 8.0, 580, 6, 450, 85),
+        Rate("Алюминий", 10.0, 750, 10, 450, 100),
+
+        // Латунь
+        Rate("Латунь", 0.5, 90, 4, 950, 25),
+        Rate("Латунь", 1.0, 120, 4, 950, 25),
+        Rate("Латунь", 1.5, 150, 5, 950, 30),
+        Rate("Латунь", 2.0, 190, 5, 950, 35),
+        Rate("Латунь", 3.0, 260, 6, 950, 40),
+        Rate("Латунь", 4.0, 350, 8, 950, 50),
+        Rate("Латунь", 5.0, 450, 10, 950, 60),
+        Rate("Латунь", 6.0, 580, 12, 950, 70),
+
+        // Медь
+        Rate("Медь", 0.5, 120, 5, 1200, 25),
+        Rate("Медь", 1.0, 160, 5, 1200, 25),
+        Rate("Медь", 1.5, 210, 6, 1200, 30),
+        Rate("Медь", 2.0, 270, 6, 1200, 35),
+        Rate("Медь", 3.0, 380, 8, 1200, 40),
+        Rate("Медь", 4.0, 520, 10, 1200, 50),
+        Rate("Медь", 5.0, 680, 12, 1200, 60),
+        Rate("Медь", 6.0, 880, 15, 1200, 70),
     };
 }
 
@@ -101,7 +149,8 @@ public sealed record CostEstimatePartRow(
     double PierceCost,
     double BendCost,
     double TotalCost,
-    string MatchedRateInfo);
+    string MatchedRateInfo,
+    double EngraveCost = 0);
 
 public sealed record CostEstimateReport(
     string CurrencySymbol,
@@ -127,7 +176,17 @@ public sealed record CostEstimateReport(
     double TotalCost,
     double RemnantValueEstimate,
     IReadOnlyList<CostEstimatePartRow> Parts,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    double EngravePricePerMeter = 0,
+    double SheetPrepPrice = 0,
+    double MetalMarkupPercent = 0,
+    double MinimumOrderCost = 0,
+    double VatPercent = 0,
+    double EngraveCost = 0,
+    double SheetPrepCost = 0,
+    double MinimumOrderAdjustment = 0,
+    double TotalBeforeVat = 0,
+    double VatCost = 0);
 
 /// <summary>Calculates laser cutting cost estimate from nested layout or part list using configurable price rates.</summary>
 public static class CostCalculator
@@ -175,8 +234,16 @@ public static class CostCalculator
         double totalMetalCost = 0;
         double totalCutCost = 0;
         double totalPierceCost = 0;
+        double totalEngraveCost = 0;
         double totalBendCost = 0;
         int totalPartCount = 0;
+
+        double engraveRatePerM = Math.Max(0, double.IsFinite(costSettings.EngravePricePerMeter) ? costSettings.EngravePricePerMeter : 0);
+        double sheetPrepPrice = Math.Max(0, double.IsFinite(costSettings.SheetPrepPrice) ? costSettings.SheetPrepPrice : 0);
+        double metalMarkupPct = Math.Clamp(double.IsFinite(costSettings.MetalMarkupPercent) ? costSettings.MetalMarkupPercent : 0, -99, 500);
+        double metalFactor = 1.0 + metalMarkupPct / 100.0;
+        double minOrderCost = Math.Max(0, double.IsFinite(costSettings.MinimumOrderCost) ? costSettings.MinimumOrderCost : 0);
+        double vatPct = Math.Clamp(double.IsFinite(costSettings.VatPercent) ? costSettings.VatPercent : 0, 0, 100);
 
         foreach (var kv in partQuantities.OrderBy(x => x.Key.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -214,6 +281,7 @@ public static class CostCalculator
 
             double cutCost = rate != null ? (cutLenMm / 1000.0) * rate.CutPricePerMeter * qty : 0;
             double pierceCost = rate != null ? pierces * rate.PiercePrice * qty : 0;
+            double engraveCost = engraveRatePerM > 0 ? (engLenMm / 1000.0) * engraveRatePerM * qty : 0;
 
             int bendsTotal = Math.Max(0, part.BendCount) * qty;
             double bendUnitPrice = rate != null && rate.BendPrice > 0 ? rate.BendPrice : costSettings.DefaultBendPrice;
@@ -225,10 +293,10 @@ public static class CostCalculator
                 switch (costSettings.MetalMode)
                 {
                     case MetalCostMode.PartMass:
-                        metalCost = ComputeMetalCost(massKg, areaMm2 / 1e6 * qty, rate);
+                        metalCost = ComputeMetalCost(massKg, areaMm2 / 1e6 * qty, rate) * metalFactor;
                         break;
                     case MetalCostMode.BlankMass:
-                        metalCost = ComputeMetalCost(blankMassKg, blankAreaMm2 / 1e6 * qty, rate);
+                        metalCost = ComputeMetalCost(blankMassKg, blankAreaMm2 / 1e6 * qty, rate) * metalFactor;
                         break;
                     case MetalCostMode.SheetArea:
                     case MetalCostMode.None:
@@ -241,7 +309,7 @@ public static class CostCalculator
                 ? CoreLoc.T("Тариф не найден", "No rate found")
                 : $"{rate.Material} {rate.ThicknessMm:0.##} {CoreLoc.T("мм", "mm")}";
 
-            double rowTotal = RoundMoney(metalCost + cutCost + pierceCost + bendCost);
+            double rowTotal = RoundMoney(metalCost + cutCost + pierceCost + engraveCost + bendCost);
 
             totalCutMm += cutLenMm * qty;
             totalEngMm += engLenMm * qty;
@@ -251,6 +319,7 @@ public static class CostCalculator
             totalBlankMassKg += blankMassKg;
             totalCutCost += cutCost;
             totalPierceCost += pierceCost;
+            totalEngraveCost += engraveCost;
             totalBendCost += bendCost;
             if (costSettings.MetalMode is MetalCostMode.PartMass or MetalCostMode.BlankMass)
                 totalMetalCost += metalCost;
@@ -273,7 +342,8 @@ public static class CostCalculator
                 RoundMoney(pierceCost),
                 RoundMoney(bendCost),
                 rowTotal,
-                rateInfo));
+                rateInfo,
+                RoundMoney(engraveCost)));
         }
 
         double totalStockMassKg = 0;
@@ -322,7 +392,7 @@ public static class CostCalculator
                 double density = prodSettings.DensityFor(repPart.Material);
                 double sheetMassKg = sheetAreaM2 * Math.Max(0, repPart.ThicknessMm) * density / 1e3;
                 if (costSettings.MetalMode == MetalCostMode.SheetArea)
-                    totalMetalCost += ComputeMetalCost(sheetMassKg, sheetAreaM2, sRate);
+                    totalMetalCost += ComputeMetalCost(sheetMassKg, sheetAreaM2, sRate) * metalFactor;
 
                 var shProd = prodReport.Sheets.FirstOrDefault(x => x.SheetIndex == sh.Index);
                 if (shProd != null && shProd.RemnantAreaMm2 > 0)
@@ -339,13 +409,21 @@ public static class CostCalculator
         totalMetalCost = RoundMoney(totalMetalCost);
         totalCutCost = RoundMoney(totalCutCost);
         totalPierceCost = RoundMoney(totalPierceCost);
+        totalEngraveCost = RoundMoney(totalEngraveCost);
         totalBendCost = RoundMoney(totalBendCost);
+        double sheetPrepCost = RoundMoney(sheetCount > 0 ? sheetCount * sheetPrepPrice : 0);
         remnantValueEstimate = RoundMoney(remnantValueEstimate);
 
-        double subtotal = RoundMoney(totalMetalCost + totalCutCost + totalPierceCost + totalBendCost);
+        double subtotal = RoundMoney(totalMetalCost + totalCutCost + totalPierceCost + totalEngraveCost + totalBendCost + sheetPrepCost);
         double markupPercent = double.IsFinite(costSettings.MarkupPercent) ? costSettings.MarkupPercent : 0;
         double markupCost = RoundMoney(subtotal * (markupPercent / 100.0));
-        double totalCost = RoundMoney(subtotal + markupCost);
+        double afterMarkup = RoundMoney(subtotal + markupCost);
+        double minOrderAdj = (minOrderCost > 0 && totalPartCount > 0 && afterMarkup < minOrderCost)
+            ? RoundMoney(minOrderCost - afterMarkup)
+            : 0;
+        double totalBeforeVat = RoundMoney(afterMarkup + minOrderAdj);
+        double vatCost = vatPct > 0 ? RoundMoney(totalBeforeVat * (vatPct / 100.0)) : 0;
+        double totalCost = RoundMoney(totalBeforeVat + vatCost);
 
         return new CostEstimateReport(
             currency,
@@ -371,7 +449,17 @@ public static class CostCalculator
             totalCost,
             remnantValueEstimate,
             partRows,
-            warnings.Distinct().ToArray());
+            warnings.Distinct().ToArray(),
+            engraveRatePerM,
+            sheetPrepPrice,
+            metalMarkupPct,
+            minOrderCost,
+            vatPct,
+            totalEngraveCost,
+            sheetPrepCost,
+            minOrderAdj,
+            totalBeforeVat,
+            vatCost);
     }
 
     private static double ComputeMetalCost(double massKg, double areaM2, CuttingPriceRate rate)
@@ -394,19 +482,35 @@ public static class CostCalculator
             return (null, CoreLoc.T("Прайс-лист пуст.", "Price list is empty."));
 
         string mat = (material ?? "").Trim();
+        string normMat = NormalizeMaterialAlias(mat);
         var matchingMat = priceList
             .Where(r => !string.IsNullOrWhiteSpace(r.Material) &&
-                        (string.Equals(r.Material.Trim(), mat, StringComparison.OrdinalIgnoreCase) ||
-                         (!string.IsNullOrEmpty(mat) && (mat.Contains(r.Material.Trim(), StringComparison.OrdinalIgnoreCase) ||
-                                                         r.Material.Trim().Contains(mat, StringComparison.OrdinalIgnoreCase)))))
+                        string.Equals(r.Material.Trim(), mat, StringComparison.OrdinalIgnoreCase))
             .ToList();
+
+        if (matchingMat.Count == 0 && !string.IsNullOrEmpty(normMat))
+        {
+            matchingMat = priceList
+                .Where(r => !string.IsNullOrWhiteSpace(r.Material) &&
+                            string.Equals(NormalizeMaterialAlias(r.Material), normMat, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        if (matchingMat.Count == 0 && !string.IsNullOrEmpty(mat))
+        {
+            matchingMat = priceList
+                .Where(r => !string.IsNullOrWhiteSpace(r.Material) &&
+                            (mat.Contains(r.Material.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                             r.Material.Trim().Contains(mat, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+        }
 
         string warn = "";
         if (matchingMat.Count == 0)
         {
             // Fallback: try "Сталь" or any first available material
             matchingMat = priceList
-                .Where(r => r.Material.Contains("Сталь", StringComparison.OrdinalIgnoreCase) ||
+                .Where(r => string.Equals(r.Material.Trim(), "Сталь", StringComparison.OrdinalIgnoreCase) ||
                             r.Material.Contains("Steel", StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (matchingMat.Count == 0)
@@ -513,6 +617,19 @@ public static class CostCalculator
         }
 
         return (len, closed + (n == 0 ? 0 : Enumerable.Range(0, n).Select(Find).Distinct().Count()));
+    }
+
+    private static string NormalizeMaterialAlias(string material)
+    {
+        string m = (material ?? "").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(m)) return "";
+        if (m.Contains("оцинк") || m.Contains("galv") || m.Contains("zn")) return "Оцинкованная сталь";
+        if (m.Contains("нерж") || m.Contains("aisi") || m.Contains("12х18") || m.Contains("08х18") || m.Contains("stainless") || m.Contains("inox")) return "Нержавеющая сталь";
+        if (m.Contains("алюм") || m.Contains("амг") || m.Contains("амц") || m.Contains("д16") || m.Contains("ад31") || m.Contains("alum")) return "Алюминий";
+        if (m.Contains("латун") || m.Contains("л63") || m.Contains("brass")) return "Латунь";
+        if (m.Contains("мед") || m.Contains("м1") || m.Contains("copper")) return "Медь";
+        if (m.Contains("сталь") || m.Contains("ст3") || m.Contains("09г2с") || m.Contains("х/к") || m.Contains("г/к") || m.Contains("steel") || m.Contains("черн")) return "Сталь";
+        return m;
     }
 
     private static double RoundMoney(double v) => Math.Round(v, 2, MidpointRounding.AwayFromZero);

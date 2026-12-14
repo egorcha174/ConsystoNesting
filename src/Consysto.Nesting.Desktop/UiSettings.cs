@@ -68,10 +68,16 @@ internal sealed class UiSettings
     public bool CostIncludeBends { get; set; } = false;
     public double CostDefaultBendPrice { get; set; } = 30.0;
     public double CostMarkupPercent { get; set; } = 0.0;
+    public double CostEngravePricePerMeter { get; set; } = 30.0;
+    public double CostSheetPrepPrice { get; set; } = 100.0;
+    public double CostMetalMarkupPercent { get; set; } = 10.0;
+    public double CostMinimumOrderCost { get; set; } = 0.0;
+    public double CostVatPercent { get; set; } = 0.0;
     public List<CuttingPriceRate> CostPriceList { get; set; } = CostCalculatorSettings.Default.PriceList.ToList();
 
     // File name metadata analyzer
     public bool AutoParseFileNames { get; set; } = true;
+    public int FileNameTemplatesVersion { get; set; } = 3;
     public List<string> FileNameTemplates { get; set; } = FileNameMetadataParser.DefaultTemplates.ToList();
 
     // Auto-update preferences
@@ -110,7 +116,12 @@ internal sealed class UiSettings
         CostIncludeBends,
         Math.Clamp(CostDefaultBendPrice, 0, 1_000_000),
         Math.Clamp(CostMarkupPercent, -99, 1000),
-        (CostPriceList != null && CostPriceList.Count > 0 ? CostPriceList : CostCalculatorSettings.Default.PriceList).ToArray());
+        (CostPriceList != null && CostPriceList.Count > 0 ? CostPriceList : CostCalculatorSettings.Default.PriceList).ToArray(),
+        Math.Clamp(CostEngravePricePerMeter, 0, 1_000_000),
+        Math.Clamp(CostSheetPrepPrice, 0, 1_000_000),
+        Math.Clamp(CostMetalMarkupPercent, -99, 500),
+        Math.Clamp(CostMinimumOrderCost, 0, 100_000_000),
+        Math.Clamp(CostVatPercent, 0, 100));
     public RemnantCutOptions ToRemnantCutOptions() => new(ShowRemnants && CutRemnants, KerfAllowanceMm, MinimumRemnantDimensionMm, Math.Max(8.0, EngraveTextHeightMm));
 
     public static List<SheetPreset> DefaultPresets() => DefaultPresets(false);
@@ -179,6 +190,18 @@ internal sealed class UiSettings
                         loaded.CostPriceList = CostCalculatorSettings.Default.PriceList.ToList();
                     if (loaded.FileNameTemplates == null || loaded.FileNameTemplates.Count == 0)
                         loaded.FileNameTemplates = FileNameMetadataParser.DefaultTemplates.ToList();
+                    if (loaded.FileNameTemplatesVersion < 3)
+                    {
+                        var first = FileNameMetadataParser.DefaultTemplates[0];
+                        if (!loaded.FileNameTemplates.Contains(first, StringComparer.OrdinalIgnoreCase))
+                            loaded.FileNameTemplates.Insert(0, first);
+                        foreach (var tpl in FileNameMetadataParser.DefaultTemplates)
+                        {
+                            if (!loaded.FileNameTemplates.Contains(tpl, StringComparer.OrdinalIgnoreCase))
+                                loaded.FileNameTemplates.Add(tpl);
+                        }
+                        loaded.FileNameTemplatesVersion = 3;
+                    }
                     return loaded;
                 }
             }

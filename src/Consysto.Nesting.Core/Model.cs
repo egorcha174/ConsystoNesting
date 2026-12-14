@@ -27,6 +27,8 @@ public sealed record NestingPlacement(PartDefinition Part, int Instance,
 public sealed class NestingSheet
 {
     public int Index { get; init; }
+    public double ThicknessMm { get; set; }
+    public string Material { get; set; } = "";
     public List<NestingPlacement> Placements { get; } = new();
     public List<SheetGraphicItem> Graphics { get; } = new();
 }

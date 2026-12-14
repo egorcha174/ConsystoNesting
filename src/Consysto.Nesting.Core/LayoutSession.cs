@@ -236,15 +236,55 @@ public sealed class LayoutSession
         if(indices.Count==0)return LayoutCommandResult.Fail("Нет выбранных деталей.");
         if(destination<0||destination>=Layout.Sheets.Count||destination==sheetIndex)
             return LayoutCommandResult.Fail("Неверный лист назначения.");
-        var before=Stamp();
-        var source=Layout.Sheets.Single(s=>s.Index==sheetIndex).Placements;
-        var target=Layout.Sheets.Single(s=>s.Index==destination).Placements;
+        var sourceSheet=Layout.Sheets.Single(s=>s.Index==sheetIndex);
+        var targetSheet=Layout.Sheets.Single(s=>s.Index==destination);
+        var source=sourceSheet.Placements;
+        var target=targetSheet.Placements;
         var moving=indices.Order().Select(i=>source[i]).ToArray();
+        if(targetSheet.ThicknessMm>0)
+        {
+            var mismatch=moving.FirstOrDefault(p=>p.Part.ThicknessMm>0 && Math.Abs(p.Part.ThicknessMm-targetSheet.ThicknessMm)>0.05);
+            if(mismatch!=null)
+                return LayoutCommandResult.Fail(CoreLoc.T(
+                    $"Толщина детали «{mismatch.Part.Name}» ({mismatch.Part.ThicknessMm:0.##} мм) не совпадает с толщиной листа {destination+1} ({targetSheet.ThicknessMm:0.##} мм).",
+                    $"Part \"{mismatch.Part.Name}\" thickness ({mismatch.Part.ThicknessMm:0.##} mm) does not match sheet {destination+1} thickness ({targetSheet.ThicknessMm:0.##} mm)."));
+        }
+        else if(target.Count==0)
+        {
+            var thks=moving.Where(p=>p.Part.ThicknessMm>0).Select(p=>Math.Round(p.Part.ThicknessMm,3)).Distinct().ToArray();
+            if(thks.Length==1)
+            {
+                targetSheet.ThicknessMm=thks[0];
+                targetSheet.Material=moving.First(p=>p.Part.ThicknessMm>0).Part.Material;
+            }
+        }
+        var before=Stamp();
         var ids=moving.Select(p=>p.Id).ToArray();
         foreach(int i in indices.OrderDescending())source.RemoveAt(i);
         foreach(var placement in moving)target.Add(placement with{SheetIndex=destination});
         Record("transfer",$"Перенесено {moving.Length} деталей на лист {destination+1}",
             ids,before);
+        return LayoutCommandResult.Success;
+    }
+
+    public LayoutCommandResult SetSheetThickness(int sheetIndex,double thicknessMm)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        var sheet=Layout.Sheets.SingleOrDefault(s=>s.Index==sheetIndex);
+        if(sheet==null)return LayoutCommandResult.Fail("Лист не найден.");
+        double clean=double.IsFinite(thicknessMm)&&thicknessMm>0?Math.Round(thicknessMm,3):0;
+        if(clean>0)
+        {
+            var mismatch=sheet.Placements.FirstOrDefault(p=>p.Part.ThicknessMm>0 && Math.Abs(p.Part.ThicknessMm-clean)>0.05);
+            if(mismatch!=null)
+                return LayoutCommandResult.Fail(CoreLoc.T(
+                    $"На листе {sheetIndex+1} уже есть деталь «{mismatch.Part.Name}» толщиной {mismatch.Part.ThicknessMm:0.##} мм.",
+                    $"Sheet {sheetIndex+1} already contains part \"{mismatch.Part.Name}\" with thickness {mismatch.Part.ThicknessMm:0.##} mm."));
+        }
+        if(Math.Abs(sheet.ThicknessMm-clean)<=1e-6)return LayoutCommandResult.Success;
+        var before=Stamp();
+        sheet.ThicknessMm=clean;
+        Record("sheet-thickness",clean>0?$"Толщина листа {sheetIndex+1}: {clean:0.##} мм":$"Толщина листа {sheetIndex+1} сброшена",Array.Empty<Guid>(),before);
         return LayoutCommandResult.Success;
     }
 
@@ -281,7 +321,7 @@ public sealed class LayoutSession
             var sh=Layout.Sheets[i];
             if(sh.Index!=i||sh.Placements.Any(p=>p.SheetIndex!=i))
             {
-                var reindexed=new NestingSheet{Index=i};
+                var reindexed=new NestingSheet{Index=i,ThicknessMm=sh.ThicknessMm,Material=sh.Material};
                 foreach(var p in sh.Placements)
                     reindexed.Placements.Add(p with{SheetIndex=i});
                 reindexed.Graphics.AddRange(sh.Graphics);

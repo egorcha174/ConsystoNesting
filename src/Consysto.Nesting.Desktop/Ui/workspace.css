@@ -528,28 +528,52 @@ body.cu {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
+  gap: 3px;
 }
-.cn-part-qty-row {
+.cn-part-qty-row, .cn-part-field-row {
   display: flex;
   align-items: center;
   gap: 4px;
 }
-.cn-qty-input {
-  width: 46px;
-  height: 24px;
+.cn-part-field-lbl {
+  font-size: 10.5px;
+  color: var(--cu-ink-2);
+  min-width: 38px;
+  text-align: right;
+}
+.cn-part-field-unit {
+  font-size: 10.5px;
+  color: var(--cu-ink-2);
+  min-width: 24px;
+  text-align: center;
+}
+.cn-qty-input, .cn-thk-input {
+  width: 44px;
+  height: 22px;
   text-align: center;
   border: 1px solid var(--cu-line);
   border-radius: 6px;
   background: var(--cu-panel);
   color: var(--cu-ink);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
-.cn-qty-input:focus {
+.cn-qty-input:focus, .cn-thk-input:focus {
   outline: 0;
   border-color: var(--cu-accent);
+}
+.cn-sheet-thk-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--cu-ink-2);
+  font-size: 10.5px;
+}
+.cn-sheet-thk-inp {
+  width: 38px;
+  height: 20px;
+  font-size: 10.5px;
 }
 .cn-part-actions-row {
   display: flex;
@@ -1530,16 +1554,201 @@ body.cu {
   flex-wrap: wrap;
   padding-top: 4px;
 }
+.cn-fn-builder {
+  border: 1px solid var(--cu-line);
+  border-radius: 9px;
+  padding: 8px;
+  margin-bottom: 8px;
+  background: var(--cu-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cn-fn-palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.cn-fn-pal-lbl {
+  font-size: 10.5px;
+  color: var(--cu-ink-2);
+  margin-right: 2px;
+}
+.cn-fn-block {
+  border: 1px solid var(--cu-line);
+  border-radius: 6px;
+  padding: 3px 7px;
+  font-size: 11px;
+  cursor: grab;
+  user-select: none;
+  background: var(--cu-surface);
+  color: var(--cu-ink);
+  transition: border-color .12s, transform .1s;
+}
+.cn-fn-block:active {
+  cursor: grabbing;
+}
+.cn-fn-block.is-tok {
+  background: color-mix(in srgb, var(--cu-accent) 14%, var(--cu-surface));
+  border-color: color-mix(in srgb, var(--cu-accent) 45%, var(--cu-line));
+  color: var(--cu-accent-ink);
+  font-weight: 500;
+}
+.cn-fn-block.is-sep {
+  font-family: monospace;
+  font-size: 11.5px;
+}
+.cn-fn-block:hover {
+  border-color: var(--cu-accent);
+}
+.cn-fn-canvas {
+  min-height: 44px;
+  padding: 6px;
+  border: 1.5px dashed var(--cu-line);
+  border-radius: 8px;
+  background: var(--cu-surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  transition: border-color .12s, background-color .12s;
+}
+.cn-fn-canvas.is-drag-over {
+  border-color: var(--cu-accent);
+  background: color-mix(in srgb, var(--cu-accent) 6%, var(--cu-surface));
+}
+.cn-fn-canvas-empty {
+  font-size: 11px;
+  color: var(--cu-ink-2);
+  padding: 4px 6px;
+}
+.cn-fn-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--cu-line);
+  background: var(--cu-panel);
+  color: var(--cu-ink);
+  font-size: 11.5px;
+  cursor: grab;
+  user-select: none;
+}
+.cn-fn-node.is-tok {
+  background: color-mix(in srgb, var(--cu-accent) 16%, var(--cu-surface));
+  border-color: color-mix(in srgb, var(--cu-accent) 55%, var(--cu-line));
+  color: var(--cu-accent-ink);
+  font-weight: 600;
+}
+.cn-fn-node.is-sep {
+  font-family: monospace;
+}
+.cn-fn-node.is-dragging {
+  opacity: 0.45;
+}
+.cn-fn-node.is-drop-before {
+  box-shadow: -3px 0 0 0 var(--cu-accent);
+}
+.cn-fn-node-edit {
+  width: 36px;
+  border: 0;
+  border-bottom: 1px dashed var(--cu-line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  padding: 0 2px;
+  outline: none;
+}
+.cn-fn-node-del {
+  border: 0;
+  background: transparent;
+  color: var(--cu-ink-2);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.cn-fn-node-del:hover {
+  color: var(--cu-danger, #d9534f);
+}
+.cn-fn-preview-box {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--cu-surface);
+  border: 1px solid var(--cu-line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cn-fn-preview-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+}
+.cn-fn-prev-lbl {
+  color: var(--cu-ink-2);
+  font-size: 11px;
+}
+.cn-fn-prev-name {
+  color: var(--cu-ink);
+  word-break: break-all;
+}
+.cn-fn-preview-raw {
+  font-size: 10.5px;
+  color: var(--cu-ink-2);
+}
+.cn-fn-preview-raw code {
+  font-family: monospace;
+  color: var(--cu-ink-2);
+}
+.cn-fn-builder-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .cn-fn-tpl-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   margin-bottom: 6px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.cn-fn-tpl-card {
+  border: 1px solid var(--cu-line);
+  border-radius: 7px;
+  padding: 5px 7px;
+  background: var(--cu-surface);
+}
+.cn-fn-tpl-num {
+  font-size: 10.5px;
+  color: var(--cu-ink-2);
+  min-width: 16px;
+  text-align: center;
 }
 .cn-fn-tpl-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+}
+.cn-fn-tpl-desc {
+  margin-top: 3px;
+  padding-left: 20px;
+  font-size: 10.5px;
+  color: var(--cu-ink-2);
+  line-height: 1.3;
+}
+.cn-fn-tpl-desc code {
+  font-family: monospace;
+  color: var(--cu-ink);
+  background: var(--cu-panel);
+  padding: 0 3px;
+  border-radius: 3px;
 }
 .cn-fn-tpl-row input {
   flex: 1;

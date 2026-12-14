@@ -39,6 +39,94 @@ public static class IrregularNestingOptimizer
     private readonly record struct Candidate(double X,double Y);
     private sealed record Placed(NestingPlacement Placement,NestingShape Shape,Paths64 Buffered);
 
+    public static IrregularNestingOutcome OptimizeByMaterialAndThickness(
+        IEnumerable<PartDefinition> parts, NestingOptions options,
+        IrregularNestingSettings? settings = null,
+        Action<IrregularNestingProgress>? report = null,
+        CancellationToken cancellationToken = default, NestingResult? seedLayout = null,
+        IReadOnlyList<PairCompositeBuilder.Built>? customPairs = null)
+    {
+        settings ??= new();
+        var all = parts as IReadOnlyList<PartDefinition> ?? parts.ToList();
+        var groups = all.GroupBy(p => (Mat: p.Material.Trim().ToUpperInvariant(), Thk: Math.Round(p.ThicknessMm, 3))).ToArray();
+        if (groups.Length <= 1)
+        {
+            var single = Optimize(all, options, settings, report, cancellationToken, seedLayout, customPairs);
+            if (all.Count > 0)
+            {
+                var rep = all[0];
+                foreach (var sh in single.Layout.Sheets)
+                {
+                    sh.ThicknessMm = Math.Round(rep.ThicknessMm, 3);
+                    sh.Material = rep.Material;
+                }
+            }
+            return single;
+        }
+
+        int totalQty = Math.Max(1, all.Sum(p => p.Quantity));
+        int totalBudget = settings.TimeLimitSeconds;
+        var combined = new NestingResult { Options = options };
+        var ordered = groups.OrderBy(g => g.Key.Thk).ThenBy(g => g.Key.Mat).ToArray();
+        int totalAttempts = 0;
+        double totalMatArea = 0;
+        bool allPlateau = true;
+        bool anyImproved = false;
+        bool anyFallback = false;
+        int gi = 0;
+        foreach (var grp in ordered)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            gi++;
+            var grpParts = grp.ToArray();
+            var rep = grpParts[0];
+            int grpQty = Math.Max(1, grpParts.Sum(p => p.Quantity));
+            int grpSeconds = Math.Clamp((int)Math.Round(totalBudget * (grpQty / (double)totalQty)), 3, totalBudget);
+            var grpSettings = settings with { TimeLimitSeconds = grpSeconds };
+            string grpLabel = rep.ThicknessMm > 0
+                ? $"{rep.Material} {rep.ThicknessMm:0.##} мм"
+                : rep.Material;
+
+            var grpOutcome = Optimize(
+                grpParts,
+                options,
+                grpSettings,
+                p => report?.Invoke(p with { Message = $"[{gi}/{ordered.Length} · {grpLabel}] {p.Message}", PreviewLayout = null }),
+                cancellationToken,
+                seedLayout: null,
+                customPairs: null);
+
+            totalAttempts += grpOutcome.Attempts;
+            totalMatArea += grpOutcome.MaterialAreaMm2;
+            allPlateau &= grpOutcome.StoppedByPlateau;
+            anyImproved |= grpOutcome.ImprovedOverShelf;
+            anyFallback |= grpOutcome.UsedShelfFallback;
+
+            foreach (var sh in grpOutcome.Layout.Sheets)
+            {
+                if (sh.Placements.Count == 0) continue;
+                int idx = combined.Sheets.Count;
+                var copy = new NestingSheet
+                {
+                    Index = idx,
+                    ThicknessMm = Math.Round(rep.ThicknessMm, 3),
+                    Material = rep.Material
+                };
+                foreach (var pl in sh.Placements)
+                    copy.Placements.Add(pl with { SheetIndex = idx });
+                copy.Graphics.AddRange(sh.Graphics);
+                combined.Sheets.Add(copy);
+            }
+        }
+        double util = combined.Sheets.Count > 0
+            ? Math.Round(totalMatArea / (combined.Sheets.Count * options.SheetWidthMm * options.SheetHeightMm) * 100.0, 2)
+            : 0;
+        return new IrregularNestingOutcome(combined, totalMatArea, util, totalAttempts, anyImproved, anyFallback)
+        {
+            StoppedByPlateau = allPlateau
+        };
+    }
+
     public static IrregularNestingOutcome Optimize(
         IEnumerable<PartDefinition> parts,NestingOptions options,
         IrregularNestingSettings? settings=null,

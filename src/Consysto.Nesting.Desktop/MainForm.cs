@@ -917,6 +917,8 @@ internal sealed partial class MainForm : Form
 
         menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Экспорт DXF...", "Export DXF..."), null, (_, _) => ExportSingleSheet(sheetIdx))
         { Enabled = !busy && result != null && targetSheet.Placements.Count > 0 });
+        menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Экспорт RayTools (.nsp)...", "Export RayTools (.nsp)..."), null, (_, _) => ExportSingleSheetNsp(sheetIdx))
+        { Enabled = !busy && result != null && targetSheet.Placements.Count > 0 });
 
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Удалить лист", "Delete sheet"), null, (_, _) => DeleteSheetFromSidebar(sheetIdx))
@@ -954,6 +956,41 @@ internal sealed partial class MainForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message, AppLoc.T($"Экспорт Листа {sheetIdx + 1}", $"Export Sheet {sheetIdx + 1}"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ExportSingleSheetNsp(int sheetIdx)
+    {
+        if (result == null || sheetIdx < 0 || sheetIdx >= result.Sheets.Count) return;
+        if (!LayoutSafety.Validate(result, sheetIdx, out string reason))
+        {
+            MessageBox.Show(this, AppLoc.T("Небезопасная раскладка: ", "Unsafe layout: ") + reason,
+                AppLoc.T($"Экспорт Листа {sheetIdx + 1}", $"Export Sheet {sheetIdx + 1}"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T($"Экспорт Листа {sheetIdx + 1} в RayTools (.nsp)", $"Export Sheet {sheetIdx + 1} to RayTools (.nsp)"),
+            Filter = AppLoc.T("Проект RayTools (*.nsp)|*.nsp", "RayTools project (*.nsp)|*.nsp"),
+            DefaultExt = "nsp",
+            AddExtension = true,
+            FileName = AppLoc.IsEnglish
+                ? $"ConsystoNest_{DateTime.Now:yyyyMMdd_HHmmss}_Sheet{sheetIdx + 1}.nsp"
+                : $"ConsystoNest_{DateTime.Now:yyyyMMdd_HHmmss}_Лист{sheetIdx + 1}.nsp"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            if (File.Exists(dlg.FileName)) File.Delete(dlg.FileName);
+            var nspOpts = new NspExportOptions(uiSettings.ToLaserCamOptions());
+            NspSheetWriter.Export(result, sheetIdx, dlg.FileName, uiSettings.ToNumberingOptions(), parts, nspOpts, uiSettings.ToRemnantCutOptions());
+            NotifyExportCompleted(
+                AppLoc.T($"Экспортирован Лист {sheetIdx + 1} (RayTools): {dlg.FileName}", $"Exported Sheet {sheetIdx + 1} (RayTools): {dlg.FileName}"),
+                AppLoc.T("Экспорт RayTools (.nsp)", "RayTools Export (.nsp)"));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppLoc.T("Экспорт NSP", "Export NSP"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -1886,17 +1923,6 @@ internal sealed partial class MainForm : Form
             else MessageBox.Show(this, noParts, AppLoc.T("Нестинг", "Nesting"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        var distinctMaterials = parts.Select(p => (Material: p.Material.Trim().ToUpperInvariant(),
-            Thickness: Math.Round(p.ThicknessMm, 4))).Distinct().Count();
-        if (distinctMaterials > 1)
-        {
-            string matMsg = AppLoc.T(
-                "В одной карте раскроя обнаружены разные материалы или толщины. Автоматическое объединение таких деталей пока запрещено.",
-                "Different materials or thicknesses detected in one layout. Automatic mixing of such parts is currently disallowed.");
-            if (webActive && webReady) SendWebToast(matMsg);
-            else MessageBox.Show(this, matMsg, AppLoc.T("Несовместимые заготовки", "Incompatible stock"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
         if (!skipConfirm && result != null &&
             MessageBox.Show(this,
                 AppLoc.T(
@@ -1970,7 +1996,7 @@ internal sealed partial class MainForm : Form
         });
         try
         {
-            var outcome = await Task.Run(() => IrregularNestingOptimizer.Optimize(
+            var outcome = await Task.Run(() => IrregularNestingOptimizer.OptimizeByMaterialAndThickness(
                 parts.ToArray(), sheetOptions, settings, p =>
                 {
                     if (p.PreviewLayout != null) Volatile.Write(ref latestWorkerPreview, p.PreviewLayout);
@@ -2069,7 +2095,7 @@ internal sealed partial class MainForm : Form
         if (!AuditPartsBeforeNesting(parts)) return;
         try
         {
-            var layout = ShelfNesting.Place(parts, new((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value));
+            var layout = ShelfNesting.PlaceByMaterialAndThickness(parts, new((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value));
             session.AdoptLayout(layout, "shelf", AppLoc.T($"Простая раскладка: {layout.Sheets.Count} лист(ов)", $"Simple layout: {layout.Sheets.Count} sheet(s)"));
             currentSheet = 0; preview.ClearHistory(); UpdateView();
             status.Text = AppLoc.T(
@@ -2160,10 +2186,10 @@ internal sealed partial class MainForm : Form
     {
         using var dialog = new OpenFileDialog
         {
-            Title = AppLoc.T("Открыть раскладку (.cnest / CypCut .lxds)", "Open layout (.cnest / CypCut .lxds)"),
+            Title = AppLoc.T("Открыть раскладку (.cnest / .lxds / .nsp)", "Open layout (.cnest / .lxds / .nsp)"),
             Filter = AppLoc.T(
-                "Проекты раскроя (*.cnest;*.lxds)|*.cnest;*.lxds|Проект Consysto (*.cnest)|*.cnest|Проект CypCut (*.lxds)|*.lxds",
-                "Nesting projects (*.cnest;*.lxds)|*.cnest;*.lxds|Consysto project (*.cnest)|*.cnest|CypCut project (*.lxds)|*.lxds")
+                "Проекты раскроя (*.cnest;*.lxds;*.nsp)|*.cnest;*.lxds;*.nsp|Проект Consysto (*.cnest)|*.cnest|Проект CypCut (*.lxds)|*.lxds|Проект RayTools (*.nsp)|*.nsp",
+                "Nesting projects (*.cnest;*.lxds;*.nsp)|*.cnest;*.lxds;*.nsp|Consysto project (*.cnest)|*.cnest|CypCut project (*.lxds)|*.lxds|RayTools project (*.nsp)|*.nsp")
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             LoadProjectFile(dialog.FileName);
@@ -2175,8 +2201,21 @@ internal sealed partial class MainForm : Form
         {
             Title = AppLoc.T("Открыть проект CypCut (.lxds)", "Open CypCut project (.lxds)"),
             Filter = AppLoc.T(
-                "Проект CypCut (*.lxds)|*.lxds|Все файлы проектов (*.lxds;*.cnest)|*.lxds;*.cnest",
-                "CypCut project (*.lxds)|*.lxds|All project files (*.lxds;*.cnest)|*.lxds;*.cnest")
+                "Проект CypCut (*.lxds)|*.lxds|Все файлы проектов (*.lxds;*.cnest;*.nsp)|*.lxds;*.cnest;*.nsp",
+                "CypCut project (*.lxds)|*.lxds|All project files (*.lxds;*.cnest;*.nsp)|*.lxds;*.cnest;*.nsp")
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            LoadProjectFile(dialog.FileName);
+    }
+
+    void OpenNspProject()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = AppLoc.T("Открыть проект RayTools (.nsp)", "Open RayTools project (.nsp)"),
+            Filter = AppLoc.T(
+                "Проект RayTools (*.nsp)|*.nsp|Все файлы проектов (*.nsp;*.cnest;*.lxds)|*.nsp;*.cnest;*.lxds",
+                "RayTools project (*.nsp)|*.nsp|All project files (*.nsp;*.cnest;*.lxds)|*.nsp;*.cnest;*.lxds")
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             LoadProjectFile(dialog.FileName);
@@ -2210,6 +2249,27 @@ internal sealed partial class MainForm : Form
                 openedSummary = AppLoc.T(
                     $"Открыт проект CypCut: {Path.GetFileName(filePath)} (дет.: {loaded.Layout.TotalCount}, блоков: {lxds.CombinedGroupCount}, врезок: {lxds.LeadInCount}, перемычек: {lxds.MicrojointCount}).",
                     $"Opened CypCut project: {Path.GetFileName(filePath)} (parts: {loaded.Layout.TotalCount}, blocks: {lxds.CombinedGroupCount}, lead-ins: {lxds.LeadInCount}, microjoints: {lxds.MicrojointCount}).");
+            }
+            else if (filePath.EndsWith(".nsp", StringComparison.OrdinalIgnoreCase))
+            {
+                var nsp = NspProjectReader.Load(filePath);
+                loaded = nsp.Project;
+                if (nsp.KerfContourCount > 0 || nsp.LeadInCount > 0)
+                {
+                    var dc = nsp.CamOptions;
+                    uiSettings.CamEnableKerf = dc.EnableKerf;
+                    uiSettings.CamOuterKerfMm = dc.OuterKerfMm;
+                    uiSettings.CamInnerKerfMm = dc.InnerKerfMm;
+                    uiSettings.CamEnableLead = dc.EnableLead;
+                    uiSettings.CamLeadStyle = dc.LeadStyle;
+                    uiSettings.CamLeadLengthMm = dc.LeadInLengthMm;
+                    uiSettings.CamLeadArcRadiusMm = dc.LeadArcRadiusMm;
+                    uiSettings.CamShowOverlay = true;
+                    uiSettings.Save();
+                }
+                openedSummary = AppLoc.T(
+                    $"Открыт проект RayTools: {Path.GetFileName(filePath)} (поз.: {loaded.Parts.Count}, дет.: {loaded.Layout.TotalCount}, врезок: {nsp.LeadInCount}).",
+                    $"Opened RayTools project: {Path.GetFileName(filePath)} (types: {loaded.Parts.Count}, parts: {loaded.Layout.TotalCount}, lead-ins: {nsp.LeadInCount}).");
             }
             else
             {
@@ -2278,6 +2338,44 @@ internal sealed partial class MainForm : Form
                 AppLoc.T("Экспорт DXF", "DXF Export"));
         }
         catch (Exception ex) { MessageBox.Show(this, AppLoc.T($"Готовых листов: {count}. Ошибка: ", $"Exported sheets: {count}. Error: ") + ex.Message, AppLoc.T("Экспорт", "Export"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
+    }
+
+    void ExportNsp()
+    {
+        if (result == null) return;
+        var nonEmpty = result.Sheets.Where(s => s.Placements.Count > 0 || s.Graphics.Count > 0).ToList();
+        if (nonEmpty.Count == 0) return;
+        if (nonEmpty.Count == 1)
+        {
+            ExportSingleSheetNsp(nonEmpty[0].Index);
+            return;
+        }
+        using var dlg = new FolderBrowserDialog { Description = AppLoc.T("Папка для файлов RayTools (.nsp)", "Folder for RayTools (.nsp) files") };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        int count = 0;
+        try
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            var numbering = uiSettings.ToNumberingOptions();
+            var remnantCut = uiSettings.ToRemnantCutOptions();
+            var nspOpts = new NspExportOptions(uiSettings.ToLaserCamOptions());
+            foreach (var sheet in nonEmpty)
+            {
+                string target = Path.Combine(dlg.SelectedPath, $"ConsystoNest_{stamp}_{sheet.Index + 1:000}.nsp");
+                NspSheetWriter.Export(result, sheet.Index, target, numbering, parts, nspOpts, remnantCut);
+                count++;
+            }
+            NotifyExportCompleted(
+                AppLoc.T(
+                    $"Экспортировано {count} листов в RayTools (.nsp) (CUT + ENGRAVE).",
+                    $"Exported {count} sheet(s) to RayTools (.nsp) (CUT + ENGRAVE)."),
+                AppLoc.T("Экспорт RayTools (.nsp)", "RayTools Export (.nsp)"));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, AppLoc.T($"Готовых листов: {count}. Ошибка: ", $"Exported sheets: {count}. Error: ") + ex.Message,
+                AppLoc.T("Экспорт NSP", "Export NSP"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     void ExportLxds()

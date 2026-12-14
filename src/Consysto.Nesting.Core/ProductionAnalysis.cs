@@ -8,7 +8,7 @@ public sealed record ProductionSettings(IReadOnlyDictionary<string,double> Mater
  double CutSpeedMmPerMin=3000,double EngraveSpeedMmPerMin=6000,double PierceSeconds=0.5,
  double KerfAllowanceMm=1,double MinimumRemnantDimensionMm=100)
 {
- public static ProductionSettings Default {get;}=new(new Dictionary<string,double>(StringComparer.OrdinalIgnoreCase){["Сталь"]=7850,["Черная сталь"]=7850,["Нержавеющая сталь"]=8000,["Алюминий"]=2700,["Латунь"]=8500,["Медь"]=8960});
+ public static ProductionSettings Default {get;}=new(new Dictionary<string,double>(StringComparer.OrdinalIgnoreCase){["Сталь"]=7850,["Черная сталь"]=7850,["Оцинкованная сталь"]=7850,["Оцинковка"]=7850,["Нержавеющая сталь"]=8000,["Алюминий"]=2700,["Латунь"]=8500,["Медь"]=8960});
  public bool TryGetDensity(string material,out double density)
  {
   if(MaterialDensitiesKgM3.TryGetValue(material.Trim(),out density)&&double.IsFinite(density)&&density>0)return true;

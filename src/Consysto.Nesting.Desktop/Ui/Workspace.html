@@ -47,7 +47,9 @@
           <button class="cu-btn cu-btn-sm" id="btnMoreExport" title="Дополнительные форматы экспорта" data-i18n-title="hdr.moreExportTip">▾</button>
           <div class="cn-menu" id="moreExportMenu" hidden>
             <button type="button" data-act="openLxds" id="menuOpenLxds" data-i18n="hdr.openLxds">Открыть проект CypCut (.lxds)…</button>
+            <button type="button" data-act="openNsp" id="menuOpenNsp" data-i18n="hdr.openNsp">Открыть проект RayTools (.nsp)…</button>
             <button type="button" data-act="exportLxds" id="menuExportLxds" data-i18n="hdr.exportLxds">Экспорт CypCut (.lxds)…</button>
+            <button type="button" data-act="exportNsp" id="menuExportNsp" data-i18n="hdr.exportNsp">Экспорт RayTools (.nsp)…</button>
             <button type="button" data-act="exportTable" id="menuExportTable" data-i18n="hdr.exportTable">Таблица нумерации (.xlsx)…</button>
             <button type="button" data-act="exportProductionReport" id="menuExportProductionReport" data-i18n="hdr.exportReport">Производственный отчёт (.xlsx)…</button>
             <button type="button" data-act="exportCostXlsx" id="menuExportCostXlsx" data-i18n="hdr.exportCostXlsx">Смета резки (.xlsx)…</button>
@@ -278,6 +280,9 @@
               </button>
               <button type="button" class="cn-rib-sq" data-act="exportLxds" id="ribBtnExportLxds" aria-label="Экспорт CypCut" data-tip-title="Экспорт готовой программы в CypCut (.lxds)" data-tip-desc="Сохранить раскладку со всеми блоками, порядком резки, врезками, компенсациями и микроперемычками в формат .lxds." data-i18n-aria="rib.exportLxdsAria" data-i18n-tip="tip.exportLxds">
                 <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              </button>
+              <button type="button" class="cn-rib-sq" data-act="exportNsp" id="ribBtnExportNsp" aria-label="Экспорт RayTools" data-tip-title="Экспорт готовой программы в RayTools (.nsp)" data-tip-desc="Сохранить раскладку со слоями CUT/ENGRAVE, дугами, врезками и компенсацией реза в формат RayTools .nsp." data-i18n-aria="rib.exportNspAria" data-i18n-tip="tip.exportNsp">
+                <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><circle cx="19" cy="6" r="2.2"/></svg>
               </button>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpCam">Подготовка CypCut</span>
@@ -564,32 +569,15 @@
         <button type="button" class="cu-icon-btn" id="btnCloseSettings" title="Закрыть" data-i18n-title="set.closeTip">✕</button>
       </div>
       <div class="cn-cost-tabs cn-set-tabs" id="settingsTabs">
-        <button type="button" class="cn-rib-tab is-on" data-set-tab="import" data-i18n="set.tabImport">Импорт и имена</button>
+        <button type="button" class="cn-rib-tab is-on" data-set-tab="import" data-i18n="set.tabImport">Импорт</button>
+        <button type="button" class="cn-rib-tab" data-set-tab="names" data-i18n="set.tabNames">Имена файлов</button>
         <button type="button" class="cn-rib-tab" data-set-tab="nest" data-i18n="set.tabNest">Раскрой и сетка</button>
         <button type="button" class="cn-rib-tab" data-set-tab="export" data-i18n="set.tabExport">Листы и экспорт</button>
         <button type="button" class="cn-rib-tab" data-set-tab="ui" data-i18n="set.tabUi">Оформление</button>
       </div>
       <div class="cn-drawer-body">
-        <!-- Tab 1: Import & File Names -->
+        <!-- Tab 1: Import & CAD -->
         <div class="cn-set-pane" id="setPaneImport">
-          <div class="cu-sec">
-            <div class="cu-sec-h is-static" data-i18n="set.secFnParse">Анализатор имён файлов DXF</div>
-            <label class="cu-switch"><input type="checkbox" id="chkAutoParseNames"><span class="cu-switch-t"></span><span data-i18n="set.autoParseNames">Извлекать толщину, материал, кол-во и гибы из имени файла</span></label>
-            <div class="cu-hint" data-i18n="set.fnTokensHint">Токены: {name}, {mat}, {thk}, {qty}, {bends}, {bendlen} или regex:...</div>
-            <div id="fnTemplatesList" class="cn-fn-tpl-list"></div>
-            <div class="cn-add-preset-row">
-              <div class="cu-field cn-grow"><input id="inpNewFnTemplate" placeholder="{name}_{mat}_t{thk}_{qty}шт" data-i18n-ph="set.fnTplPh"></div>
-              <button type="button" class="cu-btn cu-btn-sm" id="btnAddFnTemplate">＋</button>
-            </div>
-            <div class="cn-preset-actions">
-              <button type="button" class="cu-link" id="btnResetFnTemplates" data-i18n="set.resetFnTpls">Сбросить шаблоны по умолчанию</button>
-            </div>
-            <div class="cn-fn-tester">
-              <div class="cu-field cn-grow"><input id="inpFnTestSample" placeholder="Проверка: (2)ST-DV.001(0g0,5)_1.dxf" data-i18n-ph="set.fnTestPh"></div>
-              <div class="cn-fn-test-out" id="fnTestOut">—</div>
-            </div>
-          </div>
-
           <div class="cu-sec">
             <div class="cu-sec-h is-static" data-i18n="set.secImport">Импорт DXF</div>
             <label class="cu-switch"><input type="checkbox" id="chkMergeAllLayers"><span class="cu-switch-t"></span><span data-i18n="set.mergeAllLayers">Слить все слои DXF в резку (CUT)</span></label>
@@ -608,6 +596,65 @@
           <div class="cu-sec is-closed" data-cu-id="cad">
             <div class="cu-sec-h" data-i18n="set.secCad">Обнаруженные CAD</div>
             <div class="cu-sec-c" id="cadList"></div>
+          </div>
+        </div>
+
+        <!-- Tab 2: File Name Analyzer & Template Builder -->
+        <div class="cn-set-pane" id="setPaneNames" hidden>
+          <div class="cu-sec">
+            <div class="cu-sec-h is-static" data-i18n="set.secFnParse">Анализатор имён файлов DXF</div>
+            <label class="cu-switch"><input type="checkbox" id="chkAutoParseNames"><span class="cu-switch-t"></span><span data-i18n="set.autoParseNames">Извлекать толщину, материал, кол-во и гибы из имени файла</span></label>
+            <div class="cu-hint" data-i18n="set.fnTokensHint">Перетащите блоки на схему (или нажмите), чтобы собрать шаблон имени файла:</div>
+            <div class="cn-fn-builder">
+              <div class="cn-fn-palette" id="fnPalette">
+                <span class="cn-fn-pal-lbl" data-i18n="set.fnPalFields">Данные:</span>
+                <button type="button" class="cn-fn-block is-tok" draggable="true" data-btype="tok" data-bval="{name}" data-i18n="set.tokName">Имя детали</button>
+                <button type="button" class="cn-fn-block is-tok" draggable="true" data-btype="tok" data-bval="{mat}" data-i18n="set.tokMat">Материал</button>
+                <button type="button" class="cn-fn-block is-tok" draggable="true" data-btype="tok" data-bval="{thk}" data-i18n="set.tokThk">Толщина</button>
+                <button type="button" class="cn-fn-block is-tok" draggable="true" data-btype="tok" data-bval="{qty}" data-i18n="set.tokQty">Кол-во</button>
+                <button type="button" class="cn-fn-block is-tok" draggable="true" data-btype="tok" data-bval="{bends}" data-i18n="set.tokBends">Гибы</button>
+                <button type="button" class="cn-fn-block is-tok" draggable="true" data-btype="tok" data-bval="{bendlen}" data-i18n="set.tokBendLen">Длина гибов</button>
+              </div>
+              <div class="cn-fn-palette" id="fnPaletteSep">
+                <span class="cn-fn-pal-lbl" data-i18n="set.fnPalSeps">Знаки:</span>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="_">_</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="-">-</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval=" " data-i18n="set.tokSpace">Пробел</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="(">(</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval=")">)</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="t">t</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="s">s</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="мм">мм</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="шт">шт</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="pcs">pcs</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="г">г</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="g">g</button>
+                <button type="button" class="cn-fn-block is-sep" draggable="true" data-btype="lit" data-bval="x">x</button>
+                <button type="button" class="cn-fn-block is-sep" id="btnAddFnCustomLit" data-i18n="set.tokCustom">+ Текст</button>
+              </div>
+              <div class="cn-fn-canvas" id="fnBuilderCanvas" aria-label="Схема шаблона"></div>
+              <div class="cn-fn-preview-box">
+                <div class="cn-fn-preview-line">
+                  <span class="cn-fn-prev-lbl" data-i18n="set.fnPreviewLbl">Превью:</span>
+                  <strong id="fnBuilderPreviewName" class="cn-fn-prev-name">—</strong>
+                </div>
+                <div class="cn-fn-preview-raw">
+                  <code id="fnBuilderRawCode">—</code>
+                </div>
+              </div>
+              <div class="cn-fn-builder-actions">
+                <button type="button" class="cu-btn-primary cu-btn-sm" id="btnAddFnTemplate" data-i18n="set.fnAddTpl">＋ Добавить в список</button>
+                <button type="button" class="cu-btn cu-btn-sm" id="btnClearFnBuilder" data-i18n="set.fnClearBuilder">Очистить схему</button>
+              </div>
+            </div>
+            <div id="fnTemplatesList" class="cn-fn-tpl-list"></div>
+            <div class="cn-preset-actions">
+              <button type="button" class="cu-link" id="btnResetFnTemplates" data-i18n="set.resetFnTpls">Загрузить стандартные шаблоны (12)</button>
+            </div>
+            <div class="cn-fn-tester">
+              <div class="cu-field cn-grow"><input id="inpFnTestSample" placeholder="Проверка: 3мм_Ст3_2шт_Кронштейн.dxf" data-i18n-ph="set.fnTestPh"></div>
+              <div class="cn-fn-test-out" id="fnTestOut">—</div>
+            </div>
           </div>
         </div>
 
@@ -1166,6 +1213,26 @@
           <span data-i18n="cost.markup">Наценка, %</span>
           <input type="number" id="inpCostMarkup" class="cu-field cn-cost-num" step="1" min="-99" max="1000" value="0">
         </label>
+        <label class="cn-cost-ctrl" title="Надбавка к металлу на доставку, разгрузку и брак">
+          <span data-i18n="cost.metalMarkup">+Металл, %</span>
+          <input type="number" id="inpCostMetalMarkup" class="cu-field cn-cost-num" step="1" min="-99" max="500" value="10">
+        </label>
+        <label class="cn-cost-ctrl" title="Подготовка и загрузка одного листа (за каждый лист)">
+          <span data-i18n="cost.sheetPrep">Подгот. листа</span>
+          <input type="number" id="inpCostSheetPrep" class="cu-field cn-cost-num" step="10" min="0" max="1000000" value="100">
+        </label>
+        <label class="cn-cost-ctrl" title="Стоимость гравировки за 1 метр (слой ENGRAVE)">
+          <span data-i18n="cost.engravePrice">Грав. / м</span>
+          <input type="number" id="inpCostEngrave" class="cu-field cn-cost-num" step="5" min="0" max="1000000" value="30">
+        </label>
+        <label class="cn-cost-ctrl" title="Минимальная сумма заказа (0 = без минимума)">
+          <span data-i18n="cost.minOrder">Мин. заказ</span>
+          <input type="number" id="inpCostMinOrder" class="cu-field cn-cost-num" step="100" min="0" max="100000000" value="0">
+        </label>
+        <label class="cn-cost-ctrl" title="Ставка НДС поверх сметы (например, 0 или 20)">
+          <span data-i18n="cost.vat">НДС, %</span>
+          <input type="number" id="inpCostVat" class="cu-field cn-cost-num" step="1" min="0" max="100" value="0">
+        </label>
         <label class="cu-switch cn-cost-switch">
           <input type="checkbox" id="chkCostBends">
           <span class="cu-switch-t"></span>
@@ -1201,6 +1268,7 @@
                 <th class="num" data-i18n="cost.colMetal">Металл</th>
                 <th class="num" data-i18n="cost.colCutCost">Резка</th>
                 <th class="num" data-i18n="cost.colPierceCost">Врезки</th>
+                <th class="num" data-i18n="cost.colEngrCost">Грав.</th>
                 <th class="num" data-i18n="cost.colBendCost">Гибка</th>
                 <th class="num" data-i18n="cost.colTotal">Итого</th>
               </tr>
@@ -1212,7 +1280,10 @@
 
       <div class="cn-cost-body" id="costPanePrices" hidden>
         <div class="cn-cost-price-actions">
+          <select id="selPriceMatFilter" class="cu-select" title="Фильтр по материалу"></select>
           <button type="button" class="cu-btn cu-btn-sm" id="btnAddPriceRow" data-i18n="cost.addRate">+ Добавить строку</button>
+          <button type="button" class="cu-btn cu-btn-sm" id="btnImportPriceList" data-i18n="cost.importRates">Импорт CSV/XLSX</button>
+          <button type="button" class="cu-btn cu-btn-sm" id="btnExportPriceList" data-i18n="cost.exportRates">Экспорт CSV/XLSX</button>
           <button type="button" class="cu-btn cu-btn-sm" id="btnResetPriceList" data-i18n="cost.resetRates">Сбросить по умолчанию</button>
           <div class="cn-spacer"></div>
           <button type="button" class="cu-btn-primary cu-btn-sm" id="btnApplyPriceList" data-i18n="cost.applyRates">Применить и пересчитать</button>

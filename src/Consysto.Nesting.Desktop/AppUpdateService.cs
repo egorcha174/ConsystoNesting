@@ -37,6 +37,11 @@ internal static class AppUpdateService
     private const string GitHubDownloadPrefix = "https://github.com/" + Repository + "/releases/download/";
     private const string GitHubReleasesPage = "https://github.com/" + Repository + "/releases";
 
+    public static Version CurrentVersion { get; } = NormalizeVersion(
+        typeof(AppUpdateService).Assembly.GetName().Version ?? new Version(0, 5, 9, 0));
+
+    public static string CurrentVersionDisplay => FormatVersion(CurrentVersion);
+
     private static readonly string DownloadFolder = Path.Combine(Path.GetTempPath(), "ConsystoNestingUpdate");
     private static readonly HttpClient ApiClient = CreateClient(TimeSpan.FromSeconds(15));
     private static readonly HttpClient DownloadClient = CreateClient(TimeSpan.FromMinutes(30));
@@ -52,11 +57,6 @@ internal static class AppUpdateService
 
     public static bool IsInstalledCopy { get; } =
         File.Exists(Path.Combine(AppContext.BaseDirectory, "Uninstall.exe"));
-
-    public static Version CurrentVersion { get; } = NormalizeVersion(
-        typeof(AppUpdateService).Assembly.GetName().Version ?? new Version(0, 5, 5, 0));
-
-    public static string CurrentVersionDisplay => FormatVersion(CurrentVersion);
 
     public static NestingReleaseModel? LatestRelease { get; private set; }
     public static bool IsUpdating { get; private set; }
@@ -81,8 +81,8 @@ internal static class AppUpdateService
         return n.Revision > 0 ? $"{n.Major}.{n.Minor}.{n.Build}.{n.Revision}" : $"{n.Major}.{n.Minor}.{n.Build}";
     }
 
-    private static Version NormalizeVersion(Version v) =>
-        new(Math.Max(0, v.Major), Math.Max(0, v.Minor), Math.Max(0, v.Build), Math.Max(0, v.Revision));
+    private static Version NormalizeVersion(Version? v) =>
+        v is null ? new(0, 5, 9, 0) : new(Math.Max(0, v.Major), Math.Max(0, v.Minor), Math.Max(0, v.Build), Math.Max(0, v.Revision));
 
     public static async Task<NestingReleaseModel?> CheckForUpdatesAsync()
     {

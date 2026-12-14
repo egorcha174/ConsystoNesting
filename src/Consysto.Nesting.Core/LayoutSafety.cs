@@ -42,6 +42,8 @@ public static class LayoutSafety
         for(int i=0;i<bounds.Length;i++)
         {
             var p=sheet.Placements[i];
+            if(sheet.ThicknessMm>0 && p.Part.ThicknessMm>0 && Math.Abs(sheet.ThicknessMm-p.Part.ThicknessMm)>0.05)
+            {reason=CoreLoc.T($"Толщина детали «{p.Part.Name}» ({p.Part.ThicknessMm:0.##} мм) не совпадает с толщиной листа ({sheet.ThicknessMm:0.##} мм).",$"Part \"{p.Part.Name}\" thickness ({p.Part.ThicknessMm:0.##} mm) does not match sheet thickness ({sheet.ThicknessMm:0.##} mm).");return false;}
             if(p.SheetIndex!=sheet.Index || !double.IsFinite(p.OriginX)||!double.IsFinite(p.OriginY)||!double.IsFinite(p.RotationDegrees))
             {reason=CoreLoc.T("Неверная позиция или угол детали.","Invalid part position or rotation angle.");return false;}
             bounds[i]=PlacementGeometry.PlacedCutBounds(p);

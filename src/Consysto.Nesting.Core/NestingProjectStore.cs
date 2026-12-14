@@ -36,7 +36,7 @@ public static class NestingProjectStore
         bool AllowAutoMirror=false,string? EmbeddedName=null,List<DxfElement>? EmbeddedElements=null,
         bool AllowInteriorOpenCuts=false,bool SoftContours=false,bool UsedSoftImport=false,int BendCount=0);
     private sealed record Placement(int SourceIndex,int Instance,double X,double Y,double Angle,bool Mirrored=false,Guid? Id=null,Guid? GroupId=null,PlacementCamSettings? Cam=null);
-    private sealed record Sheet(int Index,List<Placement> Placements,List<SheetGraphicItem>? Graphics=null);
+    private sealed record Sheet(int Index,List<Placement> Placements,List<SheetGraphicItem>? Graphics=null,double ThicknessMm=0,string? Material=null);
     private sealed record Document(int Version,NestingOptions Options,
         List<Source> Sources,List<Sheet> Sheets,bool Draft=false);
 
@@ -83,7 +83,7 @@ public static class NestingProjectStore
                 while(!seenIds.Add(id))id=Guid.NewGuid();
                 list.Add(new Placement(index,p.Instance,p.OriginX,p.OriginY,p.RotationDegrees,p.Mirrored,id,p.GroupId,p.Cam));
             }
-            placements.Add(new Sheet(sheet.Index,list,sheet.Graphics.Count>0?sheet.Graphics.ToList():null));
+            placements.Add(new Sheet(sheet.Index,list,sheet.Graphics.Count>0?sheet.Graphics.ToList():null,sheet.ThicknessMm,string.IsNullOrWhiteSpace(sheet.Material)?null:sheet.Material));
         }
         if(layout.TotalCount!=parts.Sum(p=>p.Quantity))
             throw new InvalidDataException("Число размещенных экземпляров не совпадает с заданным.");
@@ -155,7 +155,7 @@ public static class NestingProjectStore
             var saved=d.Sheets[i];
             if(saved==null||saved.Index!=i||saved.Placements==null)
                 throw new InvalidDataException("Нарушена нумерация листов.");
-            var sheet=new NestingSheet{Index=i};
+            var sheet=new NestingSheet{Index=i,ThicknessMm=saved.ThicknessMm,Material=saved.Material??""};
             foreach(var entry in saved.Placements)
             {
                 if(entry==null||entry.SourceIndex<0||entry.SourceIndex>=parts.Count||

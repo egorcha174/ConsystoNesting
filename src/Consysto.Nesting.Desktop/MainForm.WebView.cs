@@ -207,7 +207,7 @@ internal sealed partial class MainForm
             string localPath = new Uri(e.Uri).LocalPath;
             if (!File.Exists(localPath)) return;
             string ext = Path.GetExtension(localPath).ToLowerInvariant();
-            if (ext is ".cnest" or ".lxds")
+            if (ext is ".cnest" or ".lxds" or ".nsp")
                 BeginInvoke(() => LoadProjectFile(localPath));
             else if (ext is ".dxf" or ".ipt")
                 BeginInvoke(async () => await ImportFilesInteractiveAsync(new[] { localPath }));
@@ -382,6 +382,11 @@ internal sealed partial class MainForm
                     OpenLxdsProject();
                     return;
 
+                case "openNsp":
+                    if (!EnsureLicenseUnlocked()) return;
+                    OpenNspProject();
+                    return;
+
                 case "importDxf":
                 {
                     if (!EnsureLicenseUnlocked()) return;
@@ -418,6 +423,12 @@ internal sealed partial class MainForm
                     SendWebState();
                     return;
 
+                case "exportNsp":
+                    if (!EnsureLicenseUnlocked()) return;
+                    ExportNsp();
+                    SendWebState();
+                    return;
+
                 case "savePng":
                     if (!EnsureLicenseUnlocked()) return;
                     SavePreview();
@@ -450,6 +461,14 @@ internal sealed partial class MainForm
                     uiSettings.Save();
                     SendCostEstimate();
                     SendWebToast(AppLoc.T("Прайс-лист сброшен к значениям по умолчанию.", "Price list reset to defaults."));
+                    return;
+
+                case "exportPriceList":
+                    ExportPriceListDialog();
+                    return;
+
+                case "importPriceList":
+                    ImportPriceListDialog();
                     return;
 
                 case "exportCostXlsx":
@@ -938,6 +957,43 @@ internal sealed partial class MainForm
                     return;
                 }
 
+                case "setPartThickness":
+                {
+                    int pi = GetInt(payload, "partIndex", -1);
+                    double thk = Math.Round(Math.Clamp(GetDouble(payload, "thicknessMm", 0), 0, 500), 3);
+                    if (pi >= 0 && pi < parts.Count && Math.Abs(parts[pi].ThicknessMm - thk) > 1e-4)
+                    {
+                        var oldPart = parts[pi];
+                        var updatedPart = oldPart with { ThicknessMm = thk };
+                        parts[pi] = updatedPart;
+                        if (result != null)
+                        {
+                            foreach (var sh in result.Sheets)
+                            {
+                                for (int k = 0; k < sh.Placements.Count; k++)
+                                {
+                                    if (ReferenceEquals(sh.Placements[k].Part, oldPart))
+                                        sh.Placements[k] = sh.Placements[k] with { Part = updatedPart };
+                                }
+                            }
+                        }
+                        UpdateList(pi);
+                        UpdateView();
+                    }
+                    return;
+                }
+
+                case "setSheetThickness":
+                {
+                    int si = GetInt(payload, "sheetIndex", -1);
+                    double thk = Math.Round(Math.Clamp(GetDouble(payload, "thicknessMm", 0), 0, 500), 3);
+                    var r = session.SetSheetThickness(si, thk);
+                    if (!r.Ok && !string.IsNullOrEmpty(r.Reason))
+                        SendWebToast(r.Reason);
+                    UpdateView();
+                    return;
+                }
+
                 case "setPartMirror":
                 {
                     int pi = GetInt(payload, "partIndex", -1);
@@ -1018,6 +1074,12 @@ internal sealed partial class MainForm
                 case "exportSingleSheet":
                     if (!EnsureLicenseUnlocked()) return;
                     ExportSingleSheet(GetInt(payload, "sheet", currentSheet));
+                    SendWebState();
+                    return;
+
+                case "exportSingleSheetNsp":
+                    if (!EnsureLicenseUnlocked()) return;
+                    ExportSingleSheetNsp(GetInt(payload, "sheet", currentSheet));
                     SendWebState();
                     return;
 
@@ -2023,6 +2085,11 @@ internal sealed partial class MainForm
                     includeBends = costSettings.IncludeBends,
                     defaultBendPrice = costSettings.DefaultBendPrice,
                     markupPercent = costSettings.MarkupPercent,
+                    engravePricePerMeter = costSettings.EngravePricePerMeter,
+                    sheetPrepPrice = costSettings.SheetPrepPrice,
+                    metalMarkupPercent = costSettings.MetalMarkupPercent,
+                    minimumOrderCost = costSettings.MinimumOrderCost,
+                    vatPercent = costSettings.VatPercent,
                     priceList = costSettings.PriceList
                 }
             });
@@ -2053,6 +2120,16 @@ internal sealed partial class MainForm
             uiSettings.CostDefaultBendPrice = Math.Clamp(dbp.GetDouble(), 0, 1_000_000);
         if (payload.TryGetProperty("markupPercent", out var mp) && mp.ValueKind == JsonValueKind.Number)
             uiSettings.CostMarkupPercent = Math.Clamp(mp.GetDouble(), -99, 1000);
+        if (payload.TryGetProperty("engravePricePerMeter", out var epm) && epm.ValueKind == JsonValueKind.Number)
+            uiSettings.CostEngravePricePerMeter = Math.Clamp(epm.GetDouble(), 0, 1_000_000);
+        if (payload.TryGetProperty("sheetPrepPrice", out var spp) && spp.ValueKind == JsonValueKind.Number)
+            uiSettings.CostSheetPrepPrice = Math.Clamp(spp.GetDouble(), 0, 1_000_000);
+        if (payload.TryGetProperty("metalMarkupPercent", out var mmp) && mmp.ValueKind == JsonValueKind.Number)
+            uiSettings.CostMetalMarkupPercent = Math.Clamp(mmp.GetDouble(), -99, 500);
+        if (payload.TryGetProperty("minimumOrderCost", out var moc) && moc.ValueKind == JsonValueKind.Number)
+            uiSettings.CostMinimumOrderCost = Math.Clamp(moc.GetDouble(), 0, 100_000_000);
+        if (payload.TryGetProperty("vatPercent", out var vp) && vp.ValueKind == JsonValueKind.Number)
+            uiSettings.CostVatPercent = Math.Clamp(vp.GetDouble(), 0, 100);
 
         if (payload.TryGetProperty("priceList", out var pl) && pl.ValueKind == JsonValueKind.Array)
         {
@@ -2114,6 +2191,56 @@ internal sealed partial class MainForm
         catch (Exception ex)
         {
             SendWebToast(AppLoc.T("Ошибка экспорта сметы XLSX: ", "Estimate XLSX export error: ") + ex.Message);
+        }
+    }
+
+    private void ExportPriceListDialog()
+    {
+        var costSettings = uiSettings.ToCostCalculatorSettings();
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T("Экспорт прайс-листа", "Export price list"),
+            Filter = AppLoc.T("Таблица Excel (*.xlsx)|*.xlsx|Файл CSV (*.csv)|*.csv", "Excel workbook (*.xlsx)|*.xlsx|CSV file (*.csv)|*.csv"),
+            DefaultExt = "xlsx",
+            AddExtension = true,
+            FileName = AppLoc.IsEnglish
+                ? $"ConsystoNest_PriceList_{DateTime.Now:yyyyMMdd}.xlsx"
+                : $"ConsystoNest_Прайс_{DateTime.Now:yyyyMMdd}.xlsx"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            if (Path.GetExtension(dlg.FileName).Equals(".csv", StringComparison.OrdinalIgnoreCase))
+                CostEstimateExporter.ExportPriceListCsv(dlg.FileName, costSettings.PriceList);
+            else
+                CostEstimateExporter.ExportPriceListXlsx(dlg.FileName, costSettings.PriceList, costSettings.CurrencySymbol);
+            SendWebToast(AppLoc.T($"Прайс-лист сохранён ({costSettings.PriceList.Count} строк).", $"Price list saved ({costSettings.PriceList.Count} rows)."));
+        }
+        catch (Exception ex)
+        {
+            SendWebToast(AppLoc.T("Ошибка экспорта прайса: ", "Price export error: ") + ex.Message);
+        }
+    }
+
+    private void ImportPriceListDialog()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = AppLoc.T("Импорт прайс-листа (.xlsx / .csv)", "Import price list (.xlsx / .csv)"),
+            Filter = AppLoc.T("Прайс-листы (*.xlsx;*.csv)|*.xlsx;*.csv|Все файлы (*.*)|*.*", "Price lists (*.xlsx;*.csv)|*.xlsx;*.csv|All files (*.*)|*.*")
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var imported = CostEstimateExporter.ImportPriceList(dlg.FileName);
+            uiSettings.CostPriceList = imported.ToList();
+            uiSettings.Save();
+            SendCostEstimate();
+            SendWebToast(AppLoc.T($"Импортировано тарифов: {imported.Count}.", $"Imported rates: {imported.Count}."));
+        }
+        catch (Exception ex)
+        {
+            SendWebToast(AppLoc.T("Ошибка импорта прайса: ", "Price import error: ") + ex.Message);
         }
     }
 

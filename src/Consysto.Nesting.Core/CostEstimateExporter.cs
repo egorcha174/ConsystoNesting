@@ -69,12 +69,17 @@ public static class CostEstimateExporter
             new object[] { CoreLoc.T("Масса заготовок (по габариту)", "Blanks mass (bounding)"), Math.Round(report.TotalBlankMassKg, 3), kg },
             new object[] { CoreLoc.T("Масса листов раскроя", "Stock sheets mass"), Math.Round(report.TotalStockMassKg, 3), kg },
             new object[] { CoreLoc.T("Масса деловых остатков", "Usable remnants mass"), Math.Round(report.TotalRemnantMassKg, 3), kg },
-            new object[] { CoreLoc.T("Стоимость металла", "Metal cost"), report.MetalCost, cur },
+            new object[] { CoreLoc.T("Стоимость металла", "Metal cost") + (Math.Abs(report.MetalMarkupPercent) > 1e-6 ? $" (+{report.MetalMarkupPercent:0.##}%)" : ""), report.MetalCost, cur },
             new object[] { CoreLoc.T("Стоимость резки", "Cutting cost"), report.CutCost, cur },
             new object[] { CoreLoc.T("Стоимость врезок", "Piercing cost"), report.PierceCost, cur },
+            new object[] { CoreLoc.T("Стоимость гравировки", "Engraving cost"), report.EngraveCost, cur },
             new object[] { CoreLoc.T("Стоимость гибки", "Bending cost"), report.BendCost, cur },
+            new object[] { CoreLoc.T("Подготовка листов", "Sheet setup"), report.SheetPrepCost, cur },
             new object[] { CoreLoc.T("Подытог", "Subtotal"), report.SubtotalCost, cur },
             new object[] { CoreLoc.T($"Наценка / скидка ({report.MarkupPercent:0.##}%)", $"Markup / discount ({report.MarkupPercent:0.##}%)"), report.MarkupCost, cur },
+            new object[] { CoreLoc.T("Доплата до мин. заказа", "Minimum order adjustment"), report.MinimumOrderAdjustment, cur },
+            new object[] { CoreLoc.T("Итого без НДС", "Total before VAT"), report.TotalBeforeVat, cur },
+            new object[] { CoreLoc.T($"НДС ({report.VatPercent:0.##}%)", $"VAT ({report.VatPercent:0.##}%)"), report.VatCost, cur },
             new object[] { CoreLoc.T("ИТОГО ПО СМЕТЕ", "TOTAL ESTIMATE"), report.TotalCost, cur },
             new object[] { CoreLoc.T("Справочно: стоимость деловых остатков", "Reference: usable remnants value"), report.RemnantValueEstimate, cur }
         };
@@ -92,6 +97,7 @@ public static class CostEstimateExporter
                 CoreLoc.T("Толщина, мм", "Thickness, mm"),
                 CoreLoc.T("Кол-во", "Qty"),
                 CoreLoc.T("Длина реза (1 шт.), м", "Cut length (1 pc), m"),
+                CoreLoc.T("Грав. (1 шт.), м", "Engrave (1 pc), m"),
                 CoreLoc.T("Врезки (1 шт.)", "Pierces (1 pc)"),
                 CoreLoc.T("Гибы (1 шт.)", "Bends (1 pc)"),
                 CoreLoc.T("Масса деталей, кг", "Net mass, kg"),
@@ -99,6 +105,7 @@ public static class CostEstimateExporter
                 CoreLoc.T($"Металл, {cur}", $"Metal, {cur}"),
                 CoreLoc.T($"Резка, {cur}", $"Cutting, {cur}"),
                 CoreLoc.T($"Врезки, {cur}", $"Pierces, {cur}"),
+                CoreLoc.T($"Гравировка, {cur}", $"Engraving, {cur}"),
                 CoreLoc.T($"Гибка, {cur}", $"Bending, {cur}"),
                 CoreLoc.T($"Итого, {cur}", $"Total, {cur}"),
                 CoreLoc.T("Применённый тариф", "Matched rate")
@@ -114,6 +121,7 @@ public static class CostEstimateExporter
                 p.ThicknessMm,
                 p.Quantity,
                 Math.Round(p.CutLengthMm / 1000.0, 3),
+                Math.Round(p.EngraveLengthMm / 1000.0, 3),
                 p.PierceCount,
                 p.BendCount,
                 Math.Round(p.MassKg, 3),
@@ -121,6 +129,7 @@ public static class CostEstimateExporter
                 p.MetalCost,
                 p.CutCost,
                 p.PierceCost,
+                p.EngraveCost,
                 p.BendCost,
                 p.TotalCost,
                 p.MatchedRateInfo
@@ -187,6 +196,7 @@ public static class CostEstimateExporter
             rowsHtml.Append($"<td class=\"num\">{p.MetalCost:N2}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.CutCost:N2}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.PierceCost:N2}</td>");
+            rowsHtml.Append($"<td class=\"num\">{p.EngraveCost:N2}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.BendCost:N2}</td>");
             rowsHtml.Append($"<td class=\"num bold\">{p.TotalCost:N2} {cur}</td>");
             rowsHtml.Append("</tr>");
@@ -205,6 +215,22 @@ public static class CostEstimateExporter
 
         string markupRow = Math.Abs(report.MarkupPercent) > 1e-6
             ? $"<tr><td>{WebUtility.HtmlEncode(CoreLoc.T($"Наценка / скидка ({report.MarkupPercent:0.##}%)", $"Markup / discount ({report.MarkupPercent:0.##}%)"))}</td><td class=\"num\">{report.MarkupCost:N2} {cur}</td></tr>"
+            : "";
+
+        string engraveRow = report.EngraveCost > 0
+            ? $"<tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Гравировка", "Engraving"))} ({report.TotalEngraveLengthMm / 1000.0:F2} {WebUtility.HtmlEncode(CoreLoc.T("м", "m"))})</td><td class=\"num\">{report.EngraveCost:N2} {cur}</td></tr>"
+            : "";
+
+        string prepRow = report.SheetPrepCost > 0
+            ? $"<tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Подготовка листов", "Sheet setup"))} ({report.SheetCount} {WebUtility.HtmlEncode(CoreLoc.T("шт.", "pcs"))})</td><td class=\"num\">{report.SheetPrepCost:N2} {cur}</td></tr>"
+            : "";
+
+        string minOrderRow = report.MinimumOrderAdjustment > 0
+            ? $"<tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Доплата до мин. заказа", "Min. order adjustment"))}</td><td class=\"num\">{report.MinimumOrderAdjustment:N2} {cur}</td></tr>"
+            : "";
+
+        string vatRow = report.VatPercent > 0
+            ? $"<tr><td>{WebUtility.HtmlEncode(CoreLoc.T($"НДС ({report.VatPercent:0.##}%)", $"VAT ({report.VatPercent:0.##}%)"))}</td><td class=\"num\">{report.VatCost:N2} {cur}</td></tr>"
             : "";
 
         string bendRow = report.IncludeBends
@@ -263,11 +289,15 @@ table.parts tr:nth-child(even) td {{ background: #f8fafc; }}
     <div class=""box"">
       <h2>{WebUtility.HtmlEncode(CoreLoc.T("Расчёт стоимости", "Cost Breakdown"))}</h2>
       <table class=""kv"">
-        <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Металл", "Material"))}</td><td class=""num"">{report.MetalCost:N2} {cur}</td></tr>
+        <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Металл", "Material") + (Math.Abs(report.MetalMarkupPercent) > 1e-6 ? $" (+{report.MetalMarkupPercent:0.##}%)" : ""))}</td><td class=""num"">{report.MetalCost:N2} {cur}</td></tr>
         <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Лазерная резка", "Laser cutting"))}</td><td class=""num"">{report.CutCost:N2} {cur}</td></tr>
         <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Врезки", "Piercing"))}</td><td class=""num"">{report.PierceCost:N2} {cur}</td></tr>
+        {engraveRow}
         {bendRow}
+        {prepRow}
         {markupRow}
+        {minOrderRow}
+        {vatRow}
         <tr class=""total""><td>{WebUtility.HtmlEncode(CoreLoc.T("ИТОГО", "TOTAL"))}</td><td class=""num"">{report.TotalCost:N2} {cur}</td></tr>
       </table>
     </div>
@@ -288,6 +318,7 @@ table.parts tr:nth-child(even) td {{ background: #f8fafc; }}
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Металл", "Metal"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Резка", "Cut"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Врезки", "Pierce"))}</th>
+        <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Грав.", "Engr."))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Гибка", "Bend"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Итого", "Total"))}</th>
       </tr>
@@ -346,5 +377,199 @@ table.parts tr:nth-child(even) td {{ background: #f8fafc; }}
         for (i++; i > 0; i = (i - 1) / 26)
             s = (char)('A' + (i - 1) % 26) + s;
         return s;
+    }
+
+    public static void ExportPriceListCsv(string path, IReadOnlyList<CuttingPriceRate> rates)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(rates);
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (dir != null) Directory.CreateDirectory(dir);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("Материал;Толщина_мм;Рез_за_1м;Врезка;Металл_за_кг;Металл_за_м2;Гиб");
+        foreach (var r in rates)
+        {
+            string mat = r.Material.Replace(";", ",").Trim();
+            sb.AppendLine(string.Join(";",
+                mat,
+                r.ThicknessMm.ToString("0.###", CultureInfo.InvariantCulture),
+                r.CutPricePerMeter.ToString("0.##", CultureInfo.InvariantCulture),
+                r.PiercePrice.ToString("0.##", CultureInfo.InvariantCulture),
+                r.MetalPricePerKg.ToString("0.##", CultureInfo.InvariantCulture),
+                r.MetalPricePerM2.ToString("0.##", CultureInfo.InvariantCulture),
+                r.BendPrice.ToString("0.##", CultureInfo.InvariantCulture)));
+        }
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+    }
+
+    public static void ExportPriceListXlsx(string path, IReadOnlyList<CuttingPriceRate> rates, string currencySymbol = "₽")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(rates);
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (dir != null) Directory.CreateDirectory(dir);
+
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+
+        Put(zip, "[Content_Types].xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>");
+        Put(zip, "_rels/.rels",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
+        Put(zip, "xl/workbook.xml",
+            $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"{SecurityElement.Escape(CoreLoc.T("Прайс-лист", "Price List"))}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+        Put(zip, "xl/_rels/workbook.xml.rels",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
+
+        string cur = string.IsNullOrWhiteSpace(currencySymbol) ? "₽" : currencySymbol.Trim();
+        var rows = new List<object[]>
+        {
+            new object[]
+            {
+                CoreLoc.T("Материал", "Material"),
+                CoreLoc.T("Толщина, мм", "Thickness, mm"),
+                CoreLoc.T($"Рез за 1 м, {cur}", $"Cut per m, {cur}"),
+                CoreLoc.T($"Врезка, {cur}", $"Pierce, {cur}"),
+                CoreLoc.T($"Металл за 1 кг, {cur}", $"Metal per kg, {cur}"),
+                CoreLoc.T($"Металл за 1 м², {cur}", $"Metal per m², {cur}"),
+                CoreLoc.T($"Гиб, {cur}", $"Bend, {cur}")
+            }
+        };
+        foreach (var r in rates)
+        {
+            rows.Add(new object[]
+            {
+                r.Material,
+                r.ThicknessMm,
+                r.CutPricePerMeter,
+                r.PiercePrice,
+                r.MetalPricePerKg,
+                r.MetalPricePerM2,
+                r.BendPrice
+            });
+        }
+        WriteSheet(zip, "xl/worksheets/sheet1.xml", rows);
+    }
+
+    public static IReadOnlyList<CuttingPriceRate> ImportPriceList(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (!File.Exists(path))
+            throw new FileNotFoundException(CoreLoc.T("Файл прайса не найден.", "Price list file not found."), path);
+
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".xlsx")
+            return ImportPriceListXlsx(path);
+
+        var lines = File.ReadAllLines(path, Encoding.UTF8);
+        var result = new List<CuttingPriceRate>();
+        foreach (var raw in lines)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            char sep = raw.Contains(';') ? ';' : (raw.Contains('\t') ? '\t' : ',');
+            var cols = raw.Split(sep);
+            if (cols.Length < 3) continue;
+            if (TryParseRateRow(cols, out var rate))
+                result.Add(rate);
+        }
+        if (result.Count == 0)
+            throw new InvalidDataException(CoreLoc.T("В файле не найдено ни одной строки тарифа.", "No valid rate rows found in file."));
+        return result;
+    }
+
+    private static IReadOnlyList<CuttingPriceRate> ImportPriceListXlsx(string path)
+    {
+        using var zip = ZipFile.OpenRead(path);
+        var sharedStrings = new List<string>();
+        var ssEntry = zip.GetEntry("xl/sharedStrings.xml");
+        if (ssEntry != null)
+        {
+            using var s = ssEntry.Open();
+            var doc = System.Xml.Linq.XDocument.Load(s);
+            foreach (var si in doc.Descendants().Where(e => e.Name.LocalName == "si"))
+                sharedStrings.Add(string.Concat(si.Descendants().Where(e => e.Name.LocalName == "t").Select(t => t.Value)));
+        }
+
+        var sheetEntry = zip.GetEntry("xl/worksheets/sheet1.xml")
+            ?? zip.Entries.FirstOrDefault(e => e.FullName.StartsWith("xl/worksheets/sheet", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            ?? throw new InvalidDataException(CoreLoc.T("В XLSX не найден лист с данными.", "No worksheet found in XLSX."));
+
+        using var shStream = sheetEntry.Open();
+        var shDoc = System.Xml.Linq.XDocument.Load(shStream);
+        var result = new List<CuttingPriceRate>();
+
+        foreach (var rowEl in shDoc.Descendants().Where(e => e.Name.LocalName == "row"))
+        {
+            var cols = new string[7];
+            int colPos = 0;
+            foreach (var cEl in rowEl.Elements().Where(e => e.Name.LocalName == "c"))
+            {
+                string? rRef = cEl.Attribute("r")?.Value;
+                int idx = !string.IsNullOrEmpty(rRef) ? ParseColumnIndex(rRef) : colPos;
+                colPos = idx + 1;
+                if (idx < 0 || idx >= 7) continue;
+
+                string type = cEl.Attribute("t")?.Value ?? "";
+                string val = "";
+                if (type == "inlineStr")
+                {
+                    val = string.Concat(cEl.Descendants().Where(e => e.Name.LocalName == "t").Select(t => t.Value));
+                }
+                else
+                {
+                    var vEl = cEl.Elements().FirstOrDefault(e => e.Name.LocalName == "v");
+                    if (vEl != null)
+                    {
+                        if (type == "s" && int.TryParse(vEl.Value, out int ssIdx) && ssIdx >= 0 && ssIdx < sharedStrings.Count)
+                            val = sharedStrings[ssIdx];
+                        else
+                            val = vEl.Value;
+                    }
+                }
+                cols[idx] = val;
+            }
+            if (TryParseRateRow(cols, out var rate))
+                result.Add(rate);
+        }
+
+        if (result.Count == 0)
+            throw new InvalidDataException(CoreLoc.T("В XLSX не найдено ни одной строки тарифа.", "No valid rate rows found in XLSX."));
+        return result;
+    }
+
+    private static int ParseColumnIndex(string cellRef)
+    {
+        int col = 0;
+        foreach (char ch in cellRef)
+        {
+            if (ch is >= 'A' and <= 'Z') col = col * 26 + (ch - 'A' + 1);
+            else if (ch is >= 'a' and <= 'z') col = col * 26 + (ch - 'a' + 1);
+            else break;
+        }
+        return col - 1;
+    }
+
+    private static bool TryParseRateRow(IReadOnlyList<string> cols, out CuttingPriceRate rate)
+    {
+        rate = default!;
+        string mat = (cols[0] ?? "").Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(mat)) return false;
+        if (!TryParseFlexDouble(cols[1], out double thk) || thk < 0) return false;
+        double cut = cols.Count > 2 && TryParseFlexDouble(cols[2], out var cVal) ? Math.Max(0, cVal) : 0;
+        double pierce = cols.Count > 3 && TryParseFlexDouble(cols[3], out var pVal) ? Math.Max(0, pVal) : 0;
+        double kg = cols.Count > 4 && TryParseFlexDouble(cols[4], out var kVal) ? Math.Max(0, kVal) : 0;
+        double m2 = cols.Count > 5 && TryParseFlexDouble(cols[5], out var mVal) ? Math.Max(0, mVal) : 0;
+        double bend = cols.Count > 6 && TryParseFlexDouble(cols[6], out var bVal) ? Math.Max(0, bVal) : 0;
+        rate = new CuttingPriceRate(mat, Math.Round(thk, 3), cut, pierce, kg, m2, bend);
+        return true;
+    }
+
+    private static bool TryParseFlexDouble(string? raw, out double value)
+    {
+        value = 0;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim().Trim('"').Replace(" ", "").Replace('\u00A0'.ToString(), "").Replace(',', '.');
+        return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
     }
 }

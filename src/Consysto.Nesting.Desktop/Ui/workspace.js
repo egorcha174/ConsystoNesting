@@ -2096,6 +2096,7 @@
     $('btnEditLayers').disabled = busy || state.parts.length === 0;
     $('btnExportDxf').disabled = !l.canExport;
     $('menuExportLxds').disabled = !l.canExport;
+    if ($('menuExportNsp')) $('menuExportNsp').disabled = !l.canExport;
     $('menuExportTable').disabled = busy || state.parts.length === 0;
     $('btnExportTable').disabled = busy || state.parts.length === 0;
     $('menuSavePng').disabled = !l.hasLayout;
@@ -2165,6 +2166,7 @@
       $('ribBtnSimulate').classList.toggle('is-on', !!simState.active);
     }
     if ($('ribBtnExportLxds')) $('ribBtnExportLxds').disabled = !l.canExport;
+    if ($('ribBtnExportNsp')) $('ribBtnExportNsp').disabled = !l.canExport;
     if (o.production && o.production.cutSpeedMmPerMin && !simState.active) {
       simState.cutSpeedMmPerMin = o.production.cutSpeedMmPerMin;
       if ($('inpSimSpeed')) $('inpSimSpeed').value = String(Math.round(simState.cutSpeedMmPerMin));
@@ -2273,7 +2275,7 @@
     var keyParts = [q, busy ? '1' : '0', state.options.colorByPart ? '1' : '0', state.options.engraveEnabled ? '1' : '0', window.I18N ? I18N.lang : ''];
     for (var k = 0; k < filtered.length; k++) {
       var fp = filtered[k];
-      keyParts.push(fp.index + ':' + fp.number + ':' + fp.qty + ':' + (fp.allowMirror ? 1 : 0) + ':' + fp.engraveStatus + ':' + fp.onSheets + ':' + fp.width + 'x' + fp.height + ':' + fp.color + ':' + fp.name);
+      keyParts.push(fp.index + ':' + fp.number + ':' + fp.qty + ':' + (fp.thickness || 0) + ':' + (fp.material || '') + ':' + (fp.allowMirror ? 1 : 0) + ':' + fp.engraveStatus + ':' + fp.onSheets + ':' + fp.width + 'x' + fp.height + ':' + fp.color + ':' + fp.name);
     }
     var partsRenderKey = keyParts.join('|');
     if (partsRenderKey === lastPartsRenderKey) return;
@@ -2301,14 +2303,21 @@
             '<div class="cn-part-name" title="' + escapeHtml(p.name) + '">' + escapeHtml(p.name) + '</div>' +
           '</div>' +
           '<div class="cn-part-dims">' + I18N.t('js.partDims', { w: fmtNum(p.width, 1), h: fmtNum(p.height, 1) }) +
+            (p.material && p.material !== 'Не указан' && p.material !== 'Not specified' ? ' · ' + escapeHtml(p.material) : '') +
             (p.hasMultiLayer ? I18N.t('js.partMultiLayer') : '') +
             (state.options.engraveEnabled && p.engraveStatus !== 'applied' ? I18N.t('js.partNoEngr') : '') + '</div>' +
           (p.onSheets ? '<div class="cn-part-sheets">' + escapeHtml(p.onSheets) + '</div>' : '') +
         '</div>' +
         '<div class="cn-part-controls">' +
-          '<div class="cn-part-qty-row">' +
+          '<div class="cn-part-field-row">' +
+            '<span class="cn-part-field-lbl">' + I18N.t('js.partQtyLbl') + '</span>' +
             '<input class="cn-qty-input" type="number" min="1" max="10000" data-part-qty="' + p.index + '" value="' + p.qty + '"' + (busy ? ' disabled' : '') + '>' +
             '<button type="button" class="cu-icon-btn cn-row-del" data-part-del="' + p.index + '" title="' + I18N.t('js.delPartTip') + '"' + (busy ? ' disabled' : '') + '>✕</button>' +
+          '</div>' +
+          '<div class="cn-part-field-row">' +
+            '<span class="cn-part-field-lbl">' + I18N.t('js.partThkLbl') + '</span>' +
+            '<input class="cn-thk-input" type="number" step="0.1" min="0" max="500" title="' + I18N.t('js.partThkTip') + '" placeholder="—" data-part-thk="' + p.index + '" value="' + (p.thickness > 0 ? p.thickness : '') + '"' + (busy ? ' disabled' : '') + '>' +
+            '<span class="cn-part-field-unit">' + I18N.t('js.mmUnit') + '</span>' +
           '</div>' +
           '<div class="cn-part-actions-row">' +
             '<label class="cu-switch" title="' + I18N.t('js.mirrorPartTip') + '">' +
@@ -2636,7 +2645,12 @@
           var meta = document.createElement('div');
           meta.className = 'cn-sheet-card-meta';
           meta.innerHTML = '<span>' + I18N.t('js.sheetMetaCount', { n: sh.count }) + '</span><span>' +
-            (sh.count > 0 ? sh.occupiedW + '×' + sh.occupiedH : I18N.t('js.emptyBadge')) + '</span>';
+            (sh.count > 0 ? sh.occupiedW + '×' + sh.occupiedH : I18N.t('js.emptyBadge')) + '</span>' +
+            '<label class="cn-sheet-thk-wrap" title="' + I18N.t('js.sheetThkTip') + '" onclick="event.stopPropagation()">' +
+              '<span>t</span>' +
+              '<input class="cn-thk-input cn-sheet-thk-inp" type="number" step="0.1" min="0" max="500" placeholder="—" data-sheet-thk="' + sh.index + '" value="' + (sh.thicknessMm > 0 ? sh.thicknessMm : '') + '"' + (busy ? ' disabled' : '') + '>' +
+              '<span>' + I18N.t('js.mmUnit') + '</span>' +
+            '</label>';
           card.appendChild(meta);
 
           card.onclick = function () { act('selectSheet', { sheet: sh.index }); };
@@ -2827,6 +2841,7 @@
       { sep: true },
       { label: I18N.t('js.ctxOptSheet'), disabled: !canEdit || sh.count < 2, run: function () { act('optimizeSheet', { sheet: sh.index }); } },
       { label: I18N.t('js.ctxExpDxf'), disabled: state.busy || sh.count === 0, run: function () { act('exportSingleSheet', { sheet: sh.index }); } },
+      { label: I18N.t('js.ctxExpNsp'), disabled: state.busy || sh.count === 0, run: function () { act('exportSingleSheetNsp', { sheet: sh.index }); } },
       { sep: true },
       {
         label: I18N.t('js.ctxDelSheet'),
@@ -2866,10 +2881,53 @@
 
   // ── Drawers: Settings & Layers ──────────────────────────────────
   var DEFAULT_FN_TEMPLATES = [
+    '{thk}мм_{mat}_{qty}шт_{name}',
     '({qty}){name}({bends}g{thk})',
     '{name}_{mat}_t{thk}_{qty}шт',
-    '{name}-{mat}-s{thk}-{qty}pcs'
+    '{name}-{mat}-s{thk}-{qty}pcs',
+    '{name}_{thk}мм_{qty}шт',
+    '{name}_{mat}_{thk}мм_{qty}шт',
+    '{qty}шт_{name}_{mat}_{thk}мм',
+    '{name} ({qty}шт) {mat} {thk}мм',
+    '{name}_t{thk}_{bends}г_{qty}шт',
+    '{name}_{qty}шт_t{thk}',
+    '{mat}_{thk}мм_{name}_x{qty}',
+    '{name}({qty})'
   ];
+
+  function getFnTemplateCatalog() {
+    return (state && state.options && state.options.fileNameTemplateCatalog) || [];
+  }
+
+  function describeFnTemplate(tpl) {
+    var cat = getFnTemplateCatalog();
+    var isEn = window.I18N && I18N.lang === 'en';
+    for (var i = 0; i < cat.length; i++) {
+      if (cat[i].template === tpl) {
+        return {
+          desc: isEn ? cat[i].descEn : cat[i].descRu,
+          example: cat[i].example || ''
+        };
+      }
+    }
+    var parts = [];
+    if (tpl.indexOf('{name}') >= 0) parts.push(I18N.t('set.tokName'));
+    if (tpl.indexOf('{mat}') >= 0 || tpl.indexOf('{material}') >= 0) parts.push(I18N.t('set.tokMat'));
+    if (tpl.indexOf('{thk}') >= 0 || tpl.indexOf('{thickness}') >= 0) parts.push(I18N.t('set.tokThk'));
+    if (tpl.indexOf('{qty}') >= 0 || tpl.indexOf('{quantity}') >= 0) parts.push(I18N.t('set.tokQty'));
+    if (tpl.indexOf('{bends}') >= 0) parts.push(I18N.t('set.tokBends'));
+    if (tpl.indexOf('{bendlen}') >= 0) parts.push(I18N.t('set.tokBendLen'));
+    var desc = parts.length > 0 ? parts.join(' · ') : I18N.t('js.fnCustomDesc');
+    var ex = tpl
+      .replace(/\{name\}/gi, 'Кронштейн')
+      .replace(/\{mat(?:erial)?\}/gi, 'Сталь')
+      .replace(/\{thk\}|\{thickness\}/gi, '2')
+      .replace(/\{qty\}|\{quantity\}/gi, '10')
+      .replace(/\{bends\}/gi, '2')
+      .replace(/\{bendlen\}/gi, '120') + '.dxf';
+    if (tpl.toLowerCase().indexOf('regex:') === 0) ex = '';
+    return { desc: desc, example: ex };
+  }
 
   function setSettingsTab(tab) {
     if (!tab) tab = 'import';
@@ -2877,22 +2935,174 @@
       b.classList.toggle('is-on', b.dataset.setTab === tab);
     });
     if ($('setPaneImport')) $('setPaneImport').hidden = tab !== 'import';
+    if ($('setPaneNames')) $('setPaneNames').hidden = tab !== 'names';
     if ($('setPaneNest')) $('setPaneNest').hidden = tab !== 'nest';
     if ($('setPaneExport')) $('setPaneExport').hidden = tab !== 'export';
     if ($('setPaneUi')) $('setPaneUi').hidden = tab !== 'ui';
+  }
+
+  var fnBuilderBlocks = [
+    { type: 'tok', value: '{thk}' },
+    { type: 'lit', value: 'мм' },
+    { type: 'lit', value: '_' },
+    { type: 'tok', value: '{mat}' },
+    { type: 'lit', value: '_' },
+    { type: 'tok', value: '{qty}' },
+    { type: 'lit', value: 'шт' },
+    { type: 'lit', value: '_' },
+    { type: 'tok', value: '{name}' }
+  ];
+  var fnBuilderEditIndex = -1;
+  var fnDragPayload = null;
+
+  function tokDisplayLabel(tok) {
+    switch (tok.toLowerCase()) {
+      case '{name}': return I18N.t('set.tokName');
+      case '{mat}': case '{material}': return I18N.t('set.tokMat');
+      case '{thk}': case '{thickness}': return I18N.t('set.tokThk');
+      case '{qty}': case '{quantity}': return I18N.t('set.tokQty');
+      case '{bends}': return I18N.t('set.tokBends');
+      case '{bendlen}': return I18N.t('set.tokBendLen');
+      default: return tok;
+    }
+  }
+
+  function parseTemplateToBlocks(tpl) {
+    var out = [];
+    var s = String(tpl || '');
+    var rx = /(\{[a-z]+\})/gi;
+    var last = 0;
+    var m;
+    while ((m = rx.exec(s)) !== null) {
+      if (m.index > last) pushLitChunks(out, s.slice(last, m.index));
+      out.push({ type: 'tok', value: m[1].toLowerCase() });
+      last = rx.lastIndex;
+    }
+    if (last < s.length) pushLitChunks(out, s.slice(last));
+    return out;
+  }
+
+  function pushLitChunks(out, txt) {
+    var buf = '';
+    for (var i = 0; i < txt.length; i++) {
+      var ch = txt[i];
+      if (ch === '_' || ch === '-' || ch === '(' || ch === ')' || ch === ' ') {
+        if (buf) { out.push({ type: 'lit', value: buf }); buf = ''; }
+        out.push({ type: 'lit', value: ch });
+      } else {
+        buf += ch;
+      }
+    }
+    if (buf) out.push({ type: 'lit', value: buf });
+  }
+
+  function blocksToTemplate(blocks) {
+    return (blocks || []).map(function (b) { return b.value || ''; }).join('');
+  }
+
+  function blocksToPreview(blocks) {
+    var raw = blocksToTemplate(blocks);
+    if (!raw) return '—';
+    var isEn = window.I18N && I18N.lang === 'en';
+    return raw
+      .replace(/\{name\}/gi, isEn ? 'Bracket' : 'Кронштейн')
+      .replace(/\{mat(?:erial)?\}/gi, isEn ? 'AISI304' : 'Сталь')
+      .replace(/\{thk\}|\{thickness\}/gi, '3')
+      .replace(/\{qty\}|\{quantity\}/gi, '10')
+      .replace(/\{bends\}/gi, '2')
+      .replace(/\{bendlen\}/gi, '120') + '.dxf';
+  }
+
+  function renderFnBuilder() {
+    var canvas = $('fnBuilderCanvas');
+    if (!canvas) return;
+    canvas.innerHTML = '';
+    if (fnBuilderBlocks.length === 0) {
+      var emp = document.createElement('span');
+      emp.className = 'cn-fn-canvas-empty';
+      emp.textContent = I18N.t('js.fnCanvasEmpty');
+      canvas.appendChild(emp);
+    } else {
+      fnBuilderBlocks.forEach(function (b, idx) {
+        var node = document.createElement('div');
+        node.className = 'cn-fn-node ' + (b.type === 'tok' ? 'is-tok' : 'is-sep');
+        node.draggable = true;
+        node.dataset.bidx = String(idx);
+
+        if (b.type === 'tok') {
+          var lbl = document.createElement('span');
+          lbl.textContent = tokDisplayLabel(b.value);
+          node.title = b.value;
+          node.appendChild(lbl);
+        } else if (b.value === '_' || b.value === '-' || b.value === '(' || b.value === ')' || b.value === ' ') {
+          var sep = document.createElement('span');
+          sep.textContent = b.value === ' ' ? '␣' : b.value;
+          node.appendChild(sep);
+        } else {
+          var ed = document.createElement('input');
+          ed.type = 'text';
+          ed.className = 'cn-fn-node-edit';
+          ed.value = b.value;
+          ed.style.width = Math.max(24, Math.min(90, (b.value.length + 1) * 8)) + 'px';
+          ed.draggable = false;
+          ed.addEventListener('input', function () {
+            fnBuilderBlocks[idx].value = ed.value;
+            ed.style.width = Math.max(24, Math.min(90, (ed.value.length + 1) * 8)) + 'px';
+            updateFnBuilderPreview();
+          });
+          node.appendChild(ed);
+        }
+
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'cn-fn-node-del';
+        del.textContent = '×';
+        del.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          fnBuilderBlocks.splice(idx, 1);
+          renderFnBuilder();
+        });
+        node.appendChild(del);
+        canvas.appendChild(node);
+      });
+    }
+    updateFnBuilderPreview();
+  }
+
+  function updateFnBuilderPreview() {
+    var raw = blocksToTemplate(fnBuilderBlocks);
+    if ($('fnBuilderPreviewName')) $('fnBuilderPreviewName').textContent = blocksToPreview(fnBuilderBlocks);
+    if ($('fnBuilderRawCode')) $('fnBuilderRawCode').textContent = raw || '—';
+    if ($('btnAddFnTemplate')) {
+      $('btnAddFnTemplate').textContent = fnBuilderEditIndex >= 0
+        ? I18N.t('js.fnSaveBuilder', { n: fnBuilderEditIndex + 1 })
+        : I18N.t('js.fnAddToList');
+    }
   }
 
   function renderFnTemplates() {
     var box = $('fnTemplatesList');
     if (!box) return;
     box.innerHTML = '';
-    (settingsDraft.fileNameTemplates || []).forEach(function (tpl, idx) {
-      var row = document.createElement('div');
-      row.className = 'cn-fn-tpl-row';
-      row.innerHTML =
-        '<input type="text" data-fn-idx="' + idx + '" value="' + escapeHtml(tpl) + '">' +
-        '<button type="button" class="cu-icon-btn" data-fn-del="' + idx + '" title="' + escapeHtml(I18N.t('js.delRowTip')) + '">✕</button>';
-      box.appendChild(row);
+    var list = settingsDraft.fileNameTemplates || [];
+    list.forEach(function (tpl, idx) {
+      var info = describeFnTemplate(tpl);
+      var card = document.createElement('div');
+      card.className = 'cn-fn-tpl-card';
+      card.innerHTML =
+        '<div class="cn-fn-tpl-row">' +
+          '<span class="cn-fn-tpl-num">' + (idx + 1) + '</span>' +
+          '<input type="text" data-fn-idx="' + idx + '" value="' + escapeHtml(tpl) + '">' +
+          '<button type="button" class="cu-icon-btn" data-fn-edit="' + idx + '" title="' + escapeHtml(I18N.t('js.fnEditInBuilder')) + '">✎</button>' +
+          '<button type="button" class="cu-icon-btn" data-fn-up="' + idx + '" title="' + escapeHtml(I18N.t('js.fnMoveUp')) + '"' + (idx === 0 ? ' disabled' : '') + '>↑</button>' +
+          '<button type="button" class="cu-icon-btn" data-fn-down="' + idx + '" title="' + escapeHtml(I18N.t('js.fnMoveDown')) + '"' + (idx === list.length - 1 ? ' disabled' : '') + '>↓</button>' +
+          (info.example ? '<button type="button" class="cu-icon-btn" data-fn-try="' + escapeHtml(info.example) + '" title="' + escapeHtml(I18N.t('js.fnTryExample')) + '">▶</button>' : '') +
+          '<button type="button" class="cu-icon-btn" data-fn-del="' + idx + '" title="' + escapeHtml(I18N.t('js.delRowTip')) + '">✕</button>' +
+        '</div>' +
+        '<div class="cn-fn-tpl-desc">' + escapeHtml(info.desc) +
+          (info.example ? ' · <code>' + escapeHtml(info.example) + '</code>' : '') +
+        '</div>';
+      box.appendChild(card);
     });
   }
 
@@ -2961,6 +3171,8 @@
     });
     renderSettingsPresets();
     renderFnTemplates();
+    fnBuilderEditIndex = -1;
+    renderFnBuilder();
     renderCadList();
     setSettingsTab(typeof initialTab === 'string' ? initialTab : 'import');
     Caramel.refresh();
@@ -3352,6 +3564,18 @@
       }
       return;
     }
+    var thkInp = e.target.closest('[data-part-thk]');
+    if (thkInp) {
+      var thk = parseFloat(thkInp.value);
+      act('setPartThickness', { partIndex: Number(thkInp.dataset.partThk), thicknessMm: (!isNaN(thk) && thk > 0) ? thk : 0 });
+      return;
+    }
+    var shThkInp = e.target.closest('[data-sheet-thk]');
+    if (shThkInp) {
+      var sthk = parseFloat(shThkInp.value);
+      act('setSheetThickness', { sheetIndex: Number(shThkInp.dataset.sheetThk), thicknessMm: (!isNaN(sthk) && sthk > 0) ? sthk : 0 });
+      return;
+    }
     var mirInp = e.target.closest('[data-part-mirror]');
     if (mirInp) {
       act('setPartMirror', { partIndex: Number(mirInp.dataset.partMirror), allow: !!mirInp.checked });
@@ -3392,24 +3616,163 @@
   if ($('btnAddFnTemplate')) {
     $('btnAddFnTemplate').onclick = function () {
       collectFnTemplatesFromDom();
-      var inp = $('inpNewFnTemplate');
-      var val = inp ? (inp.value || '').trim() : '';
+      var val = blocksToTemplate(fnBuilderBlocks).trim();
       if (!val) return;
-      settingsDraft.fileNameTemplates.push(val);
-      if (inp) inp.value = '';
+      if (fnBuilderEditIndex >= 0 && fnBuilderEditIndex < settingsDraft.fileNameTemplates.length) {
+        settingsDraft.fileNameTemplates[fnBuilderEditIndex] = val;
+        fnBuilderEditIndex = -1;
+      } else {
+        settingsDraft.fileNameTemplates.push(val);
+      }
       renderFnTemplates();
+      renderFnBuilder();
       runFnTemplateTest();
     };
   }
+  if ($('btnClearFnBuilder')) {
+    $('btnClearFnBuilder').onclick = function () {
+      fnBuilderBlocks = [];
+      fnBuilderEditIndex = -1;
+      renderFnBuilder();
+    };
+  }
+  if ($('btnAddFnCustomLit')) {
+    $('btnAddFnCustomLit').onclick = function () {
+      fnBuilderBlocks.push({ type: 'lit', value: 'текст' });
+      renderFnBuilder();
+    };
+  }
+  ['fnPalette', 'fnPaletteSep'].forEach(function (palId) {
+    var pal = $(palId);
+    if (!pal) return;
+    pal.addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-btype]');
+      if (!btn) return;
+      fnBuilderBlocks.push({ type: btn.dataset.btype, value: btn.dataset.bval || '' });
+      renderFnBuilder();
+    });
+    pal.addEventListener('dragstart', function (e) {
+      var btn = e.target.closest('[data-btype]');
+      if (!btn) return;
+      fnDragPayload = { source: 'palette', type: btn.dataset.btype, value: btn.dataset.bval || '' };
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copy';
+        e.dataTransfer.setData('text/plain', btn.dataset.bval || '');
+      }
+    });
+  });
+  if ($('fnBuilderCanvas')) {
+    var cv = $('fnBuilderCanvas');
+    cv.addEventListener('dragstart', function (e) {
+      var node = e.target.closest('.cn-fn-node');
+      if (!node) return;
+      var idx = parseInt(node.dataset.bidx, 10);
+      if (isNaN(idx)) return;
+      fnDragPayload = { source: 'canvas', index: idx };
+      node.classList.add('is-dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(idx));
+      }
+    });
+    cv.addEventListener('dragend', function () {
+      cv.querySelectorAll('.is-dragging,.is-drop-before').forEach(function (el) {
+        el.classList.remove('is-dragging', 'is-drop-before');
+      });
+      cv.classList.remove('is-drag-over');
+      fnDragPayload = null;
+    });
+    cv.addEventListener('dragover', function (e) {
+      if (!fnDragPayload) return;
+      e.preventDefault();
+      cv.classList.add('is-drag-over');
+      cv.querySelectorAll('.is-drop-before').forEach(function (el) { el.classList.remove('is-drop-before'); });
+      var targetNode = e.target.closest('.cn-fn-node');
+      if (targetNode) targetNode.classList.add('is-drop-before');
+    });
+    cv.addEventListener('dragleave', function (e) {
+      if (!cv.contains(e.relatedTarget)) {
+        cv.classList.remove('is-drag-over');
+        cv.querySelectorAll('.is-drop-before').forEach(function (el) { el.classList.remove('is-drop-before'); });
+      }
+    });
+    cv.addEventListener('drop', function (e) {
+      e.preventDefault();
+      cv.classList.remove('is-drag-over');
+      cv.querySelectorAll('.is-drop-before').forEach(function (el) { el.classList.remove('is-drop-before'); });
+      if (!fnDragPayload) return;
+      var targetNode = e.target.closest('.cn-fn-node');
+      var targetIdx = targetNode ? parseInt(targetNode.dataset.bidx, 10) : fnBuilderBlocks.length;
+      if (isNaN(targetIdx)) targetIdx = fnBuilderBlocks.length;
+      if (fnDragPayload.source === 'palette') {
+        fnBuilderBlocks.splice(targetIdx, 0, { type: fnDragPayload.type, value: fnDragPayload.value });
+      } else if (fnDragPayload.source === 'canvas') {
+        var fromIdx = fnDragPayload.index;
+        if (fromIdx >= 0 && fromIdx < fnBuilderBlocks.length && fromIdx !== targetIdx) {
+          var moved = fnBuilderBlocks.splice(fromIdx, 1)[0];
+          if (targetIdx > fromIdx) targetIdx--;
+          fnBuilderBlocks.splice(targetIdx, 0, moved);
+        }
+      }
+      fnDragPayload = null;
+      renderFnBuilder();
+    });
+  }
   if ($('btnResetFnTemplates')) {
     $('btnResetFnTemplates').onclick = function () {
-      settingsDraft.fileNameTemplates = DEFAULT_FN_TEMPLATES.slice();
+      var cat = getFnTemplateCatalog();
+      settingsDraft.fileNameTemplates = cat.length > 0 ? cat.map(function (c) { return c.template; }) : DEFAULT_FN_TEMPLATES.slice();
+      fnBuilderEditIndex = -1;
       renderFnTemplates();
+      renderFnBuilder();
       runFnTemplateTest();
     };
   }
   if ($('fnTemplatesList')) {
     $('fnTemplatesList').addEventListener('click', function (e) {
+      var editBtn = e.target.closest('[data-fn-edit]');
+      if (editBtn) {
+        collectFnTemplatesFromDom();
+        var ei = parseInt(editBtn.dataset.fnEdit, 10);
+        if (!isNaN(ei) && settingsDraft.fileNameTemplates[ei] != null) {
+          fnBuilderEditIndex = ei;
+          fnBuilderBlocks = parseTemplateToBlocks(settingsDraft.fileNameTemplates[ei]);
+          renderFnBuilder();
+        }
+        return;
+      }
+      var tryBtn = e.target.closest('[data-fn-try]');
+      if (tryBtn && $('inpFnTestSample')) {
+        $('inpFnTestSample').value = tryBtn.dataset.fnTry || '';
+        runFnTemplateTest();
+        return;
+      }
+      var upBtn = e.target.closest('[data-fn-up]');
+      if (upBtn) {
+        collectFnTemplatesFromDom();
+        var ui = parseInt(upBtn.dataset.fnUp, 10);
+        if (!isNaN(ui) && ui > 0) {
+          var tmpU = settingsDraft.fileNameTemplates[ui - 1];
+          settingsDraft.fileNameTemplates[ui - 1] = settingsDraft.fileNameTemplates[ui];
+          settingsDraft.fileNameTemplates[ui] = tmpU;
+          renderFnTemplates();
+          runFnTemplateTest();
+        }
+        return;
+      }
+      var dnBtn = e.target.closest('[data-fn-down]');
+      if (dnBtn) {
+        collectFnTemplatesFromDom();
+        var di = parseInt(dnBtn.dataset.fnDown, 10);
+        if (!isNaN(di) && di < settingsDraft.fileNameTemplates.length - 1) {
+          var tmpD = settingsDraft.fileNameTemplates[di + 1];
+          settingsDraft.fileNameTemplates[di + 1] = settingsDraft.fileNameTemplates[di];
+          settingsDraft.fileNameTemplates[di] = tmpD;
+          renderFnTemplates();
+          runFnTemplateTest();
+        }
+        return;
+      }
       var del = e.target.closest('[data-fn-del]');
       if (!del) return;
       collectFnTemplatesFromDom();
@@ -4386,6 +4749,11 @@
       if ($('chkCostBends')) $('chkCostBends').checked = !!s.includeBends;
       if ($('inpCostDefBend')) $('inpCostDefBend').value = String(s.defaultBendPrice != null ? s.defaultBendPrice : 30);
       if ($('inpCostMarkup')) $('inpCostMarkup').value = String(s.markupPercent != null ? s.markupPercent : 0);
+      if ($('inpCostMetalMarkup')) $('inpCostMetalMarkup').value = String(s.metalMarkupPercent != null ? s.metalMarkupPercent : 10);
+      if ($('inpCostSheetPrep')) $('inpCostSheetPrep').value = String(s.sheetPrepPrice != null ? s.sheetPrepPrice : 100);
+      if ($('inpCostEngrave')) $('inpCostEngrave').value = String(s.engravePricePerMeter != null ? s.engravePricePerMeter : 30);
+      if ($('inpCostMinOrder')) $('inpCostMinOrder').value = String(s.minimumOrderCost != null ? s.minimumOrderCost : 0);
+      if ($('inpCostVat')) $('inpCostVat').value = String(s.vatPercent != null ? s.vatPercent : 0);
       if ($('costBendPriceWrap')) $('costBendPriceWrap').style.opacity = s.includeBends ? '1' : '0.45';
     }
     if (r) {
@@ -4395,8 +4763,12 @@
         { lbl: I18N.t('js.costCut'), val: fmtMoney(r.cutCost, cur) },
         { lbl: I18N.t('js.costPierce'), val: fmtMoney(r.pierceCost, cur) }
       ];
+      if (r.engraveCost > 0) kpis.push({ lbl: I18N.t('js.costEngrave'), val: fmtMoney(r.engraveCost, cur) });
       if (r.includeBends) kpis.push({ lbl: I18N.t('js.costBend'), val: fmtMoney(r.bendCost, cur) });
+      if (r.sheetPrepCost > 0) kpis.push({ lbl: I18N.t('js.costPrep'), val: fmtMoney(r.sheetPrepCost, cur) });
       if (Math.abs(r.markupPercent || 0) > 1e-6) kpis.push({ lbl: I18N.t('js.costMarkup') + ' (' + r.markupPercent + '%)', val: fmtMoney(r.markupCost, cur) });
+      if (r.minimumOrderAdjustment > 0) kpis.push({ lbl: I18N.t('js.costMinOrderAdj'), val: fmtMoney(r.minimumOrderAdjustment, cur) });
+      if ((r.vatPercent || 0) > 0) kpis.push({ lbl: I18N.t('js.costVat') + ' (' + r.vatPercent + '%)', val: fmtMoney(r.vatCost, cur) });
       kpis.push({ lbl: I18N.t('js.costTotal'), val: fmtMoney(r.totalCost, cur), total: true });
 
       if ($('costKpis')) {
@@ -4424,7 +4796,7 @@
       if ($('costPartsBody')) {
         var rows = r.parts || [];
         if (rows.length === 0) {
-          $('costPartsBody').innerHTML = '<tr><td colspan="13" style="text-align:center;padding:18px;color:var(--cu-ink-2)">' + escapeHtml(I18N.t('js.costEmpty')) + '</td></tr>';
+          $('costPartsBody').innerHTML = '<tr><td colspan="14" style="text-align:center;padding:18px;color:var(--cu-ink-2)">' + escapeHtml(I18N.t('js.costEmpty')) + '</td></tr>';
         } else {
           $('costPartsBody').innerHTML = rows.map(function (p) {
             return '<tr>' +
@@ -4439,6 +4811,7 @@
               '<td class="num">' + Number(p.metalCost || 0).toFixed(2) + '</td>' +
               '<td class="num">' + Number(p.cutCost || 0).toFixed(2) + '</td>' +
               '<td class="num">' + Number(p.pierceCost || 0).toFixed(2) + '</td>' +
+              '<td class="num">' + Number(p.engraveCost || 0).toFixed(2) + '</td>' +
               '<td class="num">' + Number(p.bendCost || 0).toFixed(2) + '</td>' +
               '<td class="num"><b>' + fmtMoney(p.totalCost, cur) + '</b></td>' +
               '</tr>';
@@ -4452,8 +4825,23 @@
   function renderCostPriceList() {
     var body = $('costPricesBody');
     if (!body) return;
+    var filterEl = $('selPriceMatFilter');
+    var curFilter = filterEl ? filterEl.value : '';
+    if (filterEl) {
+      var mats = [];
+      costState.draftRates.forEach(function (r) {
+        var m = (r.material || '').trim();
+        if (m && mats.indexOf(m) < 0) mats.push(m);
+      });
+      var optsHtml = '<option value="">' + escapeHtml(I18N.t('js.allMaterials')) + ' (' + costState.draftRates.length + ')</option>' +
+        mats.map(function (m) { return '<option value="' + escapeHtml(m) + '">' + escapeHtml(m) + '</option>'; }).join('');
+      filterEl.innerHTML = optsHtml;
+      filterEl.value = mats.indexOf(curFilter) >= 0 ? curFilter : '';
+      curFilter = filterEl.value;
+    }
     body.innerHTML = '';
     costState.draftRates.forEach(function (r, idx) {
+      if (curFilter && (r.material || '').trim() !== curFilter) return;
       var tr = document.createElement('tr');
       tr.innerHTML =
         '<td><input type="text" data-cr-idx="' + idx + '" data-cr-field="material" value="' + escapeHtml(r.material) + '"></td>' +
@@ -4487,6 +4875,11 @@
       includeBends: $('chkCostBends') ? !!$('chkCostBends').checked : false,
       defaultBendPrice: $('inpCostDefBend') ? (parseFloat($('inpCostDefBend').value) || 0) : 30,
       markupPercent: $('inpCostMarkup') ? (parseFloat($('inpCostMarkup').value) || 0) : 0,
+      metalMarkupPercent: $('inpCostMetalMarkup') ? (parseFloat($('inpCostMetalMarkup').value) || 0) : 10,
+      sheetPrepPrice: $('inpCostSheetPrep') ? (parseFloat($('inpCostSheetPrep').value) || 0) : 0,
+      engravePricePerMeter: $('inpCostEngrave') ? (parseFloat($('inpCostEngrave').value) || 0) : 0,
+      minimumOrderCost: $('inpCostMinOrder') ? (parseFloat($('inpCostMinOrder').value) || 0) : 0,
+      vatPercent: $('inpCostVat') ? (parseFloat($('inpCostVat').value) || 0) : 0,
       priceList: costState.draftRates
     });
   }
@@ -4501,16 +4894,47 @@
   if ($('chkCostBends')) $('chkCostBends').onchange = pushCostSettings;
   if ($('inpCostDefBend')) $('inpCostDefBend').onchange = pushCostSettings;
   if ($('inpCostMarkup')) $('inpCostMarkup').onchange = pushCostSettings;
+  if ($('inpCostMetalMarkup')) $('inpCostMetalMarkup').onchange = pushCostSettings;
+  if ($('inpCostSheetPrep')) $('inpCostSheetPrep').onchange = pushCostSettings;
+  if ($('inpCostEngrave')) $('inpCostEngrave').onchange = pushCostSettings;
+  if ($('inpCostMinOrder')) $('inpCostMinOrder').onchange = pushCostSettings;
+  if ($('inpCostVat')) $('inpCostVat').onchange = pushCostSettings;
   if ($('btnApplyPriceList')) $('btnApplyPriceList').onclick = function () { pushCostSettings(); setCostTab('estimate'); };
   if ($('btnResetPriceList')) $('btnResetPriceList').onclick = function () { act('resetCostPriceList'); };
+  if ($('btnImportPriceList')) $('btnImportPriceList').onclick = function () { act('importPriceList'); };
+  if ($('btnExportPriceList')) $('btnExportPriceList').onclick = function () { pushCostSettings(); act('exportPriceList'); };
+  if ($('selPriceMatFilter')) $('selPriceMatFilter').onchange = function () { collectDraftRatesFromDom(); renderCostPriceList(); };
   if ($('btnAddPriceRow')) {
     $('btnAddPriceRow').onclick = function () {
       collectDraftRatesFromDom();
-      costState.draftRates.push({ material: 'Сталь', thicknessMm: 2, cutPricePerMeter: 50, piercePrice: 6, metalPricePerKg: 85, metalPricePerM2: 0, bendPrice: 25 });
+      var activeMat = ($('selPriceMatFilter') && $('selPriceMatFilter').value) ? $('selPriceMatFilter').value : 'Сталь';
+      costState.draftRates.push({ material: activeMat, thicknessMm: 2, cutPricePerMeter: 50, piercePrice: 6, metalPricePerKg: 90, metalPricePerM2: 0, bendPrice: 25 });
       renderCostPriceList();
     };
   }
   if ($('costPricesBody')) {
+    $('costPricesBody').addEventListener('change', function (e) {
+      var inp = e.target.closest('input[data-cr-idx]');
+      if (!inp) return;
+      var idx = parseInt(inp.dataset.crIdx, 10);
+      var fld = inp.dataset.crField;
+      if (isNaN(idx) || !costState.draftRates[idx]) return;
+      if (fld === 'metalPricePerKg' || fld === 'thicknessMm' || fld === 'material') {
+        collectDraftRatesFromDom();
+        var r = costState.draftRates[idx];
+        var m = (r.material || '').toLowerCase();
+        var dens = 7850;
+        if (m.indexOf('нерж') >= 0 || m.indexOf('aisi') >= 0 || m.indexOf('inox') >= 0) dens = 8000;
+        else if (m.indexOf('алюм') >= 0 || m.indexOf('амг') >= 0 || m.indexOf('alum') >= 0) dens = 2700;
+        else if (m.indexOf('латун') >= 0 || m.indexOf('brass') >= 0) dens = 8500;
+        else if (m.indexOf('мед') >= 0 || m.indexOf('copper') >= 0) dens = 8960;
+        if (r.metalPricePerKg > 0 && r.thicknessMm > 0) {
+          r.metalPricePerM2 = Math.round(r.metalPricePerKg * (r.thicknessMm / 1000) * dens);
+          var m2Inp = $('costPricesBody').querySelector('input[data-cr-idx="' + idx + '"][data-cr-field="metalPricePerM2"]');
+          if (m2Inp) m2Inp.value = String(r.metalPricePerM2);
+        }
+      }
+    });
     $('costPricesBody').addEventListener('click', function (e) {
       var del = e.target.closest('[data-cr-del]');
       if (!del) return;
