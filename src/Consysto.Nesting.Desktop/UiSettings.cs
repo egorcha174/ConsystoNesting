@@ -74,6 +74,10 @@ internal sealed class UiSettings
     public bool AutoParseFileNames { get; set; } = true;
     public List<string> FileNameTemplates { get; set; } = FileNameMetadataParser.DefaultTemplates.ToList();
 
+    // Auto-update preferences
+    public bool CheckForUpdatesAutomatically { get; set; } = true;
+    public string SkippedUpdateVersion { get; set; } = "";
+
     public PartNumberingOptions ToNumberingOptions() =>
         new(EngravePartNumbers, EngraveMinSideMm, EngraveTextHeightMm);
 

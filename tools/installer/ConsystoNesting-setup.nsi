@@ -28,6 +28,7 @@ Unicode true
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ConsystoNesting"
 !define OLD_DIR "$INSTDIR\.old"
 Var PreviousDir
+Var IsUpdate
 
 Name "Consysto Nesting"
 OutFile "${OUTPUT}"
@@ -78,6 +79,8 @@ LangString RunText ${LANG_RUSSIAN} "Запустить Consysto Nesting"
 LangString RunText ${LANG_ENGLISH} "Run Consysto Nesting"
 LangString CloseApp ${LANG_RUSSIAN} "Consysto Nesting запущен из папки установки. Закройте программу и нажмите «Повторить»."
 LangString CloseApp ${LANG_ENGLISH} "Consysto Nesting is running from the installation folder. Close it and click Retry."
+LangString CloseAppUpdate ${LANG_RUSSIAN} "Consysto Nesting ещё закрывается. Подождите несколько секунд или закройте окно и нажмите «Повторить»."
+LangString CloseAppUpdate ${LANG_ENGLISH} "Consysto Nesting is still closing. Wait a moment or close the window and click Retry."
 LangString ProcessCheckFailed ${LANG_RUSSIAN} "Не удалось проверить запущенные копии ${APP_EXE}. Операция остановлена."
 LangString ProcessCheckFailed ${LANG_ENGLISH} "Unable to check running copies of ${APP_EXE}. Operation stopped."
 LangString RequiresX64 ${LANG_RUSSIAN} "Требуется 64-разрядная Windows."
@@ -97,18 +100,27 @@ Function ${PREFIX}CheckApp
     SetErrorLevel 20
     Abort
   ${EndIf}
+  StrCpy $3 5
+  ${If} $IsUpdate == 1
+    StrCpy $3 30
+  ${EndIf}
   StrCpy $2 0
 check:
   nsExec::ExecToStack /TIMEOUT=30000 '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ${PROCESS_CHECK}'
   Pop $0
   Pop $1
   ${If} $0 == 10
-  ${AndIf} $2 < 5
+  ${AndIf} $2 < $3
     IntOp $2 $2 + 1
     Sleep 1000
     Goto check
   ${EndIf}
   ${If} $0 == 10
+  ${AndIf} $IsUpdate == 1
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseAppUpdate)" IDRETRY check
+    SetErrorLevel 10
+    Abort
+  ${ElseIf} $0 == 10
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseApp)" /SD IDCANCEL IDRETRY check
     SetErrorLevel 10
     Abort
@@ -126,6 +138,13 @@ Function .onInit
   SetShellVarContext current
   ${If} $INSTDIR == ""
     StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Consysto Nesting"
+  ${EndIf}
+  StrCpy $IsUpdate 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $IsUpdate 1
   ${EndIf}
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "$(RequiresX64)" /SD IDOK
@@ -192,6 +211,10 @@ FunctionEnd
 
 Function .onInstSuccess
   RMDir /r "${OLD_DIR}"
+  ${If} $IsUpdate == 1
+    SetOutPath "$INSTDIR"
+    Exec '"$INSTDIR\${APP_EXE}"'
+  ${EndIf}
 FunctionEnd
 
 Section "$(AppSection)" AppSectionId
@@ -219,6 +242,10 @@ Section "$(AppSection)" AppSectionId
 SectionEnd
 
 Section "$(DesktopSection)" DesktopSectionId
+  ${If} $IsUpdate == 1
+  ${AndIfNot} ${FileExists} "$DESKTOP\Consysto Nesting.lnk"
+    Return
+  ${EndIf}
   CreateShortcut "$DESKTOP\Consysto Nesting.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0
 SectionEnd
 

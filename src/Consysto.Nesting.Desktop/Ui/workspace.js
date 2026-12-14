@@ -2081,6 +2081,12 @@
         openLicenseModal('');
       }
     }
+    var upd = state.update;
+    if (upd && $('btnUpdate')) {
+      $('btnUpdate').hidden = !upd.available;
+      if (upd.available && upd.latestVersion) $('btnUpdate').textContent = '↻ ' + upd.latestVersion;
+      if (!$('updateBackdrop').hidden) renderUpdateModal();
+    }
 
     // Header buttons
     $('btnNew').disabled = busy;
@@ -2935,6 +2941,11 @@
     $('selLxdsEngraveChannel').value = String(o.lxdsEngraveChannelPort || 2);
     $('chkShowRemnants').checked = o.showRemnants !== false;
     $('chkCutRemnants').checked = o.cutRemnants !== false;
+    if ($('chkAutoUpdate')) $('chkAutoUpdate').checked = !(state.update && state.update.autoCheck === false);
+    if ($('setUpdateVersionHint')) {
+      var curV = (state.update && state.update.currentVersion) || state.version || '—';
+      $('setUpdateVersionHint').textContent = I18N.t('js.updCurrentVer').replace('{v}', curV);
+    }
     syncRemnantSettingsUi();
     $('inpMinRemnantDim').value = fmtNum(o.minRemnantDim != null ? o.minRemnantDim : 100, 0);
     $('chkShowGrid').checked = o.showGrid !== false;
@@ -3472,6 +3483,7 @@
       showGrid: !!$('chkShowGrid').checked,
       gridMultiple: Math.max(1, Math.min(50, parseInt($('inpGridMultiple').value, 10) || 5)),
       snapToGrid: !!$('chkSnapToGrid').checked,
+      checkForUpdatesAutomatically: $('chkAutoUpdate') ? !!$('chkAutoUpdate').checked : true,
       presets: settingsDraft.presets
     });
     $('settingsBackdrop').hidden = true;
@@ -4144,6 +4156,99 @@
       if (interaction.mode === 'none') canvas.style.cursor = 'crosshair';
     }
   });
+  var updateBusy = false;
+  var updateNotesLoadedFor = '';
+
+  function setUpdateBusy(busy) {
+    updateBusy = !!busy;
+    ['btnCloseUpdateDlg', 'btnLaterUpdate', 'btnSkipUpdate', 'btnInstallUpdate'].forEach(function (id) {
+      if ($(id)) $(id).disabled = updateBusy;
+    });
+  }
+
+  function renderUpdateModal(errMsg) {
+    var upd = state && state.update ? state.update : null;
+    if (!upd) return;
+    if ($('updateDlgSub')) {
+      $('updateDlgSub').textContent = upd.currentVersion + (upd.latestVersion ? ' → ' + upd.latestVersion : '');
+    }
+    if ($('updateStatusText')) {
+      $('updateStatusText').textContent = upd.hasNewer
+        ? I18N.t('js.updAvailable').replace('{latest}', upd.latestVersion).replace('{cur}', upd.currentVersion)
+        : I18N.t('js.updUpToDate').replace('{cur}', upd.currentVersion);
+    }
+    if ($('btnInstallUpdate')) {
+      $('btnInstallUpdate').hidden = !upd.hasNewer;
+      $('btnInstallUpdate').textContent = upd.canInstall ? I18N.t('upd.install') : I18N.t('upd.download');
+    }
+    if ($('btnSkipUpdate')) $('btnSkipUpdate').hidden = !upd.hasNewer;
+    if (errMsg !== undefined && $('updateErrorText')) {
+      $('updateErrorText').textContent = errMsg || '';
+      $('updateErrorText').hidden = !errMsg;
+    }
+  }
+
+  function openUpdateModal() {
+    var upd = state && state.update ? state.update : null;
+    setUpdateBusy(false);
+    if ($('updateProgressWrap')) $('updateProgressWrap').hidden = true;
+    renderUpdateModal('');
+    if ($('updateBackdrop')) $('updateBackdrop').hidden = false;
+    if (upd && upd.latestVersion && updateNotesLoadedFor !== upd.latestVersion) {
+      updateNotesLoadedFor = upd.latestVersion;
+      if ($('updateNotesBox')) $('updateNotesBox').textContent = I18N.t('js.updNotesLoading');
+      act('getUpdateNotes');
+    }
+  }
+
+  function closeUpdateModal() {
+    if (!updateBusy && $('updateBackdrop')) $('updateBackdrop').hidden = true;
+  }
+
+  Caramel.on('openUpdateModal', function () { openUpdateModal(); });
+  Caramel.on('updateNotes', function (m) {
+    if (!$('updateNotesBox')) return;
+    var items = (m && m.items) ? m.items : [];
+    if (items.length === 0) {
+      $('updateNotesBox').textContent = I18N.t('js.updNotesEmpty');
+      return;
+    }
+    $('updateNotesBox').textContent = items.map(function (it) {
+      return 'v' + it.version + '\n' + it.text;
+    }).join('\n\n');
+  });
+  Caramel.on('updateProgress', function (m) {
+    var pct = m && typeof m.progress === 'number' ? Math.max(0, Math.min(100, m.progress)) : 0;
+    if ($('updateProgressWrap')) $('updateProgressWrap').hidden = false;
+    if ($('updateProgressFill')) $('updateProgressFill').style.width = pct + '%';
+    if ($('updateProgressText')) $('updateProgressText').textContent = I18N.t('js.updDownloading').replace('{pct}', String(pct));
+  });
+  Caramel.on('updateError', function (m) {
+    setUpdateBusy(false);
+    if ($('updateProgressWrap')) $('updateProgressWrap').hidden = true;
+    renderUpdateModal(m && m.message ? m.message : '');
+  });
+
+  if ($('btnUpdate')) $('btnUpdate').onclick = openUpdateModal;
+  if ($('btnCheckUpdatesNow')) $('btnCheckUpdatesNow').onclick = function () { act('checkUpdates', { interactive: true }); };
+  if ($('btnCloseUpdateDlg')) $('btnCloseUpdateDlg').onclick = closeUpdateModal;
+  if ($('btnLaterUpdate')) $('btnLaterUpdate').onclick = closeUpdateModal;
+  if ($('btnSkipUpdate')) {
+    $('btnSkipUpdate').onclick = function () {
+      var upd = state && state.update ? state.update : null;
+      if (upd && upd.latestVersion) act('skipUpdateVersion', { version: upd.latestVersion });
+      closeUpdateModal();
+    };
+  }
+  if ($('btnInstallUpdate')) {
+    $('btnInstallUpdate').onclick = function () {
+      var upd = state && state.update ? state.update : null;
+      setUpdateBusy(!!(upd && upd.canInstall));
+      renderUpdateModal('');
+      act('installUpdate');
+    };
+  }
+
   if ($('btnLicense')) $('btnLicense').onclick = function () { openLicenseModal(''); };
   if ($('btnCloseLicenseDlg')) $('btnCloseLicenseDlg').onclick = closeLicenseModal;
   if ($('btnCancelLicenseDlg')) $('btnCancelLicenseDlg').onclick = closeLicenseModal;

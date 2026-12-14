@@ -453,6 +453,22 @@ internal sealed class NestingWebState
                 machineId = LicenseManager.MachineId,
                 owner = LicenseManager.Check.Document?.Owner ?? "",
                 kind = LicenseManager.Check.Document?.Kind.ToString() ?? ""
+            },
+            update = new
+            {
+                currentVersion = AppUpdateService.CurrentVersionDisplay,
+                available = AppUpdateService.LatestRelease is { } rel &&
+                            rel.Version > AppUpdateService.CurrentVersion &&
+                            !string.Equals(AppUpdateService.FormatVersion(rel.Version), uiSettings.SkippedUpdateVersion, StringComparison.OrdinalIgnoreCase),
+                hasNewer = AppUpdateService.LatestRelease is { } rel2 && rel2.Version > AppUpdateService.CurrentVersion,
+                latestVersion = AppUpdateService.LatestRelease is { } l ? AppUpdateService.FormatVersion(l.Version) : "",
+                canInstall = AppUpdateService.IsInstalledCopy && AppUpdateService.LatestRelease?.Installer is not null,
+                isInstalledCopy = AppUpdateService.IsInstalledCopy,
+                isUpdating = AppUpdateService.IsUpdating,
+                progress = AppUpdateService.UpdateProgress,
+                autoCheck = uiSettings.CheckForUpdatesAutomatically,
+                skippedVersion = uiSettings.SkippedUpdateVersion,
+                downloadPage = AppUpdateService.LatestRelease?.Page.ToString() ?? "https://consysto.pro/downloads.html?product=nesting"
             }
         };
     }

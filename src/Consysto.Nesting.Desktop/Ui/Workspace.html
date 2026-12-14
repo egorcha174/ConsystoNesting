@@ -37,6 +37,7 @@
       <div class="cn-top-group">
         <button class="cu-btn cu-btn-sm" id="btnColorByPart" title="Окрашивать каждую уникальную деталь в свой цвет" data-i18n="hdr.colorByPart" data-i18n-title="hdr.colorByPartTip">Цвет деталей</button>
         <button class="cu-btn cu-btn-sm" id="btnCostCalc" title="Калькулятор и смета лазерной резки" data-i18n="hdr.costCalc" data-i18n-title="hdr.costCalcTip">₽ Смета</button>
+        <button class="cu-btn cu-btn-sm cn-btn-update" id="btnUpdate" hidden title="Доступно обновление Consysto Nesting" data-i18n-title="hdr.updateTip">↻ Обновление</button>
         <button class="cu-btn cu-btn-sm cn-btn-lic" id="btnLicense" title="Лицензия и активация Consysto Nesting" data-i18n="hdr.license" data-i18n-title="hdr.licenseTip">Лицензия</button>
         <button class="cu-icon-btn cn-head-icon" id="btnSettings" title="Настройки и тема" data-i18n-title="hdr.settingsTip">⚙</button>
         <button class="cu-icon-btn cn-head-icon" id="btnHelp" data-act="openHelp" title="Справка и руководство пользователя (F1)" aria-label="Справка" data-i18n-title="hdr.helpTip" data-i18n-aria="hdr.helpAria">?</button>
@@ -726,6 +727,14 @@
             </div>
             <div class="cu-hint" data-i18n="set.themeHint">Палитра сохраняется общей для всех программ Consysto.</div>
           </div>
+          <div class="cu-sec">
+            <div class="cu-sec-h is-static" data-i18n="set.secUpdates">Обновления программы</div>
+            <label class="cu-switch"><input type="checkbox" id="chkAutoUpdate"><span class="cu-switch-t"></span><span data-i18n="set.autoUpdate">Автоматически проверять обновления при запуске</span></label>
+            <div class="cu-row">
+              <span class="cu-hint" id="setUpdateVersionHint">—</span>
+              <button type="button" class="cu-btn cu-btn-sm" id="btnCheckUpdatesNow" data-i18n="set.checkUpdates">Проверить сейчас</button>
+            </div>
+          </div>
         </div>
       </div>
       <div class="cu-foot cn-drawer-foot">
@@ -1086,6 +1095,37 @@
         <div class="cu-btns" style="justify-content:space-between;width:100%">
           <button type="button" class="cu-btn" id="btnLicBuy" data-i18n="lic.buy">Купить лицензию на consysto.pro</button>
           <button type="button" class="cu-btn" id="btnCancelLicenseDlg" data-i18n="lic.close">Закрыть</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: App Update -->
+  <div class="cn-backdrop" id="updateBackdrop" hidden>
+    <div class="cu-card cn-tool-modal" role="dialog" aria-labelledby="updateDlgTitle">
+      <div class="cu-head cn-drawer-head">
+        <div>
+          <div class="cu-title" id="updateDlgTitle" data-i18n="upd.title">Обновление Consysto Nesting</div>
+          <div class="cu-ver" id="updateDlgSub">—</div>
+        </div>
+        <button type="button" class="cu-icon-btn" id="btnCloseUpdateDlg" title="Закрыть" data-i18n-title="upd.closeTip">✕</button>
+      </div>
+      <div class="cn-modal-form">
+        <div class="cn-lic-status" id="updateStatusText">—</div>
+        <div class="cn-lic-status is-err" id="updateErrorText" hidden></div>
+        <div class="cn-update-notes" id="updateNotesBox"></div>
+        <div class="cn-update-progress" id="updateProgressWrap" hidden>
+          <div class="cn-update-bar"><div class="cn-update-bar-fill" id="updateProgressFill" style="width:0%"></div></div>
+          <div class="cu-hint" id="updateProgressText">0%</div>
+        </div>
+      </div>
+      <div class="cu-foot cn-drawer-foot">
+        <div class="cu-btns" style="justify-content:space-between;width:100%">
+          <button type="button" class="cu-btn" id="btnSkipUpdate" data-i18n="upd.skip">Пропустить версию</button>
+          <div class="cu-btns" style="gap:6px">
+            <button type="button" class="cu-btn" id="btnLaterUpdate" data-i18n="upd.later">Позже</button>
+            <button type="button" class="cu-btn-primary" id="btnInstallUpdate" data-i18n="upd.install">Обновить сейчас</button>
+          </div>
         </div>
       </div>
     </div>

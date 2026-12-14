@@ -145,6 +145,38 @@ body.cu {
   font-size: 12px;
   box-sizing: border-box;
 }
+.cn-btn-update {
+  border-color: var(--cu-accent, #2563eb);
+  color: var(--cu-accent, #2563eb);
+  font-weight: 600;
+}
+.cn-update-notes {
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--cu-line);
+  border-radius: var(--cu-r-field);
+  background: var(--cu-surface);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.cn-update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cn-update-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--cu-bg-alt, rgba(0, 0, 0, 0.08));
+  overflow: hidden;
+}
+.cn-update-bar-fill {
+  height: 100%;
+  background: var(--cu-accent, #2563eb);
+  transition: width 0.15s ease;
+}
 
 /* ── Dropdowns & Context Menus ── */
 .cn-dropdown-wrap {

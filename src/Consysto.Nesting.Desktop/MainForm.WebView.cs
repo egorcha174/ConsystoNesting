@@ -241,6 +241,7 @@ internal sealed partial class MainForm
                 webActive = true;
                 SendWebTheme(force: true);
                 SendWebState();
+                StartBackgroundUpdateCheck();
             });
             return;
         }
@@ -651,6 +652,7 @@ internal sealed partial class MainForm
                     uiSettings.MergeAllDxfLayersToCut = GetBool(payload, "mergeAllLayers", uiSettings.MergeAllDxfLayersToCut);
                     uiSettings.SoftDxfImport = GetBool(payload, "softDxfImport", uiSettings.SoftDxfImport);
                     uiSettings.AutoParseFileNames = GetBool(payload, "autoParseFileNames", uiSettings.AutoParseFileNames);
+                    uiSettings.CheckForUpdatesAutomatically = GetBool(payload, "checkForUpdatesAutomatically", uiSettings.CheckForUpdatesAutomatically);
                     if (payload.TryGetProperty("fileNameTemplates", out var tplEl) && tplEl.ValueKind == JsonValueKind.Array)
                     {
                         var tpls = new List<string>();
@@ -1575,6 +1577,113 @@ internal sealed partial class MainForm
                 case "openHelp":
                     OpenHelpManual();
                     return;
+
+                case "checkUpdates":
+                {
+                    bool interactive = GetBool(payload, "interactive", true);
+                    var release = await AppUpdateService.CheckForUpdatesAsync();
+                    SendWebState();
+                    if (release == null)
+                    {
+                        if (interactive)
+                            SendWebToast(AppLoc.T("Не удалось проверить обновления. Проверьте подключение к интернету.", "Could not check for updates. Check your internet connection."), "warn");
+                        return;
+                    }
+                    if (release.Version > AppUpdateService.CurrentVersion)
+                    {
+                        if (interactive)
+                        {
+                            uiSettings.SkippedUpdateVersion = "";
+                            uiSettings.Save();
+                            SendWebState();
+                            PostWebObject(new { type = "openUpdateModal" });
+                        }
+                    }
+                    else if (interactive)
+                    {
+                        SendWebToast(AppLoc.T($"Установлена последняя версия ({AppUpdateService.CurrentVersionDisplay}).", $"You are up to date ({AppUpdateService.CurrentVersionDisplay})."));
+                    }
+                    return;
+                }
+
+                case "getUpdateNotes":
+                {
+                    var notes = await AppUpdateService.GetReleaseNotesAsync(AppLoc.IsEnglish);
+                    var items = notes.Select(n => new { version = AppUpdateService.FormatVersion(n.Version), text = n.Text }).ToArray();
+                    PostWebObject(new { type = "updateNotes", items });
+                    return;
+                }
+
+                case "skipUpdateVersion":
+                {
+                    string ver = GetStr(payload, "version", "").Trim();
+                    if (!string.IsNullOrEmpty(ver))
+                    {
+                        uiSettings.SkippedUpdateVersion = ver;
+                        uiSettings.Save();
+                        SendWebState();
+                    }
+                    return;
+                }
+
+                case "installUpdate":
+                {
+                    var release = AppUpdateService.LatestRelease;
+                    if (release == null || release.Version <= AppUpdateService.CurrentVersion)
+                    {
+                        PostWebObject(new { type = "updateError", message = AppLoc.T("Нет доступного обновления.", "No update available.") });
+                        return;
+                    }
+                    if (activeOptimization != null)
+                    {
+                        PostWebObject(new { type = "updateError", message = AppLoc.T("Дождитесь завершения раскроя перед обновлением.", "Wait for nesting optimization to finish before updating.") });
+                        return;
+                    }
+                    if (!AppUpdateService.IsInstalledCopy || release.Installer == null)
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(release.Page.ToString()) { UseShellExecute = true });
+                        return;
+                    }
+                    if (HasUnsavedChanges())
+                    {
+                        var ans = MessageBox.Show(
+                            this,
+                            AppLoc.T("В проекте есть несохранённые изменения. Продолжить обновление без сохранения?", "The project has unsaved changes. Continue updating without saving?"),
+                            AppLoc.T("Обновление Consysto Nesting", "Consysto Nesting Update"),
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Question,
+                            MessageBoxDefaultButton.Button2);
+                        if (ans != DialogResult.Yes)
+                        {
+                            PostWebObject(new { type = "updateError", message = "" });
+                            return;
+                        }
+                    }
+
+                    var (ok, setupPath, err) = await AppUpdateService.DownloadAndVerifyAsync(release, pct =>
+                    {
+                        if (!IsDisposed && webReady)
+                            BeginInvoke(() => PostWebObject(new { type = "updateProgress", progress = pct }));
+                    });
+                    SendWebState();
+
+                    if (!ok || string.IsNullOrEmpty(setupPath))
+                    {
+                        PostWebObject(new { type = "updateError", message = err ?? AppLoc.T("Не удалось скачать обновление.", "Failed to download update.") });
+                        return;
+                    }
+
+                    if (!AppUpdateService.LaunchInstallerForUpdate(setupPath))
+                    {
+                        PostWebObject(new { type = "updateError", message = AppLoc.T("Не удалось запустить установщик.", "Failed to launch installer.") });
+                        return;
+                    }
+
+                    MarkProjectClean();
+                    Close();
+                    Environment.Exit(0);
+                    return;
+                }
             }
         }
         catch (Exception ex)
@@ -2038,6 +2147,31 @@ internal sealed partial class MainForm
         {
             SendWebToast(AppLoc.T("Ошибка экспорта сметы PDF: ", "Estimate PDF export error: ") + ex.Message);
         }
+    }
+
+    private void StartBackgroundUpdateCheck()
+    {
+        AppUpdateService.CleanupPreviousDownload();
+        if (!uiSettings.CheckForUpdatesAutomatically) return;
+        if (string.Equals(Environment.GetEnvironmentVariable("CONSYSTO_NO_CLOSE_PROMPT"), "1", StringComparison.Ordinal))
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(2500).ConfigureAwait(false);
+            var release = await AppUpdateService.CheckForUpdatesAsync().ConfigureAwait(false);
+            if (release == null || release.Version <= AppUpdateService.CurrentVersion) return;
+            if (IsDisposed || !webReady) return;
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (!IsDisposed && webReady)
+                        SendWebState();
+                });
+            }
+            catch { }
+        });
     }
 }
 
