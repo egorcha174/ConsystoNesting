@@ -2046,7 +2046,7 @@
     if (!lic) return;
     if ($('licStatusText')) $('licStatusText').textContent = lic.description || '';
     if ($('licMachineId')) $('licMachineId').value = lic.machineId || '';
-    if ($('licActivateBox')) $('licActivateBox').hidden = !!lic.unlocked;
+    if ($('licActivateBox')) $('licActivateBox').hidden = !!lic.unlocked && !lic.isTrial;
     if ($('btnLicStartTrial')) $('btnLicStartTrial').hidden = !lic.canStartTrial;
     if ($('licReleaseBox')) $('licReleaseBox').hidden = !lic.canRelease;
     if (errMsg !== undefined && $('licErrorText')) {
