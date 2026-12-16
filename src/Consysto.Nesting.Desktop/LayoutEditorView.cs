@@ -30,7 +30,9 @@ internal sealed class LayoutEditorView:Panel
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool ColorByPart {get;set;}
     private HashSet<int> invalidParts=new();
+    private const int MaxFillShapeCacheEntries = 512;
     private readonly Dictionary<(PartDefinition Part,long Angle100,bool Mirrored),NestingShape?> fillShapeCache=new(PartTupleComparers.PartLongBool);
+    public void ClearRenderCaches() { fillShapeCache.Clear(); }
 
     private readonly HashSet<int> selected=new();
     private sealed record EditSnapshot(
@@ -143,7 +145,7 @@ internal sealed class LayoutEditorView:Panel
     }
     public void ClearHistory()
     {
-        undo.Clear();dragSnapshot=null;dragStamp=null;clipboard=null;clipboardCut=false;zoom=1;panX=panY=0;ResetSelection();
+        undo.Clear();dragSnapshot=null;dragStamp=null;clipboard=null;clipboardCut=false;zoom=1;panX=panY=0;fillShapeCache.Clear();ResetSelection();
     }
     public void SelectAll()
     {
@@ -1220,6 +1222,7 @@ internal sealed class LayoutEditorView:Panel
                 {
                     try{shape=NestingPolygonGeometry.Build(placement.Part,placement.RotationDegrees,placement.Mirrored);}
                     catch{shape=null;}
+                    if(fillShapeCache.Count>=MaxFillShapeCacheEntries)fillShapeCache.Clear();
                     fillShapeCache[key]=shape;
                 }
                 if(shape!=null && shape.Paths.Count>0)

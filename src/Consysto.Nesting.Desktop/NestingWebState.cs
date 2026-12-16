@@ -41,12 +41,83 @@ internal sealed class NestingWebState
     public bool ViewingProposal { get; set; }
     public bool AutoGapMarginManual { get; set; }
     public IReadOnlyDictionary<string, StockGroupConfig>? StockConfigs { get; set; }
+    public const int MaxVariantsPerPart = 64;
+    public const int MaxLabelsPerPart = 64;
+    public const int MaxSentVariantKeys = 512;
+
     public sealed record VariantPaths(string Key, string CutPath, string CutFillPath, string EngPath, string NumPath, double WidthMm, double HeightMm);
     private sealed record PartSvgCache(string ViewBox, string CutSvgPath, string EngSvgPath, double MaterialAreaMm2);
 
+    private sealed class BoundedEntryCache<TKey, TValue> where TKey : notnull
+    {
+        private readonly int capacity;
+        private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> map;
+        private readonly LinkedList<(TKey Key, TValue Value)> order = new();
+
+        public BoundedEntryCache(int capacity)
+        {
+            this.capacity = Math.Max(1, capacity);
+            map = new Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>>();
+        }
+
+        public int Count => map.Count;
+
+        public bool TryGet(TKey key, out TValue value)
+        {
+            if (map.TryGetValue(key, out var node))
+            {
+                if (!ReferenceEquals(node, order.First))
+                {
+                    order.Remove(node);
+                    order.AddFirst(node);
+                }
+                value = node.Value.Value;
+                return true;
+            }
+            value = default!;
+            return false;
+        }
+
+        public void Set(TKey key, TValue value, out bool evicted, out TValue evictedValue)
+        {
+            evicted = false;
+            evictedValue = default!;
+
+            if (map.TryGetValue(key, out var existing))
+            {
+                existing.Value = (key, value);
+                if (!ReferenceEquals(existing, order.First))
+                {
+                    order.Remove(existing);
+                    order.AddFirst(existing);
+                }
+                return;
+            }
+
+            if (map.Count >= capacity && order.Last != null)
+            {
+                var lru = order.Last;
+                order.RemoveLast();
+                map.Remove(lru.Value.Key);
+                evicted = true;
+                evictedValue = lru.Value.Value;
+            }
+
+            var node = new LinkedListNode<(TKey Key, TValue Value)>((key, value));
+            order.AddFirst(node);
+            map[key] = node;
+        }
+
+        public void Clear()
+        {
+            map.Clear();
+            order.Clear();
+        }
+    }
+
     private readonly ConditionalWeakTable<PartDefinition, PartSvgCache> partSvgCache = new();
-    private readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), VariantPaths> variantCache = new(PartTupleComparers.PartLongBool);
-    private readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored, int Num, long Min10, long H10), (PlacementEngravingInfo Info, string Path)> labelSvgCache = new(PartTupleComparers.PartLabelKey);
+    private readonly ConditionalWeakTable<PartDefinition, BoundedEntryCache<(long Angle100, bool Mirrored), VariantPaths>> variantCache = new();
+    private readonly ConditionalWeakTable<PartDefinition, BoundedEntryCache<(long Angle100, bool Mirrored, int Num, long Min10, long H10), (PlacementEngravingInfo Info, string Path)>> labelSvgCache = new();
     private readonly HashSet<string> sentVariantKeys = new(StringComparer.Ordinal);
     private bool clearVariantsPending = true;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
@@ -56,6 +127,32 @@ internal sealed class NestingWebState
         sentVariantKeys.Clear();
         clearVariantsPending = true;
     }
+
+    public void ClearPartCaches(PartDefinition part)
+    {
+        partSvgCache.Remove(part);
+        variantCache.Remove(part);
+        labelSvgCache.Remove(part);
+        string prefix = $"{RuntimeHelpers.GetHashCode(part)}_";
+        sentVariantKeys.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
+    }
+
+    public void ClearAllCaches()
+    {
+        partSvgCache.Clear();
+        variantCache.Clear();
+        labelSvgCache.Clear();
+        ResetSentVariants();
+    }
+
+    internal (int Variants, int Labels) GetCacheCountsForPart(PartDefinition part)
+    {
+        int variants = variantCache.TryGetValue(part, out var vc) ? vc.Count : 0;
+        int labels = labelSvgCache.TryGetValue(part, out var lc) ? lc.Count : 0;
+        return (variants, labels);
+    }
+
+    internal int SentVariantKeyCount => sentVariantKeys.Count;
 
     public object BuildStatePayload(
         LayoutSession session,
@@ -378,6 +475,9 @@ internal sealed class NestingWebState
             products = c.InstalledProducts
         }).ToArray();
 
+        if (sentVariantKeys.Count + usedVariants.Count > MaxSentVariantKeys)
+            ResetSentVariants();
+
         bool clearVariantsFlag = clearVariantsPending;
         clearVariantsPending = false;
         var deltaVariants = new List<object>(usedVariants.Count);
@@ -515,6 +615,7 @@ internal sealed class NestingWebState
                 engraveTextHeightMm = uiSettings.EngraveTextHeightMm,
                 lxdsRotateToPortrait = uiSettings.LxdsRotateToPortrait,
                 lxdsEngraveChannelPort = uiSettings.LxdsEngraveChannelPort,
+                pwj5OriginCorner = (int)uiSettings.Pwj5OriginCorner,
                 showRemnants = uiSettings.ShowRemnants,
                 cutRemnants = uiSettings.CutRemnants,
                 minRemnantDim = uiSettings.MinimumRemnantDimensionMm,
@@ -829,12 +930,13 @@ internal sealed class NestingWebState
         return cached;
     }
 
-    private VariantPaths GetOrBuildVariant(PartDefinition part, double rotDeg, bool mirrored)
+    internal VariantPaths GetOrBuildVariant(PartDefinition part, double rotDeg, bool mirrored)
     {
         double normRot = PlacementGeometry.Normalize(rotDeg);
         long angle100 = (long)Math.Round(normRot * 100);
-        var keyTuple = (part, angle100, mirrored);
-        if (variantCache.TryGetValue(keyTuple, out var cached)) return cached;
+        var keyTuple = (angle100, mirrored);
+        var perPart = variantCache.GetValue(part, static _ => new BoundedEntryCache<(long Angle100, bool Mirrored), VariantPaths>(MaxVariantsPerPart));
+        if (perPart.TryGet(keyTuple, out var cached)) return cached;
 
         var bounds = PlacementGeometry.RotatedCutBounds(part, normRot, mirrored);
         double ox = -bounds.MinX, oy = -bounds.MinY;
@@ -892,7 +994,13 @@ internal sealed class NestingWebState
         string key = $"{RuntimeHelpers.GetHashCode(part)}_{angle100}_{(mirrored ? 1 : 0)}";
 
         cached = new VariantPaths(key, cutPath, cutFillPath, engPath, "", bounds.Width, bounds.Height);
-        variantCache[keyTuple] = cached;
+        perPart.Set(keyTuple, cached, out bool evicted, out var evictedVariant);
+        if (evicted && evictedVariant != null)
+        {
+            sentVariantKeys.Remove(evictedVariant.Key);
+            string numberedPrefix = evictedVariant.Key + "_n";
+            sentVariantKeys.RemoveWhere(k => k.StartsWith(numberedPrefix, StringComparison.Ordinal));
+        }
         return cached;
     }
 
@@ -912,7 +1020,7 @@ internal sealed class NestingWebState
         return sb.ToString();
     }
 
-    private (PlacementEngravingInfo Info, string Path) GetOrBuildLabelSvg(
+    internal (PlacementEngravingInfo Info, string Path) GetOrBuildLabelSvg(
         PartDefinition part,
         double rotDeg,
         bool mirrored,
@@ -923,15 +1031,16 @@ internal sealed class NestingWebState
         long angle100 = (long)Math.Round(normRot * 100);
         long min10 = (long)Math.Round(opts.MinSideMm * 10);
         long h10 = (long)Math.Round(opts.TextHeightMm * 10);
-        var key = (part, angle100, mirrored, partNumber, min10, h10);
-        if (labelSvgCache.TryGetValue(key, out var cached)) return cached;
+        var key = (angle100, mirrored, partNumber, min10, h10);
+        var perPart = labelSvgCache.GetValue(part, static _ => new BoundedEntryCache<(long Angle100, bool Mirrored, int Num, long Min10, long H10), (PlacementEngravingInfo Info, string Path)>(MaxLabelsPerPart));
+        if (perPart.TryGet(key, out var cached)) return cached;
 
         var info = PartNumberEngraver.BuildLocalLabel(part, normRot, mirrored, partNumber, opts);
         string path = info.State == PartEngravingState.Applied
             ? BuildSvgPath(info.LocalElements, x => x, y => -y, chainForFill: false)
             : string.Empty;
         cached = (info, path);
-        labelSvgCache[key] = cached;
+        perPart.Set(key, cached, out _, out _);
         return cached;
     }
 

@@ -4281,6 +4281,64 @@ try
             "LayoutSession.RotateAround rotates group around pivot preserving inter-part distance and history");
     }
 
+    // Regression 41 (Audit 1.4): RemnantOrientationRefiner frontier compression works without inner EffectiveScore
+    {
+        var dxf14 = new Consysto.FlatPattern.Geometry.DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d, 0d, 180d, 0d), (180d, 0d, 180d, 120d), (180d, 120d, 0d, 120d), (0d, 120d, 0d, 0d) })
+            dxf14.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(
+                Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        var part14 = new PartDefinition("test://audit14", "audit14", dxf14, new Bounds2D(0, 0, 180, 120));
+        var opts14 = new NestingOptions(1250, 2500, 8, 10);
+        var layout14 = new NestingResult { Options = opts14 };
+        var sheet14 = new NestingSheet { Index = 0 };
+        sheet14.Placements.Add(new NestingPlacement(part14, 1, 10, 10, 0));
+        sheet14.Placements.Add(new NestingPlacement(part14, 2, 10, 138, 0));
+        sheet14.Placements.Add(new NestingPlacement(part14, 3, 450, 10, 0));
+        layout14.Sheets.Add(sheet14);
+
+        var refined14 = RemnantOrientationRefiner.Refine(
+            layout14,
+            report: null,
+            cancellationToken: CancellationToken.None,
+            budget: TimeSpan.FromSeconds(2),
+            cornerPreference: PackingCornerPreference.Auto,
+            minimumRemnantDimensionMm: 100);
+        double scoreBefore14 = NestingQuality.EffectiveScore(layout14);
+        double scoreAfter14 = NestingQuality.EffectiveScore(refined14);
+        Check(LayoutSafety.ValidateAll(refined14, out _) &&
+              refined14.TotalCount == 3 &&
+              scoreAfter14 <= scoreBefore14 + 1e-6,
+            $"Audit 1.4: RemnantOrientationRefiner validates and preserves/improves quality ({scoreBefore14:0} -> {scoreAfter14:0}) without inner EffectiveScore");
+    }
+
+    // Regression 42 (Audit 1.5): Shared Stopwatch budget in OptimizeByMaterialAndThickness across 7 groups
+    {
+        var dxf15 = new Consysto.FlatPattern.Geometry.DxfDrawing();
+        foreach (var (x1, y1, x2, y2) in new[] { (0d, 0d, 180d, 0d), (180d, 0d, 180d, 110d), (180d, 110d, 0d, 110d), (0d, 110d, 0d, 0d) })
+            dxf15.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(
+                Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+        var baseBounds15 = new Bounds2D(0, 0, 180, 110);
+        var specs = new[]
+        {
+            ("St3", 1.0), ("St3", 2.0), ("St3", 3.0), ("St3", 4.0), ("St3", 5.0),
+            ("AISI304", 2.0), ("AISI304", 3.0)
+        };
+        var multiParts = specs.Select((sp, idx) =>
+            new PartDefinition($"test://grp-{idx}", $"grp-{idx}", dxf15, baseBounds15, Material: sp.Item1, ThicknessMm: sp.Item2)
+            with { Quantity = 3 }).ToArray();
+        var opts15 = new NestingOptions(1250, 2500, 8, 10);
+        var settings15 = new IrregularNestingSettings(TimeLimitSeconds: 4, Trials: 4, RotationStepDegrees: 90);
+        var sw15 = System.Diagnostics.Stopwatch.StartNew();
+        var multiRes = IrregularNestingOptimizer.OptimizeByMaterialAndThickness(
+            multiParts, opts15, settings15, report: null, cancellationToken: CancellationToken.None);
+        sw15.Stop();
+        Check(LayoutSafety.ValidateAll(multiRes.Layout, out _) &&
+              multiRes.Layout.TotalCount == 21 &&
+              multiRes.Layout.Sheets.Count == 7 &&
+              sw15.Elapsed.TotalSeconds <= 8.5,
+            $"Audit 1.5: OptimizeByMaterialAndThickness 7 groups stayed within shared budget ({sw15.Elapsed.TotalSeconds:0.00}s <= 8.5s)");
+    }
+
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}

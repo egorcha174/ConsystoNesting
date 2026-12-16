@@ -107,6 +107,8 @@ internal sealed class SheetThumbnailCard : Control
         base.Dispose(disposing);
     }
 
+    internal const int MaxShapeCacheEntries = 512;
+
     private static NestingShape? ResolveShape(
         NestingPlacement placement,
         Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), NestingShape?> shapeCache)
@@ -116,6 +118,7 @@ internal sealed class SheetThumbnailCard : Control
         {
             try { shape = NestingPolygonGeometry.Build(placement.Part, placement.RotationDegrees, placement.Mirrored); }
             catch { shape = null; }
+            if (shapeCache.Count >= MaxShapeCacheEntries) shapeCache.Clear();
             shapeCache[key] = shape;
         }
         return shape;

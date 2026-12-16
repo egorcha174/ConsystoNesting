@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Windows.Forms;
 using Consysto.Nesting.Core;
 using Consysto.Nesting.Ipc;
@@ -1499,6 +1500,54 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             undoMethod.Invoke(view, null);
             await EvalWeb("(() => { document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); return true; })()");
             Console.WriteLine("PASS: Free rotate lever mode, custom angle input (23.5°), and RotateSelectedAround verified in WebView2");
+        }
+
+        // Audit 1.8: NestingWebState bounded LRU variant/label caches and WeakReference GC release
+        {
+            var webStateType = desktop.GetType("Consysto.Nesting.Desktop.NestingWebState", true)!;
+            var webState = Activator.CreateInstance(webStateType)!;
+            var getVarM = webStateType.GetMethod("GetOrBuildVariant", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!;
+            var getLblM = webStateType.GetMethod("GetOrBuildLabelSvg", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!;
+            var getCountsM = webStateType.GetMethod("GetCacheCountsForPart", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!;
+            var clearAllM = webStateType.GetMethod("ClearAllCaches", BindingFlags.Public | BindingFlags.Instance)!;
+
+            var dxf18 = new Consysto.FlatPattern.Geometry.DxfDrawing();
+            foreach (var (x1, y1, x2, y2) in new[] { (0d, 0d, 150d, 0d), (150d, 0d, 150d, 90d), (150d, 90d, 0d, 90d), (0d, 90d, 0d, 0d) })
+                dxf18.Elements.Add(new Consysto.FlatPattern.Geometry.DxfElement(
+                    Consysto.FlatPattern.Geometry.ElementKind.Line, "CUT", x1, y1, x2, y2));
+            var part18 = new PartDefinition("test://audit18", "audit18", dxf18, new Bounds2D(0, 0, 150, 90));
+            var numOpts18 = new PartNumberingOptions(true, 30, 8);
+            for (int a = 0; a < 90; a++)
+                getVarM.Invoke(webState, new object[] { part18, a + 0.5, false });
+            for (int a = 0; a < 80; a++)
+                getLblM.Invoke(webState, new object[] { part18, a + 0.5, false, 1, numOpts18 });
+
+            var counts18 = ((int Variants, int Labels))getCountsM.Invoke(webState, new object[] { part18 })!;
+            if (counts18.Variants > 64 || counts18.Labels > 64)
+                throw new Exception($"Cache exceeded per-part bound: {counts18}");
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            WeakReference<PartDefinition> PopulateTempPart()
+            {
+                var tempPart = new PartDefinition("test://audit18-gc", "audit18-gc", dxf18, new Bounds2D(0, 0, 150, 90));
+                getVarM.Invoke(webState, new object[] { tempPart, 12.34, false });
+                getLblM.Invoke(webState, new object[] { tempPart, 12.34, false, 2, numOpts18 });
+                return new WeakReference<PartDefinition>(tempPart);
+            }
+
+            var weakTemp = PopulateTempPart();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            GC.KeepAlive(webState);
+            if (weakTemp.TryGetTarget(out _))
+                throw new Exception("NestingWebState strongly retained temporary PartDefinition across GC");
+
+            clearAllM.Invoke(webState, null);
+            var countsAfterClear = ((int Variants, int Labels))getCountsM.Invoke(webState, new object[] { part18 })!;
+            if (countsAfterClear.Variants != 0 || countsAfterClear.Labels != 0)
+                throw new Exception($"ClearAllCaches did not empty caches: {countsAfterClear}");
+            Console.WriteLine("PASS: NestingWebState bounded LRU caches (<=64) and GC WeakReference release verified");
         }
 
         if(!(bool)hasUnsaved.Invoke(form,null)!)throw new Exception("Modified project should report HasUnsavedChanges=true.");

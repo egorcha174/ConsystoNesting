@@ -1364,7 +1364,9 @@ internal sealed partial class MainForm : Form
         stockGroupConfigs.Clear();
         manualGapMarginOverride = false;
         ClearKitAppliedState();
-        webStateBuilder.ResetSentVariants();
+        webStateBuilder.ClearAllCaches();
+        thumbnailShapeCache.Clear();
+        preview.ClearRenderCaches();
         currentSheet = 0;
         ClearKitAppliedState();
         preview.ClearHistory();
@@ -2552,7 +2554,9 @@ internal sealed partial class MainForm : Form
             kitBaseQuantities[scaledParts[i]] = baseQtys[i];
         lastAppliedKitCount = kitsPlaced;
         lastRequestedMaxKits = requestedMaxKits;
-        webStateBuilder.ResetSentVariants();
+        webStateBuilder.ClearAllCaches();
+        thumbnailShapeCache.Clear();
+        preview.ClearRenderCaches();
         currentSheet = 0;
         preview.ClearHistory();
         UpdateList();
@@ -2572,7 +2576,9 @@ internal sealed partial class MainForm : Form
         }
         ClearKitAppliedState();
         session.ClearLayout("kit-reset", AppLoc.T("Возврат к 1 комплекту", "Restored 1 kit quantities"));
-        webStateBuilder.ResetSentVariants();
+        webStateBuilder.ClearAllCaches();
+        thumbnailShapeCache.Clear();
+        preview.ClearRenderCaches();
         preview.ClearHistory();
         UpdateList();
         UpdateView();
@@ -2957,7 +2963,9 @@ internal sealed partial class MainForm : Form
                 openedSummary = AppLoc.T("Открыт проект: ", "Opened project: ") + filePath;
             }
             var o = loaded.Layout.Options;
-            webStateBuilder.ResetSentVariants();
+            webStateBuilder.ClearAllCaches();
+            thumbnailShapeCache.Clear();
+            preview.ClearRenderCaches();
             double clampedW = Math.Clamp(o.SheetWidthMm, (double)width.Minimum, (double)width.Maximum);
             double clampedH = Math.Clamp(o.SheetHeightMm, (double)height.Minimum, (double)height.Maximum);
             double clampedG = Math.Clamp(o.GapMm, (double)gap.Minimum, (double)gap.Maximum);

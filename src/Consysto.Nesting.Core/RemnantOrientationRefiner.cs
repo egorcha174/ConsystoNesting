@@ -2115,7 +2115,19 @@ public static class RemnantOrientationRefiner
                 .ToList();
 
             double baseCleanStrip = SheetCleanEdgeStripArea(sheet, options);
-            double baseEffScore = NestingQuality.EffectiveScore(working);
+            var singleBaseSheet = new NestingSheet
+            {
+                Index = 0,
+                ThicknessMm = sheet.ThicknessMm,
+                Material = sheet.Material,
+                Options = sheet.Options
+            };
+            foreach (var pl in sheet.Placements)
+                singleBaseSheet.Placements.Add(pl with { SheetIndex = 0 });
+            singleBaseSheet.Graphics.AddRange(sheet.Graphics);
+            var singleBase = new NestingResult { Options = options };
+            singleBase.Sheets.Add(singleBaseSheet);
+            double baseLocalObjective = NestingQuality.Measure(singleBase).Objective;
 
             bool improvedRound = false;
             foreach (double cut in cuts)
@@ -2221,10 +2233,6 @@ public static class RemnantOrientationRefiner
                                 continue;
 
                             // Phase D: validate against full original sheet options & check real remnant improvement
-                            var trial = CloneResult(working);
-                            trial.Sheets[sheetIdx].Placements.Clear();
-                            trial.Sheets[sheetIdx].Placements.AddRange(completePlacements);
-
                             double newExtent = 0;
                             foreach (var pl in completePlacements)
                             {
@@ -2234,13 +2242,27 @@ public static class RemnantOrientationRefiner
                             }
                             if (newExtent >= curExtent - 5.0) continue;
 
-                            double newStrip = SheetCleanEdgeStripArea(trial.Sheets[sheetIdx], options);
-                            double newEff = NestingQuality.EffectiveScore(trial);
-                            if ((newStrip > baseCleanStrip + 10_000 || newEff + 1e-6 < baseEffScore) &&
-                                LayoutSafety.Validate(trial, sheetIdx, out _))
+                            var trialSheet = new NestingSheet
+                            {
+                                Index = 0,
+                                ThicknessMm = sheet.ThicknessMm,
+                                Material = sheet.Material,
+                                Options = sheet.Options
+                            };
+                            foreach (var pl in completePlacements)
+                                trialSheet.Placements.Add(pl with { SheetIndex = 0 });
+                            trialSheet.Graphics.AddRange(sheet.Graphics);
+                            var singleTrial = new NestingResult { Options = options };
+                            singleTrial.Sheets.Add(trialSheet);
+
+                            double newStrip = SheetCleanEdgeStripArea(trialSheet, options);
+                            double newLocalObjective = NestingQuality.Measure(singleTrial).Objective;
+                            if ((newStrip > baseCleanStrip + 10_000 || newLocalObjective + 1e-6 < baseLocalObjective) &&
+                                LayoutSafety.Validate(singleTrial, 0, out _))
                             {
                                 sheet.Placements.Clear();
-                                sheet.Placements.AddRange(completePlacements);
+                                foreach (var pl in completePlacements)
+                                    sheet.Placements.Add(pl with { SheetIndex = sheetIdx });
                                 acceptedRounds++;
                                 improvedRound = true;
                                 break;

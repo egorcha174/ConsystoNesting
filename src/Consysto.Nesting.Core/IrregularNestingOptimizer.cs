@@ -79,6 +79,9 @@ public static class IrregularNestingOptimizer
         bool allPlateau = true;
         bool anyImproved = false;
         bool anyFallback = false;
+        var overallSw = Stopwatch.StartNew();
+        double overallLimitSec = Math.Max(2.0, totalBudget);
+        int remainingQty = totalQty;
         int gi = 0;
         foreach (var grp in ordered)
         {
@@ -90,22 +93,46 @@ public static class IrregularNestingOptimizer
             firstGroupOpts ??= grpOpts;
             var baseGrpSettings = settingsForGroup?.Invoke(rep.Material, rep.ThicknessMm) ?? settings;
             int grpQty = Math.Max(1, grpParts.Sum(p => p.Quantity));
-            int safeBudget = Math.Max(1, totalBudget);
-            int minGrpSec = Math.Min(3, safeBudget);
-            int grpSeconds = Math.Clamp((int)Math.Round(safeBudget * (grpQty / (double)totalQty)), minGrpSec, safeBudget);
-            var grpSettings = baseGrpSettings with { TimeLimitSeconds = grpSeconds };
+            int remainingGroups = ordered.Length - gi + 1;
+            double elapsedSec = overallSw.Elapsed.TotalSeconds;
+            double remainingSec = overallLimitSec - elapsedSec;
+            double reserveForRest = 0.12 * Math.Max(0, remainingGroups - 1);
+            double proportionalSec = remainingGroups <= 1
+                ? Math.Max(0.0, remainingSec)
+                : Math.Max(0.35, remainingSec * (grpQty / (double)Math.Max(1, remainingQty)));
+            double shareSec = remainingGroups <= 1
+                ? Math.Max(0.0, remainingSec)
+                : Math.Min(Math.Max(0.0, remainingSec - reserveForRest), proportionalSec);
+
             string grpLabel = rep.ThicknessMm > 0
                 ? $"{rep.Material} {rep.ThicknessMm:0.##} мм"
                 : rep.Material;
 
-            var grpOutcome = Optimize(
-                grpParts,
-                grpOpts,
-                grpSettings,
-                p => report?.Invoke(p with { Message = $"[{gi}/{ordered.Length} · {grpLabel}] {p.Message}", PreviewLayout = null }),
-                cancellationToken,
-                seedLayout: null,
-                customPairs: null);
+            IrregularNestingOutcome? grpOutcome = null;
+            if (remainingSec <= 0.45 || shareSec < 0.45)
+            {
+                grpOutcome = PackFastGroupFallback(grpParts, grpOpts, baseGrpSettings, cancellationToken);
+            }
+            if (grpOutcome == null)
+            {
+                double effectiveShare = Math.Max(0.45, shareSec);
+                int grpSeconds = Math.Clamp((int)Math.Ceiling(effectiveShare), 2, 600);
+                var grpSettings = baseGrpSettings with { TimeLimitSeconds = grpSeconds };
+                double grpDeadline = Math.Min(
+                    overallLimitSec + 0.35,
+                    overallSw.Elapsed.TotalSeconds + effectiveShare);
+                grpOutcome = OptimizeWithBudget(
+                    grpParts,
+                    grpOpts,
+                    grpSettings,
+                    p => report?.Invoke(p with { Message = $"[{gi}/{ordered.Length} · {grpLabel}] {p.Message}", PreviewLayout = null }),
+                    cancellationToken,
+                    seedLayout: null,
+                    customPairs: null,
+                    sharedSw: overallSw,
+                    sharedDeadlineSec: grpDeadline);
+            }
+            remainingQty = Math.Max(1, remainingQty - grpQty);
 
             totalAttempts += grpOutcome.Attempts;
             totalMatArea += grpOutcome.MaterialAreaMm2;
@@ -145,14 +172,101 @@ public static class IrregularNestingOptimizer
         };
     }
 
+    private static IrregularNestingOutcome? PackFastGroupFallback(
+        PartDefinition[] grpParts,
+        NestingOptions grpOpts,
+        IrregularNestingSettings grpSettings,
+        CancellationToken cancellationToken)
+    {
+        if (grpParts.Length == 0) return null;
+        ValidatePartsFitSheet(grpParts, grpOpts, grpSettings, cancellationToken);
+
+        NestingOptions packOpts = grpOpts;
+        if (grpSettings.ReserveRightMm > 0 &&
+            grpSettings.ReserveRightMm <= grpOpts.SheetWidthMm - 2 * grpOpts.MarginMm - 100)
+        {
+            packOpts = grpOpts with { SheetWidthMm = grpOpts.SheetWidthMm - grpSettings.ReserveRightMm };
+        }
+
+        static NestingResult WithRealOptions(NestingResult layout, NestingOptions realOpts)
+        {
+            var copy = new NestingResult { Options = realOpts };
+            int idx = 0;
+            foreach (var sheet in layout.Sheets)
+            {
+                if (sheet.Placements.Count == 0) continue;
+                var ns = new NestingSheet { Index = idx };
+                foreach (var p in sheet.Placements) ns.Placements.Add(p with { SheetIndex = idx });
+                copy.Sheets.Add(ns);
+                idx++;
+            }
+            return copy;
+        }
+
+        NestingResult? shelfB = null;
+        NestingResult? bestFb = null;
+        double bestObj = double.PositiveInfinity;
+
+        try
+        {
+            var shelf = ShelfNesting.Place(grpParts, packOpts);
+            var realShelf = ReferenceEquals(packOpts, grpOpts) ? shelf : WithRealOptions(shelf, grpOpts);
+            if (LayoutSafety.ValidateAll(realShelf, out _))
+            {
+                shelfB = realShelf;
+                bestFb = realShelf;
+                bestObj = NestingQuality.Measure(realShelf).Objective;
+            }
+        }
+        catch { /* Try FastRectanglePacker below. */ }
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var maxRects = FastRectanglePacker.Pack(grpParts, packOpts, 16, cancellationToken);
+            var realMr = ReferenceEquals(packOpts, grpOpts) ? maxRects : WithRealOptions(maxRects, grpOpts);
+            if (LayoutSafety.ValidateAll(realMr, out _))
+            {
+                double mrObj = NestingQuality.Measure(realMr).Objective;
+                if (bestFb == null || mrObj + 1e-6 < bestObj)
+                {
+                    bestFb = realMr;
+                    bestObj = mrObj;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* Fall back to OptimizeWithBudget if both fast packers fail. */ }
+
+        if (bestFb == null || bestFb.Sheets.Count == 0)
+            return null;
+
+        double totalArea = grpParts.Sum(p => NestingPolygonGeometry.Build(p, 0, false).MaterialAreaMm2 * p.Quantity);
+        double sheetArea = Math.Max(1.0, grpOpts.SheetWidthMm * grpOpts.SheetHeightMm);
+        double util = Math.Round(totalArea / (bestFb.Sheets.Count * sheetArea) * 100.0, 2);
+        bool improved = shelfB == null || !ReferenceEquals(bestFb, shelfB);
+        bool usedShelf = shelfB != null && ReferenceEquals(bestFb, shelfB);
+        return new IrregularNestingOutcome(bestFb, totalArea, util, 1, improved, usedShelf);
+    }
+
     public static IrregularNestingOutcome Optimize(
         IEnumerable<PartDefinition> parts,NestingOptions options,
         IrregularNestingSettings? settings=null,
         Action<IrregularNestingProgress>? report=null,
         CancellationToken cancellationToken=default,NestingResult? seedLayout=null,
         IReadOnlyList<PairCompositeBuilder.Built>? customPairs=null)
+        => OptimizeWithBudget(parts, options, settings, report, cancellationToken, seedLayout, customPairs, sharedSw: null, sharedDeadlineSec: null);
+
+    private static IrregularNestingOutcome OptimizeWithBudget(
+        IEnumerable<PartDefinition> parts,NestingOptions options,
+        IrregularNestingSettings? settings,
+        Action<IrregularNestingProgress>? report,
+        CancellationToken cancellationToken,NestingResult? seedLayout,
+        IReadOnlyList<PairCompositeBuilder.Built>? customPairs,
+        Stopwatch? sharedSw,double? sharedDeadlineSec)
     {
         settings??=new();
+        bool hasSharedDeadline = sharedSw != null && sharedDeadlineSec.HasValue;
         var partList = parts as IReadOnlyList<PartDefinition> ?? parts.ToList();
         if (customPairs != null && customPairs.Count > 0)
         {
@@ -164,7 +278,9 @@ public static class IrregularNestingOptimizer
                 report(LayoutSafety.ValidateAll(dec, out _) ? p with { PreviewLayout = dec } : p with { PreviewLayout = null });
             };
             var pairedOutcome = OptimizeCore(pairedSources, options, settings, pairedReport,
-                cancellationToken, seedLayout: null, allowAutoPairs: false);
+                cancellationToken, seedLayout: null, allowAutoPairs: false,
+                globalSw: hasSharedDeadline ? sharedSw : null,
+                globalDeadlineSec: hasSharedDeadline ? sharedDeadlineSec : null);
             var decomposed = PairCompositeBuilder.Decompose(pairedOutcome.Layout, customPairs, remap);
             if (!LayoutSafety.ValidateAll(decomposed, out var valErr))
                 throw new InvalidOperationException(valErr);
@@ -179,17 +295,24 @@ public static class IrregularNestingOptimizer
             };
         }
 
-        var totalSw = Stopwatch.StartNew();
-        double softGraceSec = settings.TimeLimitSeconds >= 45
+        var totalSw = sharedSw ?? Stopwatch.StartNew();
+        double groupStartSec = hasSharedDeadline ? totalSw.Elapsed.TotalSeconds : 0.0;
+        double softGraceSec = (!hasSharedDeadline && settings.TimeLimitSeconds >= 45)
             ? Math.Clamp(settings.TimeLimitSeconds * 0.15, 10.0, 15.0)
             : 0.0;
-        double totalLimitSec = Math.Max(2.0, settings.TimeLimitSeconds) + softGraceSec;
+        double totalLimitSec = hasSharedDeadline
+            ? sharedDeadlineSec!.Value
+            : Math.Max(2.0, settings.TimeLimitSeconds) + softGraceSec;
+        double groupBudgetSec = Math.Max(0.0, totalLimitSec - groupStartSec);
         int totalInputCount = partList.Sum(p => p.Quantity);
-        if (totalInputCount <= 60 || settings.ReserveRightMm > 0)
+        if (groupBudgetSec >= 2.0 && (totalInputCount <= 60 || settings.ReserveRightMm > 0))
         {
+            double macroSec = Math.Min(
+                Math.Clamp(groupBudgetSec * 0.06, 0.35, 0.8),
+                Math.Max(0.2, totalLimitSec - totalSw.Elapsed.TotalSeconds - 0.5));
             var macro = MacroNestingEngine.BuildMacroLayout(
                 partList, options,
-                TimeSpan.FromSeconds(Math.Clamp(totalLimitSec * 0.06, 0.35, 0.8)),
+                TimeSpan.FromSeconds(macroSec),
                 cancellationToken);
             if (macro != null && LayoutSafety.ValidateAll(macro, out _))
             {
@@ -203,19 +326,19 @@ public static class IrregularNestingOptimizer
         IrregularNestingOutcome? pairedBestOutcome = null;
         IReadOnlyList<PairCompositeBuilder.Built>? pairedBestList = null;
         IReadOnlyList<PairCompositeBuilder.Built>? selfPairsForPostLock = null;
-        double polishReserve = settings.TimeLimitSeconds >= 8
-            ? Math.Clamp(totalLimitSec * 0.15, 1.2, 4.0)
+        double polishReserve = groupBudgetSec >= 8.0
+            ? Math.Clamp(groupBudgetSec * 0.15, 1.2, 4.0)
             : 0.0;
         bool ranAutoPaired = false;
         Task<(IrregularNestingOutcome? Outcome, IReadOnlyList<PairCompositeBuilder.Built>? Pairs)>? concurrentPairedTask = null;
 
-        if (settings.TimeLimitSeconds >= 4 && (partList.Any(p => p.Quantity >= 2) || (totalInputCount <= 45 && partList.Count >= 2)))
+        if (groupBudgetSec >= 4.0 && (partList.Any(p => p.Quantity >= 2) || (totalInputCount <= 45 && partList.Count >= 2)))
         {
             var pairSearchOptions = (settings.ReserveRightMm > 0 &&
                 settings.ReserveRightMm <= options.SheetWidthMm - 2 * options.MarginMm - 100)
                 ? options with { SheetWidthMm = options.SheetWidthMm - settings.ReserveRightMm }
                 : options;
-            double pairTotalBudgetSec = Math.Clamp(totalLimitSec * 0.10, 0.5, 1.6);
+            double pairTotalBudgetSec = Math.Clamp(groupBudgetSec * 0.10, 0.5, 1.6);
             var autoPairs = new List<PairCompositeBuilder.Built>();
             if (partList.Any(p => p.Quantity >= 2))
             {
@@ -236,7 +359,7 @@ public static class IrregularNestingOptimizer
                 }
                 autoPairs.AddRange(selfPairs);
             }
-            double crossRem = pairTotalBudgetSec - totalSw.Elapsed.TotalSeconds;
+            double crossRem = pairTotalBudgetSec - (totalSw.Elapsed.TotalSeconds - groupStartSec);
             if (crossRem > 0.25 && totalInputCount <= 45 && partList.Count >= 2)
             {
                 autoPairs.AddRange(PairCompositeBuilder.BuildCrossPairs(
@@ -343,10 +466,10 @@ public static class IrregularNestingOptimizer
         if (pairedBestOutcome == null || remSearchSec >= 1.5)
         {
             int stdBudgetSec = ranAutoPaired
-                ? Math.Clamp((int)Math.Floor(Math.Max(2.0, remSearchSec)), 2, Math.Max(2, settings.TimeLimitSeconds))
+                ? Math.Clamp((int)Math.Ceiling(Math.Max(2.0, remSearchSec)), 2, Math.Max(2, settings.TimeLimitSeconds))
                 : Math.Max(2, settings.TimeLimitSeconds - (int)Math.Floor(polishReserve));
             var stdSettings = settings with { TimeLimitSeconds = Math.Max(2, stdBudgetSec) };
-            bool deferPolish = settings.TimeLimitSeconds >= 6;
+            bool deferPolish = groupBudgetSec >= 6.0 || (hasSharedDeadline && remSearchSec < 1.5);
 
             if (stdSettings.ReserveRightMm <= 0)
             {
@@ -360,7 +483,7 @@ public static class IrregularNestingOptimizer
                 var freeSettings = stdSettings with { ReserveRightMm = 0, TimeLimitSeconds = Math.Max(2, (int)Math.Floor(freeBudget)) };
                 var freeRun = OptimizeCore(partList, options, freeSettings, report,
                     cancellationToken, seedLayout, allowAutoPairs: !ranAutoPaired && totalInputCount <= 45, skipPolish: true,
-                    globalSw: totalSw, globalDeadlineSec: totalSw.Elapsed.TotalSeconds + freeBudget);
+                    globalSw: totalSw, globalDeadlineSec: Math.Min(totalLimitSec - polishReserve, totalSw.Elapsed.TotalSeconds + freeBudget));
                 NestingResult? seed = null;
                 if (freeRun.Layout.Sheets.Count == 1 && totalSw.Elapsed.TotalSeconds < totalLimitSec - polishReserve - 0.5)
                     seed = PairSeed.ForConstrained(freeRun.Layout, options,
@@ -521,7 +644,7 @@ public static class IrregularNestingOptimizer
 
         RunRasterRefillPass(0.55, 0.40, 2.4);
 
-        if (settings.TimeLimitSeconds >= 6 || polishReserve > 0)
+        if (groupBudgetSec >= 6.0 || polishReserve > 0)
         {
             double remPolish = Math.Max(0.0, totalLimitSec - totalSw.Elapsed.TotalSeconds);
             double polishCap = chosen.StoppedByPlateau ? Math.Min(1.5, Math.Max(0.8, polishReserve)) : Math.Max(1.0, polishReserve);
@@ -716,10 +839,14 @@ public static class IrregularNestingOptimizer
         double bestScore=EffectiveScore(best);
         double polishReserve=!skipPolish && settings.TimeLimitSeconds>=12
             ?Math.Clamp(settings.TimeLimitSeconds*0.12,1.8,8.0):0.0;
-        double effectiveBudget=globalSw!=null && globalDeadlineSec.HasValue
-            ?Math.Min(settings.TimeLimitSeconds,stopwatch.Elapsed.TotalSeconds+Math.Max(0.5,globalDeadlineSec.Value-globalSw.Elapsed.TotalSeconds))
-            :settings.TimeLimitSeconds;
-        double searchLimit=Math.Max(1.0,effectiveBudget-polishReserve);
+        double globalRemSec = globalSw != null && globalDeadlineSec.HasValue
+            ? Math.Max(0.0, globalDeadlineSec.Value - globalSw.Elapsed.TotalSeconds)
+            : settings.TimeLimitSeconds;
+        double effectiveBudget = globalSw != null && globalDeadlineSec.HasValue
+            ? Math.Min(settings.TimeLimitSeconds, stopwatch.Elapsed.TotalSeconds + globalRemSec)
+            : settings.TimeLimitSeconds;
+        double minSearchFloor = globalSw != null && globalDeadlineSec.HasValue ? 0.20 : 1.0;
+        double searchLimit = Math.Max(minSearchFloor, effectiveBudget - polishReserve);
         double materialImproveEps = Math.Max(1000.0, options.SheetWidthMm * options.SheetHeightMm * 0.005);
         double plateauWindowSec = Math.Clamp(searchLimit * 0.14, 1.4, settings.TimeLimitSeconds >= 45 ? 7.5 : 3.2);
         double lastImproveSec = stopwatch.Elapsed.TotalSeconds;
@@ -768,7 +895,7 @@ public static class IrregularNestingOptimizer
         double nfpTrialReserve=(count<=180 && settings.Trials>=2 && searchLimit>=4.0)
             ?Math.Clamp(searchLimit*(hasConcaveOrHollow?0.22:0.12),1.5,14.0)
             :0.0;
-        double preNfpLimit=Math.Max(1.0,searchLimit-nfpTrialReserve);
+        double preNfpLimit=Math.Max(minSearchFloor,searchLimit-nfpTrialReserve);
         var sharedNfpCache=new ConcurrentDictionary<(NestingShape,NestingShape,long),NestPoint[]>();
 
         try
@@ -782,7 +909,7 @@ public static class IrregularNestingOptimizer
         {
             double sbsCap = count > 80 && preNfpLimit >= 16.0 ? 7.5 : (count > 80 && preNfpLimit >= 8.0 ? 4.5 : 3.2);
             double sbsBudgetSec = Math.Clamp(preNfpLimit * 0.38, 1.0, sbsCap);
-            sbsBudgetSec = Math.Min(sbsBudgetSec, Math.Max(0.5, preNfpLimit - stopwatch.Elapsed.TotalSeconds - 0.25));
+            sbsBudgetSec = Math.Min(sbsBudgetSec, Math.Max(0.20, preNfpLimit - stopwatch.Elapsed.TotalSeconds - 0.15));
             double sheetArea = options.SheetWidthMm * options.SheetHeightMm;
             var (sbsLayout, sbsRan) = RasterBitmaskPacker.PackSheetBySheet(
                 sources, options, settings.RotationStepDegrees,
@@ -815,6 +942,7 @@ public static class IrregularNestingOptimizer
             double rasterBudgetSec = rasterLayout == null
                 ? Math.Clamp(preNfpLimit * 0.38, 0.8, count <= 24 ? 1.4 : 3.5)
                 : Math.Clamp((preNfpLimit - stopwatch.Elapsed.TotalSeconds) * 0.22, 0.8, 2.2);
+            rasterBudgetSec = Math.Min(rasterBudgetSec, Math.Max(0.20, preNfpLimit - stopwatch.Elapsed.TotalSeconds - 0.15));
             int coarseTrials = Math.Clamp(settings.Trials * 3, 12, count > 80 ? 18 : 22);
             int fineTrials = count > 24 && rasterLayout == null ? 6 : 0;
             var (msLayout, msRan) = RasterBitmaskPacker.PackPortfolio(
