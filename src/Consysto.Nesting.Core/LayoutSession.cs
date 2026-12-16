@@ -56,6 +56,20 @@ public sealed class LayoutSession
         Record(kind,description,placementIds??Array.Empty<Guid>(),before,accepted,note);
     }
 
+    public void AdoptPartsAndLayout(IReadOnlyList<PartDefinition> updatedParts,NestingResult layout,
+        string kind,string description,bool accepted=true,string? note=null,
+        IReadOnlyCollection<Guid>? placementIds=null)
+    {
+        ArgumentNullException.ThrowIfNull(updatedParts);
+        ArgumentNullException.ThrowIfNull(layout);
+        if(updatedParts.Count!=LayerMaps.Count)
+            throw new ArgumentException("Количество деталей должно совпадать со списком карт слоёв.",nameof(updatedParts));
+        var before=Stamp();
+        Parts.Clear();Parts.AddRange(updatedParts);
+        Layout=layout;
+        Record(kind,description,placementIds??Array.Empty<Guid>(),before,accepted,note);
+    }
+
     /// <summary>Drops the layout (import, quantity or sheet-parameter change).
     /// Source parts are kept.</summary>
     public void ClearLayout(string kind,string description)
@@ -132,6 +146,187 @@ public sealed class LayoutSession
                 $"({changedParts} из {Parts.Count})",
                 Array.Empty<Guid>(),before);
         return changedParts;
+    }
+
+    public (bool Changed, bool LayoutCleared) UpdatePart(int partIndex,int? quantity=null,
+        string? material=null,double? thicknessMm=null,bool? allowAutoMirror=null,int? bendCount=null)
+    {
+        if(partIndex<0||partIndex>=Parts.Count)
+            throw new ArgumentOutOfRangeException(nameof(partIndex),"Индекс детали вне диапазона.");
+        if(quantity.HasValue&&(quantity.Value<1||quantity.Value>10000))
+            throw new ArgumentOutOfRangeException(nameof(quantity),"Количество детали должно быть от 1 до 10000.");
+        if(thicknessMm.HasValue&&(!double.IsFinite(thicknessMm.Value)||thicknessMm.Value<0))
+            throw new ArgumentOutOfRangeException(nameof(thicknessMm),"Толщина должна быть неотрицательной.");
+        if(bendCount.HasValue&&(bendCount.Value<0||bendCount.Value>1000))
+            throw new ArgumentOutOfRangeException(nameof(bendCount),"Число гибов должно быть от 0 до 1000.");
+
+        var current=Parts[partIndex];
+        int nextQty=quantity??current.Quantity;
+        string nextMat=material!=null
+            ?(string.IsNullOrWhiteSpace(material)?"Не указан":material.Trim())
+            :current.Material;
+        double nextThick=thicknessMm.HasValue?Math.Round(thicknessMm.Value,3):current.ThicknessMm;
+        bool nextMirror=allowAutoMirror??current.AllowAutoMirror;
+        int nextBends=bendCount??current.BendCount;
+
+        if(nextQty==current.Quantity&&
+           string.Equals(nextMat,current.Material,StringComparison.Ordinal)&&
+           Math.Abs(nextThick-current.ThicknessMm)<=1e-6&&
+           nextMirror==current.AllowAutoMirror&&
+           nextBends==current.BendCount)
+            return (false,false);
+
+        var before=Stamp();
+        var updated=current with
+        {
+            Quantity=nextQty,
+            Material=nextMat,
+            ThicknessMm=nextThick,
+            AllowAutoMirror=nextMirror,
+            BendCount=nextBends
+        };
+        Parts[partIndex]=updated;
+        bool layoutCleared=false;
+        if(nextQty!=current.Quantity&&Layout!=null)
+        {
+            Layout=null;
+            layoutCleared=true;
+        }
+        else
+        {
+            ReplacePartReferences(current,updated);
+        }
+        Record("part-update",$"Обновлена деталь «{updated.Name}»",Array.Empty<Guid>(),before);
+        return (true,layoutCleared);
+    }
+
+    public (int ChangedParts, bool LayoutCleared) UpdateAllParts(int? quantity=null,
+        string? material=null,double? thicknessMm=null,bool? allowAutoMirror=null,int? bendCount=null)
+    {
+        if(quantity.HasValue&&(quantity.Value<1||quantity.Value>10000))
+            throw new ArgumentOutOfRangeException(nameof(quantity),"Количество детали должно быть от 1 до 10000.");
+        if(thicknessMm.HasValue&&(!double.IsFinite(thicknessMm.Value)||thicknessMm.Value<0))
+            throw new ArgumentOutOfRangeException(nameof(thicknessMm),"Толщина должна быть неотрицательной.");
+        if(bendCount.HasValue&&(bendCount.Value<0||bendCount.Value>1000))
+            throw new ArgumentOutOfRangeException(nameof(bendCount),"Число гибов должно быть от 0 до 1000.");
+
+        var before=Stamp();
+        int changed=0;
+        bool qtyChanged=false;
+        for(int i=0;i<Parts.Count;i++)
+        {
+            var current=Parts[i];
+            int nextQty=quantity??current.Quantity;
+            string nextMat=material!=null
+                ?(string.IsNullOrWhiteSpace(material)?"Не указан":material.Trim())
+                :current.Material;
+            double nextThick=thicknessMm.HasValue?Math.Round(thicknessMm.Value,3):current.ThicknessMm;
+            bool nextMirror=allowAutoMirror??current.AllowAutoMirror;
+            int nextBends=bendCount??current.BendCount;
+
+            if(nextQty==current.Quantity&&
+               string.Equals(nextMat,current.Material,StringComparison.Ordinal)&&
+               Math.Abs(nextThick-current.ThicknessMm)<=1e-6&&
+               nextMirror==current.AllowAutoMirror&&
+               nextBends==current.BendCount)
+                continue;
+
+            var updated=current with
+            {
+                Quantity=nextQty,
+                Material=nextMat,
+                ThicknessMm=nextThick,
+                AllowAutoMirror=nextMirror,
+                BendCount=nextBends
+            };
+            Parts[i]=updated;
+            changed++;
+            if(nextQty!=current.Quantity)qtyChanged=true;
+            else if(Layout!=null)ReplacePartReferences(current,updated);
+        }
+        bool layoutCleared=false;
+        if(qtyChanged&&Layout!=null)
+        {
+            Layout=null;
+            layoutCleared=true;
+        }
+        if(changed>0)
+            Record("part-update",$"Обновлены параметры деталей ({changed} из {Parts.Count})",
+                Array.Empty<Guid>(),before);
+        return (changed,layoutCleared);
+    }
+
+    public int RemoveParts(IReadOnlyCollection<int> partIndices)
+    {
+        if(partIndices==null||partIndices.Count==0)return 0;
+        var distinct=partIndices.Distinct().OrderDescending().ToArray();
+        foreach(int idx in distinct)
+            if(idx<0||idx>=Parts.Count)
+                throw new ArgumentOutOfRangeException(nameof(partIndices),$"Индекс детали {idx} вне диапазона.");
+
+        var before=Stamp();
+        foreach(int idx in distinct)
+        {
+            Parts.RemoveAt(idx);
+            if(idx<LayerMaps.Count)LayerMaps.RemoveAt(idx);
+        }
+        if(Layout!=null)Layout=null;
+        Record("parts-remove",$"Удалено деталей: {distinct.Length}",Array.Empty<Guid>(),before);
+        return distinct.Length;
+    }
+
+    public (int Added, int Merged) AppendParts(IReadOnlyList<PartDefinition> newParts,
+        IReadOnlyList<Dictionary<string,LayerOperation>> newMaps,bool mergeIdentical,string description)
+    {
+        ArgumentNullException.ThrowIfNull(newParts);
+        ArgumentNullException.ThrowIfNull(newMaps);
+        if(newParts.Count!=newMaps.Count)
+            throw new ArgumentException("Число деталей и карт слоёв должно совпадать.");
+        if(newParts.Count==0)return (0,0);
+
+        var before=Stamp();
+        int added=0,merged=0;
+        for(int i=0;i<newParts.Count;i++)
+        {
+            var candidate=newParts[i];
+            var map=newMaps[i];
+            int matchIdx=mergeIdentical?FindSimilarPartIndex(candidate):-1;
+            if(matchIdx>=0)
+            {
+                var existing=Parts[matchIdx];
+                Parts[matchIdx]=existing with{Quantity=existing.Quantity+candidate.Quantity};
+                merged++;
+            }
+            else
+            {
+                Parts.Add(candidate);
+                LayerMaps.Add(map);
+                added++;
+            }
+        }
+        if(added>0||merged>0)
+        {
+            if(Layout!=null)Layout=null;
+            Record("import",description,Array.Empty<Guid>(),before);
+        }
+        return (added,merged);
+    }
+
+    private int FindSimilarPartIndex(PartDefinition candidate)
+    {
+        for(int i=0;i<Parts.Count;i++)
+        {
+            var p=Parts[i];
+            if(!string.Equals(p.Material,candidate.Material,StringComparison.OrdinalIgnoreCase))continue;
+            if(Math.Abs(p.ThicknessMm-candidate.ThicknessMm)>0.01)continue;
+            if(Math.Abs(p.Bounds.Width-candidate.Bounds.Width)>0.05)continue;
+            if(Math.Abs(p.Bounds.Height-candidate.Bounds.Height)>0.05)continue;
+            if(p.Geometry.Elements.Count!=candidate.Geometry.Elements.Count)continue;
+            if(string.Equals(p.Name,candidate.Name,StringComparison.OrdinalIgnoreCase)||
+               string.Equals(p.SourcePath,candidate.SourcePath,StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return -1;
     }
 
     private int ReplacePartReferences(PartDefinition current,PartDefinition updated)

@@ -44,21 +44,26 @@ public static class IrregularNestingOptimizer
         IrregularNestingSettings? settings = null,
         Action<IrregularNestingProgress>? report = null,
         CancellationToken cancellationToken = default, NestingResult? seedLayout = null,
-        IReadOnlyList<PairCompositeBuilder.Built>? customPairs = null)
+        IReadOnlyList<PairCompositeBuilder.Built>? customPairs = null,
+        Func<string, double, NestingOptions>? optionsForGroup = null,
+        Func<string, double, IrregularNestingSettings>? settingsForGroup = null)
     {
         settings ??= new();
         var all = parts as IReadOnlyList<PartDefinition> ?? parts.ToList();
         var groups = all.GroupBy(p => (Mat: p.Material.Trim().ToUpperInvariant(), Thk: Math.Round(p.ThicknessMm, 3))).ToArray();
         if (groups.Length <= 1)
         {
-            var single = Optimize(all, options, settings, report, cancellationToken, seedLayout, customPairs);
-            if (all.Count > 0)
+            var rep = all.Count > 0 ? all[0] : null;
+            var singleOpts = rep != null ? (optionsForGroup?.Invoke(rep.Material, rep.ThicknessMm) ?? options) : options;
+            var singleSettings = rep != null ? (settingsForGroup?.Invoke(rep.Material, rep.ThicknessMm) ?? settings) : settings;
+            var single = Optimize(all, singleOpts, singleSettings, report, cancellationToken, seedLayout, customPairs);
+            if (rep != null)
             {
-                var rep = all[0];
                 foreach (var sh in single.Layout.Sheets)
                 {
                     sh.ThicknessMm = Math.Round(rep.ThicknessMm, 3);
                     sh.Material = rep.Material;
+                    sh.Options = singleOpts;
                 }
             }
             return single;
@@ -66,6 +71,7 @@ public static class IrregularNestingOptimizer
 
         int totalQty = Math.Max(1, all.Sum(p => p.Quantity));
         int totalBudget = settings.TimeLimitSeconds;
+        NestingOptions? firstGroupOpts = null;
         var combined = new NestingResult { Options = options };
         var ordered = groups.OrderBy(g => g.Key.Thk).ThenBy(g => g.Key.Mat).ToArray();
         int totalAttempts = 0;
@@ -80,16 +86,21 @@ public static class IrregularNestingOptimizer
             gi++;
             var grpParts = grp.ToArray();
             var rep = grpParts[0];
+            var grpOpts = optionsForGroup?.Invoke(rep.Material, rep.ThicknessMm) ?? options;
+            firstGroupOpts ??= grpOpts;
+            var baseGrpSettings = settingsForGroup?.Invoke(rep.Material, rep.ThicknessMm) ?? settings;
             int grpQty = Math.Max(1, grpParts.Sum(p => p.Quantity));
-            int grpSeconds = Math.Clamp((int)Math.Round(totalBudget * (grpQty / (double)totalQty)), 3, totalBudget);
-            var grpSettings = settings with { TimeLimitSeconds = grpSeconds };
+            int safeBudget = Math.Max(1, totalBudget);
+            int minGrpSec = Math.Min(3, safeBudget);
+            int grpSeconds = Math.Clamp((int)Math.Round(safeBudget * (grpQty / (double)totalQty)), minGrpSec, safeBudget);
+            var grpSettings = baseGrpSettings with { TimeLimitSeconds = grpSeconds };
             string grpLabel = rep.ThicknessMm > 0
                 ? $"{rep.Material} {rep.ThicknessMm:0.##} мм"
                 : rep.Material;
 
             var grpOutcome = Optimize(
                 grpParts,
-                options,
+                grpOpts,
                 grpSettings,
                 p => report?.Invoke(p with { Message = $"[{gi}/{ordered.Length} · {grpLabel}] {p.Message}", PreviewLayout = null }),
                 cancellationToken,
@@ -110,7 +121,8 @@ public static class IrregularNestingOptimizer
                 {
                     Index = idx,
                     ThicknessMm = Math.Round(rep.ThicknessMm, 3),
-                    Material = rep.Material
+                    Material = rep.Material,
+                    Options = grpOpts
                 };
                 foreach (var pl in sh.Placements)
                     copy.Placements.Add(pl with { SheetIndex = idx });
@@ -118,8 +130,14 @@ public static class IrregularNestingOptimizer
                 combined.Sheets.Add(copy);
             }
         }
-        double util = combined.Sheets.Count > 0
-            ? Math.Round(totalMatArea / (combined.Sheets.Count * options.SheetWidthMm * options.SheetHeightMm) * 100.0, 2)
+        if (firstGroupOpts != null) combined.Options = firstGroupOpts;
+        double totalSheetArea = combined.Sheets.Sum(s =>
+        {
+            var so = combined.OptionsFor(s);
+            return so.SheetWidthMm * so.SheetHeightMm;
+        });
+        double util = totalSheetArea > 0
+            ? Math.Round(totalMatArea / totalSheetArea * 100.0, 2)
             : 0;
         return new IrregularNestingOutcome(combined, totalMatArea, util, totalAttempts, anyImproved, anyFallback)
         {
@@ -590,6 +608,7 @@ public static class IrregularNestingOptimizer
         }
         var stopwatch=Stopwatch.StartNew();
         var sources=parts.ToArray();
+        ValidatePartsFitSheet(sources, realOptions, settings, cancellationToken);
         // Pair composites: cavity host + occupant as ONE virtual part, so the
         // contact/NFP search places the pair with the cavity mouth accessible
         // by construction. Decomposed back into two placements at the end.
@@ -638,6 +657,18 @@ public static class IrregularNestingOptimizer
             return Enumerable.Range(1,p.Quantity).Select(i=>new Instance(p,i,baseShape.MaterialAreaMm2,cavArea));
         }).ToArray();
         double totalArea=instances.Sum(i=>i.Area);
+        string? lastFailPart = null;
+        string? lastFailReason = null;
+        var failGate = new object();
+        void RecordFailure(string? partName, string reason)
+        {
+            if (string.IsNullOrWhiteSpace(reason)) return;
+            lock (failGate)
+            {
+                lastFailPart ??= partName;
+                lastFailReason ??= reason;
+            }
+        }
         // Compute Shelf + MaxRects fallback in the background so RasterBitmaskPacker starts immediately.
         var baselineTask = Task.Run(() =>
         {
@@ -646,20 +677,24 @@ public static class IrregularNestingOptimizer
             try
             {
                 var shelf = ShelfNesting.Place(sources, options);
-                if (LayoutSafety.ValidateAll(shelf, out _)) { shelfB = shelf; bestFb = shelf; }
+                if (LayoutSafety.ValidateAll(shelf, out var shelfReason)) { shelfB = shelf; bestFb = shelf; }
+                else RecordFailure(null, shelfReason);
             }
-            catch { /* Rotated parts may still fit the sheet. */ }
+            catch (Exception ex) { RecordFailure(null, ex.Message); }
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int mrAttempts = count > 45 ? 24 : 96;
                 var maxRects = FastRectanglePacker.Pack(sources, options, mrAttempts, cancellationToken);
-                if (LayoutSafety.ValidateAll(maxRects, out _) &&
-                    (bestFb == null || Score(maxRects) + 1e-6 < Score(bestFb)))
-                    bestFb = maxRects;
+                if (LayoutSafety.ValidateAll(maxRects, out var mrReason))
+                {
+                    if (bestFb == null || Score(maxRects) + 1e-6 < Score(bestFb))
+                        bestFb = maxRects;
+                }
+                else RecordFailure(null, mrReason);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch { /* Leave NFP/raster to handle irregular or oversized-before-rotation packing. */ }
+            catch (Exception ex) { RecordFailure(null, ex.Message); }
             return (ShelfBaseline: shelfB, Fallback: bestFb);
         }, cancellationToken);
 
@@ -844,7 +879,7 @@ public static class IrregularNestingOptimizer
                 rotationStep:settings.RotationStepDegrees,
                 report:msg=>report?.Invoke(new IrregularNestingProgress(
                     0,0,best?.Sheets.Count??0,
-                    totalArea/(Math.Max(1,best?.Sheets.Count??1)*options.SheetWidthMm*options.SheetHeightMm)*100,
+                    best!=null?totalArea/(Math.Max(1,best.Sheets.Count)*options.SheetWidthMm*options.SheetHeightMm)*100:0,
                     msg)),
                 cancellationToken:cancellationToken);
             int prevSkelSh = best?.Sheets.Count ?? int.MaxValue;
@@ -1307,8 +1342,8 @@ public static class IrregularNestingOptimizer
         if(shouldRunMultiStart && trialCount>=2 && stopwatch.Elapsed.TotalSeconds<searchLimit)
         {
             report?.Invoke(new IrregularNestingProgress(attempt,trialCount,
-                best?.Sheets.Count??1,Math.Round(totalArea/(Math.Max(1,best?.Sheets.Count??1)*
-                options.SheetWidthMm*options.SheetHeightMm)*100,2),
+                best?.Sheets.Count??0,
+                best!=null?Math.Round(totalArea/(Math.Max(1,best.Sheets.Count)*options.SheetWidthMm*options.SheetHeightMm)*100,2):0,
                 CoreLoc.T($"Multi-Start NFP: проверка {trialCount} контурных стратегий...",$"Multi-Start NFP: testing {trialCount} contour strategies...")));
             var trialResults=new NestingResult?[trialCount];
             int dop=Math.Clamp(Environment.ProcessorCount-1,1,Math.Min(4,trialCount));
@@ -1317,9 +1352,14 @@ public static class IrregularNestingOptimizer
                 if(stopwatch.Elapsed.TotalSeconds>=searchLimit && (Volatile.Read(ref attempt)>0 || best!=null))return;
                 Interlocked.Increment(ref attempt);
                 var (ordered, trialAngles) = multiStartTrials[trial];
-                var tl=TryLayout(ordered,GetShape,trialAngles,options,settings,stopwatch,cancellationToken,searchLimit,sharedNfpCache);
-                if(tl!=null && LayoutSafety.ValidateAll(tl,out _))
-                    trialResults[trial]=tl;
+                var tl=TryLayout(ordered,GetShape,trialAngles,options,settings,stopwatch,cancellationToken,searchLimit,sharedNfpCache,onFailure:RecordFailure);
+                if(tl!=null)
+                {
+                    if(LayoutSafety.ValidateAll(tl,out var valReason))
+                        trialResults[trial]=tl;
+                    else
+                        RecordFailure(null, valReason);
+                }
             });
             for(int t=0;t<trialCount;t++)
             {
@@ -1345,15 +1385,22 @@ public static class IrregularNestingOptimizer
                 attempt++;
                 var (ordered, trialAngles) = multiStartTrials[trial];
                 var trialLayout=TryLayout(ordered,GetShape,trialAngles,options,settings,
-                    stopwatch,cancellationToken,searchLimit,sharedNfpCache);
+                    stopwatch,cancellationToken,searchLimit,sharedNfpCache,onFailure:RecordFailure);
                 if(Environment.GetEnvironmentVariable("CONSYSTO_NEST_DIAG")=="1")
                     Console.Error.WriteLine($"[nest] trial={trial} result={(trialLayout==null?"NULL":trialLayout.Sheets.Count+" sheets score "+Score(trialLayout).ToString("0.0"))} best={bestScore:0.0}");
-                if(trialLayout!=null&&LayoutSafety.ValidateAll(trialLayout,out _))
+                if(trialLayout!=null)
                 {
-                    if(best==null || trialLayout.Sheets.Count<best.Sheets.Count ||
-                       (trialLayout.Sheets.Count==best.Sheets.Count && EffectiveScore(trialLayout)+1e-6<bestScore))
+                    if(LayoutSafety.ValidateAll(trialLayout,out var valReason))
                     {
-                        best=trialLayout;bestScore=EffectiveScore(trialLayout);
+                        if(best==null || trialLayout.Sheets.Count<best.Sheets.Count ||
+                           (trialLayout.Sheets.Count==best.Sheets.Count && EffectiveScore(trialLayout)+1e-6<bestScore))
+                        {
+                            best=trialLayout;bestScore=EffectiveScore(trialLayout);
+                        }
+                    }
+                    else
+                    {
+                        RecordFailure(null, valReason);
                     }
                 }
                 if(best!=null)
@@ -1379,8 +1426,18 @@ public static class IrregularNestingOptimizer
             }
             throw;
         }
-        if(best==null)throw new InvalidOperationException(
-            CoreLoc.T("Не найдена безопасная раскладка. Возможны слишком большие детали или ограничения углов.","No safe layout found. Parts may be too large or rotation constraints too strict."));
+        if(best==null)
+        {
+            double uw = Math.Max(0, realOptions.SheetWidthMm - 2 * realOptions.MarginMm);
+            double uh = Math.Max(0, realOptions.SheetHeightMm - 2 * realOptions.MarginMm);
+            string detail = !string.IsNullOrWhiteSpace(lastFailReason)
+                ? "\n\n" + CoreLoc.T("Причина: ", "Reason: ") + lastFailReason
+                : "";
+            throw new InvalidOperationException(
+                CoreLoc.T(
+                    $"Не найдена безопасная раскладка для листа {realOptions.SheetWidthMm:0.#}×{realOptions.SheetHeightMm:0.#} мм (рабочая зона {uw:0.#}×{uh:0.#} мм, шаг угла {settings.RotationStepDegrees}°).{detail}",
+                    $"No safe layout found for sheet {realOptions.SheetWidthMm:0.#}×{realOptions.SheetHeightMm:0.#} mm (usable area {uw:0.#}×{uh:0.#} mm, rotation step {settings.RotationStepDegrees}°).{detail}"));
+        }
         cancellationToken.ThrowIfCancellationRequested();
         var decomposed=PairCompositeBuilder.Decompose(
             WithOptions(best,options),pairs);
@@ -1642,7 +1699,8 @@ public static class IrregularNestingOptimizer
         double[] angles,NestingOptions options,IrregularNestingSettings settings,
         Stopwatch stopwatch,CancellationToken token,double? deadlineSeconds=null,
         ConcurrentDictionary<(NestingShape,NestingShape,long),NestPoint[]>? sharedNfpCache=null,
-        Dictionary<PartDefinition,Dictionary<int,(double Angle,bool Mirrored)>>? preferredOrientations=null)
+        Dictionary<PartDefinition,Dictionary<int,(double Angle,bool Mirrored)>>? preferredOrientations=null,
+        Action<string?,string>? onFailure=null)
     {
         double deadline=deadlineSeconds??settings.TimeLimitSeconds;
         var result=new NestingResult{Options=options};
@@ -1657,6 +1715,9 @@ public static class IrregularNestingOptimizer
             var item=queue[0];queue.RemoveAt(0);
             if(stopwatch.Elapsed.TotalSeconds>=deadline && result.TotalCount>0)
             {
+                onFailure?.Invoke(item.Part.Name, CoreLoc.T(
+                    $"истёк лимит времени ({settings.TimeLimitSeconds} с) на детали «{item.Part.Name}» (размещено {result.TotalCount} из {sequence.Length})",
+                    $"time limit ({settings.TimeLimitSeconds} s) exceeded at part \"{item.Part.Name}\" (placed {result.TotalCount} of {sequence.Length})"));
                 if(Environment.GetEnvironmentVariable("CONSYSTO_NEST_DIAG")=="1")
                     Console.Error.WriteLine($"[nest] NULL timeout at {item.Part.Name} " +
                         $"(placed {result.TotalCount}, queue {queue.Count})");
@@ -1883,6 +1944,9 @@ public static class IrregularNestingOptimizer
                 if(existing.Count==0)
                 {
                     result.Sheets.RemoveAt(sheetIndex);placed.RemoveAt(sheetIndex);
+                    onFailure?.Invoke(item.Part.Name, CoreLoc.T(
+                        $"не удалось разместить деталь «{item.Part.Name}» ({item.Part.Bounds.Width:0.#} × {item.Part.Bounds.Height:0.#} мм) на пустом листе {options.SheetWidthMm:0.#}×{options.SheetHeightMm:0.#} мм",
+                        $"failed to place part \"{item.Part.Name}\" ({item.Part.Bounds.Width:0.#} × {item.Part.Bounds.Height:0.#} mm) on empty sheet {options.SheetWidthMm:0.#}×{options.SheetHeightMm:0.#} mm"));
                     if(Environment.GetEnvironmentVariable("CONSYSTO_NEST_DIAG")=="1")
                         Console.Error.WriteLine($"[nest] NULL at part {item.Part.Name} " +
                             $"#{item.InstanceIndex} (sheet {sheetIndex} empty)");
@@ -2631,6 +2695,151 @@ public static class IrregularNestingOptimizer
         var result=new T[limit];
         for(int i=0;i<limit;i++)result[i]=list[(int)((long)i*list.Count/limit)];
         return result;
+    }
+
+    private static void ValidatePartsFitSheet(
+        IReadOnlyList<PartDefinition> parts,
+        NestingOptions options,
+        IrregularNestingSettings settings,
+        CancellationToken cancellationToken)
+    {
+        if (parts.Count == 0) return;
+        double usableW = options.SheetWidthMm - 2.0 * options.MarginMm;
+        double usableH = options.SheetHeightMm - 2.0 * options.MarginMm;
+        if (usableW <= 0 || usableH <= 0)
+        {
+            throw new InvalidOperationException(CoreLoc.T(
+                $"Лист {options.SheetWidthMm:0.#}×{options.SheetHeightMm:0.#} мм и отступ {options.MarginMm:0.#} мм оставляют недопустимую рабочую зону ({usableW:0.#}×{usableH:0.#} мм). Увеличьте размер листа или уменьшите отступ.",
+                $"Sheet {options.SheetWidthMm:0.#}×{options.SheetHeightMm:0.#} mm with margin {options.MarginMm:0.#} mm leaves an invalid usable area ({usableW:0.#}×{usableH:0.#} mm). Increase sheet size or reduce margin."));
+        }
+
+        int step = Math.Clamp(settings.RotationStepDegrees, 1, 180);
+        int probeStep = step >= 90 ? 90 : (step == 1 ? 5 : step);
+        var probeAngles = Enumerable.Range(0, 360 / probeStep).Select(i => (double)(i * probeStep)).ToArray();
+
+        var failures = new List<string>();
+        bool anyAngleHint = false;
+
+        for (int i = 0; i < parts.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var p = parts[i];
+            Bounds2D baseBounds;
+            try
+            {
+                baseBounds = NestingPolygonGeometry.Build(p, 0, false).Bounds;
+            }
+            catch (Exception ex)
+            {
+                failures.Add(CoreLoc.T(
+                    $"• № {i + 1} «{p.Name}»: ошибка геометрии контура ({ex.Message})",
+                    $"• #{i + 1} \"{p.Name}\": contour geometry error ({ex.Message})"));
+                continue;
+            }
+
+            double? fitAngle = null;
+            double bestExcess = double.PositiveInfinity;
+            double bestW = baseBounds.Width, bestH = baseBounds.Height;
+
+            void ProbeAngles(IEnumerable<double> angleSet)
+            {
+                foreach (double deg in angleSet)
+                {
+                    var b = deg == 0 ? baseBounds : NestingPolygonGeometry.Build(p, deg, false).Bounds;
+                    double exX = b.Width - usableW;
+                    double exY = b.Height - usableH;
+                    if (exX <= 1e-6 && exY <= 1e-6)
+                    {
+                        fitAngle = deg;
+                        return;
+                    }
+                    double excess = Math.Max(exX, exY);
+                    if (excess < bestExcess)
+                    {
+                        bestExcess = excess;
+                        bestW = b.Width;
+                        bestH = b.Height;
+                    }
+                }
+            }
+
+            ProbeAngles(probeAngles);
+            if (!fitAngle.HasValue && step == 1)
+            {
+                var oneDegAngles = Enumerable.Range(0, 360).Where(a => a % 5 != 0).Select(a => (double)a);
+                ProbeAngles(oneDegAngles);
+            }
+
+            if (!fitAngle.HasValue)
+            {
+                string angleNote = "";
+                if (step > 15)
+                {
+                    for (int deg = 15; deg < 180; deg += 15)
+                    {
+                        if (deg % step == 0) continue;
+                        var fb = NestingPolygonGeometry.Build(p, deg, false).Bounds;
+                        if (fb.Width <= usableW + 1e-6 && fb.Height <= usableH + 1e-6)
+                        {
+                            anyAngleHint = true;
+                            angleNote = CoreLoc.T(
+                                $" (при шаге 15° под {deg}° помещается: {fb.Width:0.#}×{fb.Height:0.#} мм)",
+                                $" (fits at {deg}° with 15° step: {fb.Width:0.#}×{fb.Height:0.#} mm)");
+                            break;
+                        }
+                    }
+                }
+                string sizeStr = Math.Abs(bestW - baseBounds.Width) > 0.2 || Math.Abs(bestH - baseBounds.Height) > 0.2
+                    ? $"{baseBounds.Width:0.#}×{baseBounds.Height:0.#} мм, мин. при шаге {step}°: {bestW:0.#}×{bestH:0.#} мм"
+                    : $"{baseBounds.Width:0.#}×{baseBounds.Height:0.#} мм";
+                string sizeStrEn = Math.Abs(bestW - baseBounds.Width) > 0.2 || Math.Abs(bestH - baseBounds.Height) > 0.2
+                    ? $"{baseBounds.Width:0.#}×{baseBounds.Height:0.#} mm, min at {step}° step: {bestW:0.#}×{bestH:0.#} mm"
+                    : $"{baseBounds.Width:0.#}×{baseBounds.Height:0.#} mm";
+
+                failures.Add(CoreLoc.T(
+                    $"• № {i + 1} «{p.Name}» ({sizeStr}) не помещается в рабочую зону {usableW:0.#}×{usableH:0.#} мм{angleNote}",
+                    $"• #{i + 1} \"{p.Name}\" ({sizeStrEn}) exceeds usable sheet area {usableW:0.#}×{usableH:0.#} mm{angleNote}"));
+                continue;
+            }
+
+            // Single-part safety check (catches overly complex contours or unsupported geometry right away)
+            var singleCheck = new NestingResult { Options = options };
+            var sh = new NestingSheet { Index = 0 };
+            sh.Placements.Add(new NestingPlacement(p, 1, options.MarginMm, options.MarginMm, 0, fitAngle.Value, false));
+            singleCheck.Sheets.Add(sh);
+            if (!LayoutSafety.Validate(singleCheck, 0, out var safetyReason))
+            {
+                failures.Add(CoreLoc.T(
+                    $"• № {i + 1} «{p.Name}»: {safetyReason}",
+                    $"• #{i + 1} \"{p.Name}\": {safetyReason}"));
+            }
+        }
+
+        if (failures.Count == 0) return;
+
+        var rep = parts[0];
+        string groupInfoRu = !string.IsNullOrWhiteSpace(rep.Material) && rep.ThicknessMm > 0
+            ? $" ({rep.Material} {rep.ThicknessMm:0.#} мм)"
+            : "";
+        string groupInfoEn = !string.IsNullOrWhiteSpace(rep.Material) && rep.ThicknessMm > 0
+            ? $" ({rep.Material} {rep.ThicknessMm:0.#} mm)"
+            : "";
+
+        var shown = failures.Take(8).ToList();
+        if (failures.Count > 8)
+            shown.Add(CoreLoc.T($"… и ещё {failures.Count - 8} дет.", $"… and {failures.Count - 8} more part(s)"));
+
+        string hint = anyAngleHint
+            ? CoreLoc.T(
+                "Увеличьте размер листа, уменьшите отступ или выберите меньший шаг угла поворота (например, 15° или «Любой»).",
+                "Increase sheet size, reduce margin, or choose a finer rotation step (e.g. 15° or Any).")
+            : CoreLoc.T(
+                "Увеличьте размер листа или уменьшите отступ от края (для этой группы в «Заготовках»).",
+                "Increase sheet size or reduce edge margin (in the Stock tab for this group).");
+
+        throw new InvalidOperationException(CoreLoc.T(
+            $"Невозможно выполнить раскладку на листе {options.SheetWidthMm:0.#}×{options.SheetHeightMm:0.#} мм{groupInfoRu} (отступ {options.MarginMm:0.#} мм, шаг угла {step}°):\n\n{string.Join("\n", shown)}\n\n{hint}",
+            $"Cannot nest on sheet {options.SheetWidthMm:0.#}×{options.SheetHeightMm:0.#} mm{groupInfoEn} (margin {options.MarginMm:0.#} mm, rotation step {step}°):\n\n{string.Join("\n", shown)}\n\n{hint}"));
     }
 }
 

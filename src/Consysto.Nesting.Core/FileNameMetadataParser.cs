@@ -78,7 +78,11 @@ public static class FileNameMetadataParser
         new("{name}({qty})",
             "Имя детали и количество в круглых скобках в конце",
             "Part name with trailing qty in parentheses",
-            "Шайба(25).dxf")
+            "Шайба(25).dxf"),
+        new("({thk}){name}({bends}g{bendlen})_{qty}",
+            "Толщина в скобках, имя, гибы (длина опционально) и кол-во через _",
+            "Leading thickness in parens, name, bends (optional bendlen) and _qty",
+            "(3)ST-DVO-1955.004(1g0,5)_1.dxf")
     };
 
     public static IReadOnlyList<string> DefaultTemplates { get; } =
@@ -86,31 +90,47 @@ public static class FileNameMetadataParser
 
     private static readonly (Regex Pattern, string CanonicalMaterial)[] MaterialPatterns =
     {
-        (new Regex(@"(?<![\p{L}\d])(?:AISI\s*304|AISI\s*316|AISI\s*430|AISI\s*201|AISI\s*310|AISI\s*321|SS\s*304|12[ХX]18[НH]10[ТT]|08[ХX]18[НH]10|Нержавеющ\p{L}*|Нерж\p{L}*|Inox)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Нержавеющая сталь"),
-        (new Regex(@"(?<![\p{L}\d])(?:АМг\d*|АМц\d*|АД\d+|Д16\p{L}*|Алюмин\p{L}*|Алюм\p{L}*|AlMg\d*|AlSi\d*|Al\s*5052|Al\s*6061|Al)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Алюминий"),
+        (new Regex(@"(?<![\p{L}\d])(?:AISI[-\s]*304|AISI[-\s]*316|AISI[-\s]*430|AISI[-\s]*201|AISI[-\s]*310|AISI[-\s]*321|SS[-\s]*304|12[ХX]18[НH]10[ТT]|08[ХX]18[НH]10|Нержавеющ\p{L}*|Нерж\p{L}*|Inox)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Нержавеющая сталь"),
+        (new Regex(@"(?<![\p{L}\d])(?:АМг\d*|АМц\d*|АД\d+|Д16\p{L}*|Алюмин\p{L}*|Алюм\p{L}*|AlMg\d*|AlSi\d*|Al[-\s]*5052|Al[-\s]*6061|Al)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Алюминий"),
         (new Regex(@"(?<![\p{L}\d])(?:Латунь|Л63|ЛС59|Brass)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Латунь"),
         (new Regex(@"(?<![\p{L}\d])(?:Медь|М1|М2|Copper)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Медь"),
         (new Regex(@"(?<![\p{L}\d])(?:Оцинк\p{L}*|08пс\s*оц|ОЦ\.?|Galv\p{L}*|Zn)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Оцинкованная сталь"),
-        (new Regex(@"(?<![\p{L}\d])(?:Ст\s*3|St\s*3|Сталь\s*3|09Г2С|08пс|08кп|S235\p{L}*|S355\p{L}*|х/к|хк|г/к|гк|Ч[её]рн\p{L}*|Сталь|Steel)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Сталь")
+        (new Regex(@"(?<![\p{L}\d])(?:Ст[-\s]*3|St[-\s]*3|Сталь[-\s]*3|09Г2С|08пс|08кп|S235\p{L}*|S355\p{L}*|х/к|хк|г/к|гк|Ч[её]рн\p{L}*|Сталь|Steel)(?![\p{L}\d])", RegexOptions.IgnoreCase | RegexOptions.Compiled), "Сталь")
     };
 
     private static readonly Regex CombinedBendsThicknessRx = new(@"\((\d{1,3})[gг](\d+(?:[.,]\d+)?)\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex LeadingQtyParensRx = new(@"^\((\d+(?:[.,]\d+)?)\)", RegexOptions.Compiled);
     private static readonly Regex TrailingQtyParensRx = new(@"\((\d{1,4})\)$", RegexOptions.Compiled);
     private static readonly Regex LeadingQtyBareRx = new(@"^([1-9]\d{0,3})[xх](?=[_\s\-]|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex ThicknessPrefixedRx = new(@"(?:^|[\s_\-\(\[\.])(?:t|т|s|thk)\s*[=:]?\s*(\d+(?:[.,]\d+)?)(?:\s*(?:мм|mm))?(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex ThicknessUnitRx = new(@"(?<![\p{L}\d.])(\d+(?:[.,]\d+)?)\s*(?:мм|mm)(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex QtySuffixRx = new(@"(?<![\p{L}\d])(\d{1,5})\s*(?:шт\.?|pcs|pc)(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex QtyPrefixRx = new(@"(?:^|[\s_\-\(\[])(?:(?:x|х|\*|qty|кол)[=:\s]?|q[=:])(\d{1,5})(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex BendsRx = new(@"(?<![\p{L}\d])(\d{1,2})\s*(?:гиб(?:а|ов)?|bends?|bend|[гg])(?=$|[\s_\-\)\]\.])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ThicknessPrefixedRx = new(@"(?:^|[\s_\-\(\[\.,;+/])(?:t|т|s|thk)\s*[=:]?\s*(\d+(?:[.,]\d+)?)(?:\s*(?:мм|mm))?(?=$|[\s_\-\)\]\.,;+/])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ThicknessUnitRx = new(@"(?<![\p{L}\d.,])(\d+(?:[.,]\d+)?)\s*(?:мм|mm)(?=$|[\s_\-\)\]\.,;+/])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex QtySuffixRx = new(@"(?<![\p{L}\d])(\d{1,5})\s*(?:шт\.?|pcs|pc)(?=$|[\s_\-\)\]\.,;+/])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex QtyPrefixRx = new(@"(?:^|[\s_\-\(\[\.,;+/])(?:(?:x|х|\*|qty|кол)[=:\s]?|q[=:])(\d{1,5})(?=$|[\s_\-\)\]\.,;+/])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex BendsRx = new(@"(?<![\p{L}\d])(\d{1,3})\s*(?:гиб(?:а|ов|ки|ка)?|bends?|bend|[гg])(?=$|[\s_\-\)\]\.,;+/])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex BendsPrefixRx = new(@"(?:^|[\s_\-\(\[\.,;+/])(?:гиб(?:а|ов|ки|ка)?|bends?|bend)\s*[=:\s_-]?\s*(\d{1,3})(?=$|[\s_\-\)\]\.,;+/])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex BendLengthsRx = new(@"(?:L[gг]|Lg|гиб[ыа]?|bends?)\s*[=:]\s*(\d+(?:[.,]\d+)?(?:\s*\+\s*\d+(?:[.,]\d+)?)*)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly HashSet<string> KnownExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".dxf", ".dwg", ".ipt", ".iam", ".stp", ".step", ".igs", ".iges", ".svg", ".cnest", ".lxds", ".nsp", ".nc", ".pdf", ".txt"
+    };
+
+    private static string StripKnownFileExtension(string input)
+    {
+        string fn = Path.GetFileName(input.Trim());
+        if (string.IsNullOrEmpty(fn)) return "";
+        string ext = Path.GetExtension(fn);
+        if (!string.IsNullOrEmpty(ext) && KnownExtensions.Contains(ext))
+            return Path.GetFileNameWithoutExtension(fn);
+        return fn;
+    }
 
     public static FileNameParseResult Parse(string fileNameOrPath, IReadOnlyList<string>? customTemplates = null)
     {
         if (string.IsNullOrWhiteSpace(fileNameOrPath))
             return new FileNameParseResult(null, null, null, null, null, null);
 
-        string name = Path.GetFileNameWithoutExtension(fileNameOrPath.Trim());
+        string name = StripKnownFileExtension(fileNameOrPath);
         if (string.IsNullOrEmpty(name))
             return new FileNameParseResult(null, null, null, null, null, null);
 
@@ -141,15 +161,6 @@ public static class FileNameMetadataParser
         }
 
         // 2. Built-in heuristics for any fields not yet extracted
-        var comb = CombinedBendsThicknessRx.Match(name);
-        if (comb.Success)
-        {
-            if (bends == null && int.TryParse(comb.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cb))
-                bends = cb;
-            if (thk == null && TryParseNum(comb.Groups[2].Value, out double ct) && ct is >= 0.1 and <= 100.0)
-                thk = ct;
-        }
-
         if (thk == null)
         {
             var tum = ThicknessUnitRx.Match(name);
@@ -161,6 +172,15 @@ public static class FileNameMetadataParser
                 if (tm.Success && TryParseNum(tm.Groups[1].Value, out double tv) && tv is >= 0.1 and <= 100.0)
                     thk = tv;
             }
+        }
+
+        var comb = CombinedBendsThicknessRx.Match(name);
+        if (comb.Success)
+        {
+            if (bends == null && int.TryParse(comb.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cb))
+                bends = cb;
+            if (thk == null && TryParseNum(comb.Groups[2].Value, out double ct) && ct is >= 0.1 and <= 100.0)
+                thk = ct;
         }
 
         if (qty == null)
@@ -238,6 +258,12 @@ public static class FileNameMetadataParser
             var bm = BendsRx.Match(name);
             if (bm.Success && int.TryParse(bm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int bv) && bv is >= 0 and <= 500)
                 bends = bv;
+            else
+            {
+                var bpm = BendsPrefixRx.Match(name);
+                if (bpm.Success && int.TryParse(bpm.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int bpv) && bpv is >= 0 and <= 500)
+                    bends = bpv;
+            }
         }
 
         if (mat == null)
@@ -342,6 +368,8 @@ public static class FileNameMetadataParser
             {
                 var sb = new StringBuilder("^");
                 int i = 0;
+                bool afterBends = false;
+                bool afterBendUnit = false;
                 while (i < template.Length)
                 {
                     if (template[i] == '{')
@@ -350,21 +378,43 @@ public static class FileNameMetadataParser
                         if (close > i)
                         {
                             string tok = template.Substring(i + 1, close - i - 1).Trim().ToLowerInvariant();
+                            char nextChar = close + 1 < template.Length ? template[close + 1] : '\0';
                             sb.Append(tok switch
                             {
                                 "name" => @".*?",
-                                "mat" or "material" => @"(?<mat>[^_\-\(\)\[\]]+?)",
+                                "mat" or "material" => nextChar == '-'
+                                    ? @"(?<mat>[^_\-\(\)\[\],;]+?)"
+                                    : @"(?<mat>[^_\(\)\[\],;]+?)",
                                 "thk" or "thickness" => @"(?<thk>\d+(?:[.,]\d+)?)",
                                 "qty" or "quantity" => @"(?<qty>\d+)",
                                 "bends" => @"(?<bends>\d+)",
-                                "bendlen" => @"(?<bendlen>\d+(?:[.,]\d+)?)",
+                                "bendlen" => afterBendUnit ? @"(?<bendlen>\d+(?:[.,]\d+)?)?" : @"(?<bendlen>\d+(?:[.,]\d+)?)",
                                 _ => @".*?"
                             });
+                            afterBends = tok == "bends";
+                            afterBendUnit = false;
                             i = close + 1;
                             continue;
                         }
                     }
-                    sb.Append(Regex.Escape(template[i].ToString()));
+                    if (template[i] == ' ')
+                    {
+                        sb.Append(@"\s+");
+                        afterBends = false;
+                        afterBendUnit = false;
+                    }
+                    else if (afterBends && (template[i] is 'g' or 'G' or 'г' or 'Г'))
+                    {
+                        sb.Append("[gг]");
+                        afterBends = false;
+                        afterBendUnit = true;
+                    }
+                    else
+                    {
+                        sb.Append(Regex.Escape(template[i].ToString()));
+                        afterBends = false;
+                        afterBendUnit = false;
+                    }
                     i++;
                 }
                 sb.Append("$");

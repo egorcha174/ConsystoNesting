@@ -11,7 +11,7 @@
 </head>
 <body class="cu">
   <div class="cn-shell">
-    <!-- Top header (.cu-head) -->
+    <!-- Unified Top Strip: Brand + QAT + Ribbon Tabs + Utilities -->
     <header class="cn-topbar cu-head">
       <div class="cn-brand">
         <div class="cu-logo" aria-hidden="true">
@@ -19,117 +19,252 @@
         </div>
         <div class="cn-brand-text">
           <span class="cu-title">Consysto Nesting</span>
-          <span class="cu-ver" id="appVersion">0.1.52</span>
+          <span class="cu-ver" id="appVersion" title="Нажмите, чтобы проверить обновления" data-i18n-title="hdr.checkUpdatesTip">0.1.52</span>
         </div>
       </div>
 
-      <div class="cn-top-group">
-        <button class="cu-btn cu-btn-sm" id="btnNew" data-act="newProject" title="Очистить проект" data-i18n="hdr.new" data-i18n-title="hdr.newTip">Новый</button>
-        <button class="cu-btn cu-btn-sm" id="btnOpen" data-act="openProject" title="Открыть проект (.cnest или CypCut .lxds)" data-i18n="hdr.open" data-i18n-title="hdr.openTip">Открыть</button>
-        <button class="cu-btn cu-btn-sm cn-btn-add" id="btnAddDxf" data-act="importDxf" title="Добавить DXF-детали" data-i18n-title="hdr.addDxfTip">＋ DXF</button>
-        <button class="cu-btn cu-btn-sm" id="btnSave" data-act="saveProject" title="Сохранить проект (.cnest)" data-i18n="hdr.save" data-i18n-title="hdr.saveTip">Сохранить</button>
-        <button class="cu-btn cu-btn-sm" id="btnEditLayers" data-act="editLayers" title="Настроить слои выбранной детали" data-i18n="hdr.layers" data-i18n-title="hdr.layersTip">Слои</button>
-        <button class="cu-btn cu-btn-sm" id="btnMergeAllLayers" title="Сливать все слои DXF в резку (CUT) без диалога слоёв (как в CypCut)" data-i18n="hdr.mergeAllLayers" data-i18n-title="hdr.mergeAllLayersTip">Слить слои</button>
-      </div>
-
-      <div class="cn-spacer"></div>
-
-      <div class="cn-top-group">
-        <button class="cu-btn cu-btn-sm" id="btnColorByPart" title="Окрашивать каждую уникальную деталь в свой цвет" data-i18n="hdr.colorByPart" data-i18n-title="hdr.colorByPartTip">Цвет деталей</button>
-        <button class="cu-btn cu-btn-sm" id="btnCostCalc" title="Калькулятор и смета лазерной резки" data-i18n="hdr.costCalc" data-i18n-title="hdr.costCalcTip">₽ Смета</button>
-        <button class="cu-btn cu-btn-sm cn-btn-update" id="btnUpdate" hidden title="Доступно обновление Consysto Nesting" data-i18n-title="hdr.updateTip">↻ Обновление</button>
-        <button class="cu-btn cu-btn-sm cn-btn-lic" id="btnLicense" title="Лицензия и активация Consysto Nesting" data-i18n="hdr.license" data-i18n-title="hdr.licenseTip">Лицензия</button>
-        <button class="cu-icon-btn cn-head-icon" id="btnSettings" title="Настройки и тема" data-i18n-title="hdr.settingsTip">⚙</button>
-        <button class="cu-icon-btn cn-head-icon" id="btnHelp" data-act="openHelp" title="Справка и руководство пользователя (F1)" aria-label="Справка" data-i18n-title="hdr.helpTip" data-i18n-aria="hdr.helpAria">?</button>
-        <div class="cn-divider"></div>
-        <button class="cu-btn cu-btn-sm cn-btn-export" id="btnExportDxf" data-act="exportDxf" disabled title="Экспортировать карты раскроя в DXF" data-i18n="hdr.exportDxf" data-i18n-title="hdr.exportDxfTip">↓ Экспорт DXF</button>
-        <div class="cn-dropdown-wrap">
-          <button class="cu-btn cu-btn-sm" id="btnMoreExport" title="Дополнительные форматы экспорта" data-i18n-title="hdr.moreExportTip">▾</button>
-          <div class="cn-menu" id="moreExportMenu" hidden>
-            <button type="button" data-act="openLxds" id="menuOpenLxds" data-i18n="hdr.openLxds">Открыть проект CypCut (.lxds)…</button>
-            <button type="button" data-act="openNsp" id="menuOpenNsp" data-i18n="hdr.openNsp">Открыть проект RayTools (.nsp)…</button>
-            <button type="button" data-act="exportLxds" id="menuExportLxds" data-i18n="hdr.exportLxds">Экспорт CypCut (.lxds)…</button>
-            <button type="button" data-act="exportNsp" id="menuExportNsp" data-i18n="hdr.exportNsp">Экспорт RayTools (.nsp)…</button>
-            <button type="button" data-act="exportTable" id="menuExportTable" data-i18n="hdr.exportTable">Таблица нумерации (.xlsx)…</button>
-            <button type="button" data-act="exportProductionReport" id="menuExportProductionReport" data-i18n="hdr.exportReport">Производственный отчёт (.xlsx)…</button>
-            <button type="button" data-act="exportCostXlsx" id="menuExportCostXlsx" data-i18n="hdr.exportCostXlsx">Смета резки (.xlsx)…</button>
-            <button type="button" data-act="exportCostPdf" id="menuExportCostPdf" data-i18n="hdr.exportCostPdf">Смета резки (.pdf)…</button>
-            <button type="button" data-act="savePng" id="menuSavePng" data-i18n="hdr.savePng">Сохранить снимок PNG…</button>
+      <div class="cn-qat">
+        <button type="button" class="cn-qat-btn" id="btnNew" data-act="newProject" title="Новый проект" aria-label="Новый проект" data-i18n-title="hdr.newTip" data-i18n-aria="hdr.new">
+          <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+        </button>
+        <div class="cn-dropdown-wrap cn-qat-open-wrap">
+          <button type="button" class="cn-qat-btn" id="btnOpen" data-act="openProject" title="Открыть проект" aria-label="Открыть проект" data-i18n-title="hdr.openTip" data-i18n-aria="hdr.open">
+            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          </button>
+          <button type="button" class="cn-qat-btn cn-qat-caret" id="btnOpenDrop" title="Открыть другой формат проекта" aria-label="Открыть проект другого формата" data-i18n-title="hdr.openMoreTip">▾</button>
+          <div class="cn-menu cn-menu-left" id="openProjectMenu" hidden>
+            <div class="cn-menu-lbl" data-i18n="hdr.openProjectLbl">Открыть проект</div>
+            <button type="button" data-act="openProject" id="menuOpenCnest" data-i18n="hdr.openCnest">Проект Consysto (.cnest)…</button>
+            <button type="button" data-act="openLxds" id="menuOpenLxds" data-i18n="hdr.openLxds">Проект CypCut (.lxds)…</button>
+            <button type="button" data-act="openNsp" id="menuOpenNsp" data-i18n="hdr.openNsp">Проект RayTools (.nsp)…</button>
           </div>
         </div>
+        <button type="button" class="cn-qat-btn" id="btnSave" data-act="saveProject" title="Сохранить проект (.cnest)" aria-label="Сохранить" data-i18n-title="hdr.saveTip" data-i18n-aria="hdr.save">
+          <svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
+        </button>
+        <button type="button" class="cn-qat-btn" data-act="undo" id="ribBtnUndo" title="Отменить действие (Ctrl+Z)" aria-label="Отменить" data-i18n-aria="rib.undoAria" data-i18n-title="tip.undo">
+          <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+        </button>
       </div>
-    </header>
 
-    <!-- Ribbon Toolbar -->
-    <section class="cn-ribbon" id="ribbonBar">
-      <div class="cn-ribbon-tabs">
+      <div class="cn-top-sep"></div>
+
+      <nav class="cn-ribbon-tabs" aria-label="Вкладки инструментов">
         <button type="button" class="cn-rib-tab is-on" data-rib-tab="nest" id="tabRibNest" data-i18n="rib.tabNest">Раскрой и лист</button>
         <button type="button" class="cn-rib-tab" data-rib-tab="draw" id="tabRibDraw" data-i18n="rib.tabDraw">Графика и массивы</button>
         <button type="button" class="cn-rib-tab" data-rib-tab="cam" id="tabRibCam" data-i18n="rib.tabCam">Технология (CAM)</button>
         <span class="cn-rib-hint" id="ribbonModePill" hidden></span>
-        <div class="cn-spacer"></div>
+      </nav>
+
+      <div class="cn-spacer"></div>
+
+      <div class="cn-top-group">
+        <button type="button" class="cu-btn cu-btn-sm cn-btn-update" id="btnUpdate" title="Проверить обновления Consysto Nesting" data-i18n-title="hdr.checkUpdatesTip">↻</button>
+        <button class="cu-btn cu-btn-sm cn-btn-lic" id="btnLicense" title="Лицензия и активация Consysto Nesting" data-i18n="hdr.license" data-i18n-title="hdr.licenseTip">Лицензия</button>
+        <button class="cu-icon-btn cn-head-icon" id="btnSettings" title="Настройки и тема" data-i18n-title="hdr.settingsTip">⚙</button>
+        <button class="cu-icon-btn cn-head-icon" id="btnHelp" data-act="openHelp" title="Справка и руководство пользователя (F1)" aria-label="Справка" data-i18n-title="hdr.helpTip" data-i18n-aria="hdr.helpAria">?</button>
         <button type="button" class="cu-icon-btn cn-rib-collapse" id="btnToggleRibbon" title="Свернуть или развернуть ленту" data-i18n-title="rib.toggleTip">▴</button>
       </div>
+    </header>
 
+    <!-- Full-Width Balanced Ribbon Toolbar -->
+    <section class="cn-ribbon" id="ribbonBar">
       <div class="cn-ribbon-body" id="ribbonBody">
         <div class="cn-rib-pane" id="ribPaneNest">
+          <!-- Group 1: Import & Layers -->
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" data-act="createSheet" id="ribBtnAddSheet" aria-label="Новый лист" data-tip-title="Добавить лист" data-tip-desc="Создать новый пустой лист раскроя в проекте." data-i18n-aria="rib.addSheetAria" data-i18n-tip="tip.addSheet">
-                <svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg>
+              <button type="button" class="cn-rb-lg" id="btnAddDxf" data-act="importDxf" title="Добавить детали в проект" data-i18n-title="hdr.addDxfTip">
+                <svg viewBox="0 0 32 32">
+                  <rect x="4" y="6" width="18" height="20" rx="2.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/>
+                  <path d="M9 13h8M9 18h5" stroke="var(--cu-accent-ink)" stroke-width="1.8" stroke-linecap="round"/>
+                  <circle cx="23" cy="22" r="6" fill="var(--cu-ok)"/>
+                  <path d="M23 19v6M20 22h6" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <span data-i18n="hdr.addDxf">Импорт</span>
               </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnSwapXY" aria-label="Повернуть лист на 90°" data-tip-title="Повернуть лист на 90° ↷" data-tip-desc="Повернуть все листы раскладки на 90° (горизонтально / вертикально) с обменом X и Y." data-i18n-aria="rib.swapXYAria" data-i18n-tip="tip.swapXY">
-                <svg viewBox="0 0 24 24"><rect x="3" y="11" width="11.5" height="8.5" rx="1.5"/><path d="M10.5 5h3.5a5 5 0 0 1 5 5v3"/><path d="M16.5 10.5L19 13l2.5-2.5"/></svg>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="btnEditLayers" data-act="editLayers" title="Настроить слои выбранной детали" data-i18n-title="hdr.layersTip">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.2" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.7"/><rect x="3" y="12" width="18" height="8" rx="1.2" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.7"/></svg>
+                  <span data-i18n="hdr.layers">Слои детали</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="btnMergeAllLayers" title="Сливать все слои DXF в резку (CUT) без диалога слоёв" data-i18n-title="hdr.mergeAllLayersTip">
+                  <svg viewBox="0 0 24 24"><path d="M4 7h15M4 12h15M4 17h15" stroke="var(--cu-accent-ink)" stroke-width="1.8" stroke-linecap="round"/><path d="M16 14l3 3 3-3" stroke="var(--cu-ok)" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+                  <span data-i18n="hdr.mergeAllLayers">Все слои в рез</span>
+                </button>
+              </div>
+            </div>
+            <span class="cn-rib-lbl" data-i18n="rib.grpImport">Импорт и слои</span>
+          </div>
+
+          <div class="cn-rib-sep"></div>
+
+          <!-- Group 2: Sheet & View -->
+          <div class="cn-rib-grp">
+            <div class="cn-rib-btns">
+              <button type="button" class="cn-rb-lg" data-act="createSheet" id="ribBtnAddSheet" aria-label="Новый лист" data-tip-title="Добавить лист" data-tip-desc="Создать новый пустой лист раскроя в проекте." data-i18n-aria="rib.addSheetAria" data-i18n-tip="tip.addSheet">
+                <svg viewBox="0 0 32 32">
+                  <rect x="6" y="4" width="20" height="24" rx="2.5" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.8"/>
+                  <path d="M16 11v10M11 16h10" stroke="var(--cu-ok)" stroke-width="2.2" stroke-linecap="round"/>
+                </svg>
+                <span data-i18n="rib.addSheetAria">Новый лист</span>
               </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnFitSheet" aria-label="Весь лист" data-tip-title="Вписать весь лист" data-tip-desc="Показать текущий лист целиком в области просмотра." data-tip-key="2× клик" data-i18n-aria="rib.fitSheetAria" data-i18n-tip="tip.fitSheet">
-                <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>
+              <button type="button" class="cn-rb-lg" id="ribBtnSwapXY" aria-label="Повернуть лист на 90°" data-tip-title="Повернуть лист на 90° ↷" data-tip-desc="Повернуть все листы раскладки на 90° (горизонтально / вертикально) с обменом X и Y." data-i18n-aria="rib.swapXYAria" data-i18n-tip="tip.swapXY">
+                <svg viewBox="0 0 32 32">
+                  <rect x="4" y="13" width="16" height="12" rx="2" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/>
+                  <path d="M15 6h5a6 6 0 0 1 6 6v4" fill="none" stroke="#D98A2B" stroke-width="2.2" stroke-linecap="round"/>
+                  <path d="M23 13l3 3 3-3" fill="none" stroke="#D98A2B" stroke-width="2.2" stroke-linecap="round"/>
+                </svg>
+                <span data-i18n="rib.swapXYShort">Поворот 90°</span>
               </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnFitSel" aria-label="К выделенному" data-tip-title="Приблизить к выделенному" data-tip-desc="Сфокусировать вид на выбранной детали или контуре." data-i18n-aria="rib.fitSelAria" data-i18n-tip="tip.fitSel">
-                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.2-4.2M11 8v6M8 11h6"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="measure" id="ribBtnMeasure" aria-label="Линейка" data-tip-title="Линейка (длины и диаметры)" data-tip-desc="Измерить расстояние между точками (с привязкой к углам, отрезкам и центрам) или диаметр окружности/дуги." data-tip-key="M" data-i18n-aria="rib.measureAria" data-i18n-tip="tip.measure">
-                <svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z"/><path d="M13 7l2 2M10 10l2 2M7 13l2 2"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnShowRemnants" aria-label="Деловые куски" data-tip-title="Показывать деловые куски" data-tip-desc="Включить или скрыть отображение пригодных деловых остатков на листе и в симуляции резки. При отключении деловые куски также не сохраняются в .lxds и .dxf." data-i18n-aria="rib.remnantsAria" data-i18n-tip="tip.remnants">
-                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5" stroke-dasharray="3 2"/><rect x="7" y="8" width="10" height="8" rx="1"/><path d="M10 12h4"/></svg>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="ribBtnFitSheet" aria-label="Весь лист" data-tip-title="Вписать весь лист" data-tip-desc="Показать текущий лист целиком в области просмотра." data-tip-key="2× клик" data-i18n-aria="rib.fitSheetAria" data-i18n-tip="tip.fitSheet">
+                  <svg viewBox="0 0 24 24"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4" stroke="var(--cu-accent-ink)" stroke-width="1.8" fill="none" stroke-linecap="round"/><rect x="7" y="7" width="10" height="10" rx="1" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.5"/></svg>
+                  <span data-i18n="rib.fitSheetAria">Весь лист</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="ribBtnFitSel" aria-label="К выделенному" data-tip-title="Приблизить к выделенному" data-tip-desc="Сфокусировать вид на выбранной детали или контуре." data-i18n-aria="rib.fitSelAria" data-i18n-tip="tip.fitSel">
+                  <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><path d="M15 15l5 5" stroke="var(--cu-accent-ink)" stroke-width="2.2" stroke-linecap="round"/></svg>
+                  <span data-i18n="rib.fitSelAria">К выделенному</span>
+                </button>
+              </div>
+              <button type="button" class="cn-rb-lg" data-draw-tool="measure" id="ribBtnMeasure" aria-label="Линейка" data-tip-title="Линейка (длины и диаметры)" data-tip-desc="Измерить расстояние между точками (с привязкой к углам, отрезкам и центрам) или диаметр окружности/дуги." data-tip-key="M" data-i18n-aria="rib.measureAria" data-i18n-tip="tip.measure">
+                <svg viewBox="0 0 32 32">
+                  <path d="M5 22L22 5l5 5L10 27z" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.8" stroke-linejoin="round"/>
+                  <path d="M17 10l2.5 2.5M13 14l2.5 2.5M9 18l2.5 2.5" stroke="#C77A1D" stroke-width="1.7" stroke-linecap="round"/>
+                </svg>
+                <span data-i18n="rib.measureAria">Линейка</span>
               </button>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpSheet">Лист и вид</span>
           </div>
+
           <div class="cn-rib-sep"></div>
+
+          <!-- Group 3: Edit -->
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" data-act="undo" id="ribBtnUndo" aria-label="Отменить" data-tip-title="Отменить действие" data-tip-desc="Вернуть раскладку, графику или правку контура на шаг назад." data-tip-key="Ctrl+Z" data-i18n-aria="rib.undoAria" data-i18n-tip="tip.undo">
-                <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-act="copy" id="ribBtnCopy" aria-label="Копировать" data-tip-title="Копировать деталь" data-tip-desc="Скопировать выбранные детали на листе в буфер." data-tip-key="Ctrl+C" data-i18n-aria="rib.copyAria" data-i18n-tip="tip.copy">
-                <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-act="paste" id="ribBtnPaste" aria-label="Вставить" data-tip-title="Вставить деталь" data-tip-desc="Вставить скопированные или вырезанные детали на текущий лист." data-tip-key="Ctrl+V" data-i18n-aria="rib.pasteAria" data-i18n-tip="tip.paste">
-                <svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-act="mirror" id="ribBtnMirror" aria-label="Отразить" data-tip-title="Зеркально отразить" data-tip-desc="Отразить выбранные детали по горизонтали." data-i18n-aria="rib.mirrorAria" data-i18n-tip="tip.mirror">
-                <svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M8 7L3 17h5zM16 7l5 10h-5z"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnScaleNest" aria-label="Масштабировать деталь" data-tip-title="Масштабировать деталь" data-tip-desc="Изменить масштаб выбранной детали на листе (с ответвлением копии)." data-i18n-aria="rib.scaleNestAria" data-i18n-tip="tip.scaleNest">
-                <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-act="replicatePair" id="ribBtnReplicatePair" aria-label="Размножить пару" data-tip-title="Размножить пару" data-tip-desc="Запомнить взаимное расположение 2 выделенных деталей (поворот и зеркало) как замок и разложить всю серию по этому образцу." data-i18n-aria="rib.repPairAria" data-i18n-tip="tip.repPair">
-                <svg viewBox="0 0 24 24"><path d="M3 3h5.5L6.5 11H3zM10.5 3H14v8H8.5z"/><path d="M10 13h5.5l-2 8H10zM17.5 13H21v8h-5.5z"/><path d="M16.5 5.5c2 0 3 1.2 3 3.2V10M18 8.5l1.5 1.5L21 8.5"/></svg>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" data-act="copy" id="ribBtnCopy" aria-label="Копировать" data-tip-title="Копировать деталь" data-tip-desc="Скопировать выбранные детали на листе в буфер." data-tip-key="Ctrl+C" data-i18n-aria="rib.copyAria" data-i18n-tip="tip.copy">
+                  <svg viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.7"/><path d="M5 14H4a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 4 3h8a1.5 1.5 0 0 1 1.5 1.5V6" fill="none" stroke="var(--cu-ink-2)" stroke-width="1.7"/></svg>
+                  <span data-i18n="rib.copyAria">Копировать</span>
+                </button>
+                <button type="button" class="cn-rb-sm" data-act="paste" id="ribBtnPaste" aria-label="Вставить" data-tip-title="Вставить деталь" data-tip-desc="Вставить скопированные или вырезанные детали на текущий лист." data-tip-key="Ctrl+V" data-i18n-aria="rib.pasteAria" data-i18n-tip="tip.paste">
+                  <svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.7"/><rect x="8" y="2" width="8" height="4" rx="1" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.6"/></svg>
+                  <span data-i18n="rib.pasteAria">Вставить</span>
+                </button>
+              </div>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" data-act="mirror" id="ribBtnMirror" aria-label="Отразить" data-tip-title="Зеркально отразить" data-tip-desc="Отразить выбранные детали по горизонтали." data-i18n-aria="rib.mirrorAria" data-i18n-tip="tip.mirror">
+                  <svg viewBox="0 0 24 24"><path d="M12 3v18" stroke="#C77A1D" stroke-width="1.8" stroke-dasharray="2.5 2"/><path d="M9 7L3 17h6z" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><path d="M15 7l6 10h-6z" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.6"/></svg>
+                  <span data-i18n="rib.mirrorAria">Отразить</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="ribBtnScaleNest" aria-label="Масштабировать деталь" data-tip-title="Масштабировать деталь" data-tip-desc="Изменить масштаб выбранной детали на листе (с ответвлением копии)." data-i18n-aria="rib.scaleNestAria" data-i18n-tip="tip.scaleNest">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="10" width="8" height="8" rx="1" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><path d="M14 4h6v6M20 4l-7 7" stroke="var(--cu-accent-ink)" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
+                  <span data-i18n="rib.scaleShort">Масштаб</span>
+                </button>
+              </div>
+              <button type="button" class="cn-rb-lg" data-act="replicatePair" id="ribBtnReplicatePair" aria-label="Размножить пару" data-tip-title="Размножить пару" data-tip-desc="Запомнить взаимное расположение 2 выделенных деталей (поворот и зеркало) как замок и разложить всю серию по этому образцу." data-i18n-aria="rib.repPairAria" data-i18n-tip="tip.repPair">
+                <svg viewBox="0 0 32 32">
+                  <path d="M4 5h7L8 15H4zM14 5h5v10h-7z" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6" stroke-linejoin="round"/>
+                  <path d="M13 17h7l-2.5 10H13zM23 17h5v10h-7.5z" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.6" stroke-linejoin="round"/>
+                  <path d="M22 7c2.5 0 4 1.5 4 4v2M24 11l2 2 2-2" fill="none" stroke="#D98A2B" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+                <span data-i18n="rib.repPairAria">Размножить пару</span>
               </button>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpEdit">Правка</span>
+          </div>
+
+          <div class="cn-rib-sep"></div>
+
+          <!-- Group 4: View & Analysis -->
+          <div class="cn-rib-grp">
+            <div class="cn-rib-btns">
+              <button type="button" class="cn-rb-lg" id="ribBtnShowRemnants" aria-label="Деловые куски" data-tip-title="Показывать деловые куски" data-tip-desc="Включить или скрыть отображение пригодных деловых остатков на листе и в симуляции резки. При отключении деловые куски также не сохраняются при экспорте." data-i18n-aria="rib.remnantsAria" data-i18n-tip="tip.remnants">
+                <svg viewBox="0 0 32 32">
+                  <rect x="4" y="5" width="24" height="22" rx="2.5" fill="var(--cu-surface)" stroke="var(--cu-ink-3)" stroke-width="1.6" stroke-dasharray="3.5 2.5"/>
+                  <rect x="10" y="10" width="14" height="12" rx="1.5" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.8"/>
+                  <path d="M14 16h6" stroke="var(--cu-ok)" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+                <span data-i18n="rib.remnantsShort">Остатки</span>
+              </button>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="btnColorByPart" title="Окрашивать каждую уникальную деталь в свой цвет" data-i18n-title="hdr.colorByPartTip">
+                  <svg viewBox="0 0 24 24"><circle cx="8" cy="9" r="4" fill="#4A8FD9"/><circle cx="16" cy="9" r="4" fill="#E08A3C"/><circle cx="12" cy="16" r="4" fill="#3E9A7A"/></svg>
+                  <span data-i18n="hdr.colorByPart">Цвет деталей</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="ribBtnSimQuick" aria-label="Симуляция резки" data-tip-title="Симуляция резки лазером" data-tip-desc="Запустить пошаговую анимацию движения лазерной головы с заданной скоростью резки, врезками и холостыми переходами." data-i18n-aria="rib.simulateAria" data-i18n-tip="tip.simulate">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><polygon points="10,8 17,12 10,16" fill="var(--cu-accent-ink)"/></svg>
+                  <span data-i18n="rib.simulateAria">Симуляция резки</span>
+                </button>
+              </div>
+            </div>
+            <span class="cn-rib-lbl" data-i18n="rib.grpAnalysis">Анализ и вид</span>
+          </div>
+
+          <div class="cn-rib-sep"></div>
+
+          <!-- Group 5: Cost, Format-Agnostic Export & Reports -->
+          <div class="cn-rib-grp">
+            <div class="cn-rib-btns">
+              <button type="button" class="cn-rb-lg" id="btnCostCalc" title="Калькулятор и смета лазерной резки" data-i18n-title="hdr.costCalcTip">
+                <svg viewBox="0 0 32 32">
+                  <rect x="6" y="4" width="20" height="24" rx="2.5" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.8"/>
+                  <path d="M12 12h6a3 3 0 0 1 0 6h-6M13 9v14M10 20h6" stroke="#9A5B10" stroke-width="2" fill="none" stroke-linecap="round"/>
+                </svg>
+                <span data-i18n="hdr.costCalc">Смета</span>
+              </button>
+
+              <div class="cn-dropdown-wrap">
+                <button type="button" class="cn-rb-lg is-primary" id="btnExportGeo" title="Экспорт геометрии раскроя и программ для ЧПУ" data-i18n-title="hdr.exportGeoTip">
+                  <svg viewBox="0 0 32 32">
+                    <path d="M16 5v14M10 14l6 6 6-6" stroke="#FFFFFF" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+                    <path d="M6 22v3a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3" stroke="#FFFFFF" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+                  </svg>
+                  <span data-i18n="hdr.exportGeo">Экспорт ▾</span>
+                </button>
+                <div class="cn-menu" id="exportGeoMenu" hidden>
+                  <div class="cn-menu-lbl" data-i18n="hdr.grpGeo">Геометрия и чертежи</div>
+                  <button type="button" id="btnExportDxf" data-act="exportDxf" disabled data-i18n="hdr.exportDxfItem">Раскрой DXF (.dxf)…</button>
+                  <button type="button" id="menuSavePng" data-act="savePng" data-i18n="hdr.savePng">Снимок листа PNG…</button>
+                  <div class="cn-menu-lbl" data-i18n="hdr.grpCnc">Программы для ЧПУ</div>
+                  <button type="button" data-act="exportLxds" id="menuExportLxds" data-i18n="hdr.exportLxds">Проект CypCut (.lxds)…</button>
+                  <button type="button" data-act="exportNsp" id="menuExportNsp" data-i18n="hdr.exportNsp">Проект RayTools (.nsp)…</button>
+                </div>
+              </div>
+
+              <div class="cn-dropdown-wrap">
+                <button type="button" class="cn-rb-lg" id="btnReportsMenu" title="Сметы и производственные отчёты" data-i18n-title="hdr.reportsTip">
+                  <svg viewBox="0 0 32 32">
+                    <rect x="6" y="4" width="20" height="24" rx="2.5" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.8"/>
+                    <path d="M10 11h12M10 16h12M10 21h8" stroke="var(--cu-ok)" stroke-width="2" stroke-linecap="round"/>
+                  </svg>
+                  <span data-i18n="hdr.reports">Отчёты ▾</span>
+                </button>
+                <div class="cn-menu" id="reportsMenu" hidden>
+                  <div class="cn-menu-lbl" data-i18n="hdr.grpEstimates">Сметы</div>
+                  <button type="button" data-act="exportCostPdf" id="menuExportCostPdf" data-i18n="hdr.exportCostPdf">Смета резки (.pdf)…</button>
+                  <button type="button" data-act="exportCostXlsx" id="menuExportCostXlsx" data-i18n="hdr.exportCostXlsx">Смета резки (.xlsx)…</button>
+                  <div class="cn-menu-lbl" data-i18n="hdr.grpProduction">Производство</div>
+                  <button type="button" data-act="exportProductionReport" id="menuExportProductionReport" data-i18n="hdr.exportReport">Производственный отчёт (.xlsx)…</button>
+                  <button type="button" data-act="exportTable" id="menuExportTable" data-i18n="hdr.exportTable">Таблица нумерации (.xlsx)…</button>
+                </div>
+              </div>
+            </div>
+            <span class="cn-rib-lbl" data-i18n="rib.grpOutput">Смета и выгрузка</span>
           </div>
         </div>
 
         <div class="cn-rib-pane" id="ribPaneDraw" hidden>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq is-on" data-draw-tool="select" id="toolSelect" aria-label="Выбор" data-tip-title="Выбор и перемещение" data-tip-desc="Выделение, перетаскивание деталей и свободной графики." data-tip-key="Esc" data-i18n-aria="rib.selectAria" data-i18n-tip="tip.select">
-                <svg viewBox="0 0 24 24"><path d="M5 3l14 9-6.5 1.8L10 20z"/></svg>
+              <button type="button" class="cn-rb-lg is-on" data-draw-tool="select" id="toolSelect" aria-label="Выбор" data-tip-title="Выбор и перемещение" data-tip-desc="Выделение, перетаскивание деталей и свободной графики." data-tip-key="Esc" data-i18n-aria="rib.selectAria" data-i18n-tip="tip.select">
+                <svg viewBox="0 0 32 32"><path d="M7 4l18 11-8 2.4L13 26z" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8" stroke-linejoin="round"/></svg>
+                <span data-i18n="rib.selectAria">Выбор</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="measure" id="toolMeasure" aria-label="Линейка" data-tip-title="Линейка (длины и диаметры)" data-tip-desc="Измерить расстояние между точками (с привязкой к углам, отрезкам и центрам) или диаметр окружности/дуги." data-tip-key="M" data-i18n-aria="rib.measureAria" data-i18n-tip="tip.measure">
-                <svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21z"/><path d="M13 7l2 2M10 10l2 2M7 13l2 2"/></svg>
+              <button type="button" class="cn-rb-lg" data-draw-tool="measure" id="toolMeasure" aria-label="Линейка" data-tip-title="Линейка (длины и диаметры)" data-tip-desc="Измерить расстояние между точками (с привязкой к углам, отрезкам и центрам) или диаметр окружности/дуги." data-tip-key="M" data-i18n-aria="rib.measureAria" data-i18n-tip="tip.measure">
+                <svg viewBox="0 0 32 32"><path d="M5 22L22 5l5 5L10 27z" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.8" stroke-linejoin="round"/><path d="M17 10l2.5 2.5M13 14l2.5 2.5M9 18l2.5 2.5" stroke="#C77A1D" stroke-width="1.7" stroke-linecap="round"/></svg>
+                <span data-i18n="rib.measureAria">Линейка</span>
               </button>
               <div class="cu-seg cn-rib-seg" id="segDrawLayer" data-tip-title="Слой новых примитивов" data-tip-desc="Переключение между режущим контуром (CUT) и гравировкой (ENGRAVE)." data-i18n-tip="tip.segLayer">
                 <button type="button" class="is-on" data-draw-layer="CUT" data-i18n="rib.cutLayer">Рез</button>
@@ -141,56 +276,75 @@
           <div class="cn-rib-sep"></div>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" data-draw-tool="line" id="toolLine" aria-label="Отрезок" data-tip-title="Отрезок" data-tip-desc="Нарисовать прямую линию между двумя точками. Работают привязки." data-tip-key="Shift: 45°" data-i18n-aria="rib.lineAria" data-i18n-tip="tip.line">
-                <svg viewBox="0 0 24 24"><line x1="5" y1="19" x2="19" y2="5"/><circle cx="5" cy="19" r="1.8"/><circle cx="19" cy="5" r="1.8"/></svg>
+              <button type="button" class="cn-rb-lg" data-draw-tool="line" id="toolLine" aria-label="Отрезок" data-tip-title="Отрезок" data-tip-desc="Нарисовать прямую линию между двумя точками. Работают привязки." data-tip-key="Shift: 45°" data-i18n-aria="rib.lineAria" data-i18n-tip="tip.line">
+                <svg viewBox="0 0 32 32"><line x1="6" y1="26" x2="26" y2="6" stroke="var(--cu-accent-ink)" stroke-width="2.2"/><circle cx="6" cy="26" r="2.5" fill="#D98A2B"/><circle cx="26" cy="6" r="2.5" fill="#D98A2B"/></svg>
+                <span data-i18n="rib.lineAria">Отрезок</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="rect" id="toolRect" aria-label="Прямоугольник" data-tip-title="Прямоугольник" data-tip-desc="Нарисовать прямоугольник или квадрат (с Shift)." data-tip-key="Shift: квадрат" data-i18n-aria="rib.rectAria" data-i18n-tip="tip.rect">
-                <svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>
+              <button type="button" class="cn-rb-lg" data-draw-tool="rect" id="toolRect" aria-label="Прямоугольник" data-tip-title="Прямоугольник" data-tip-desc="Нарисовать прямоугольник или квадрат (с Shift)." data-tip-key="Shift: квадрат" data-i18n-aria="rib.rectAria" data-i18n-tip="tip.rect">
+                <svg viewBox="0 0 32 32"><rect x="5" y="8" width="22" height="16" rx="2" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/></svg>
+                <span data-i18n="rib.rectShort">Прямоуг.</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="circle" id="toolCircle" aria-label="Окружность" data-tip-title="Окружность" data-tip-desc="Построить окружность из центра до точки на радиусе." data-i18n-aria="rib.circleAria" data-i18n-tip="tip.circle">
-                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="1.2"/></svg>
+              <button type="button" class="cn-rb-lg" data-draw-tool="circle" id="toolCircle" aria-label="Окружность" data-tip-title="Окружность" data-tip-desc="Построить окружность из центра до точки на радиусе." data-i18n-aria="rib.circleAria" data-i18n-tip="tip.circle">
+                <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><circle cx="16" cy="16" r="2" fill="#D98A2B"/></svg>
+                <span data-i18n="rib.circleShort">Круг</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="arc" id="toolArc" aria-label="Дуга" data-tip-title="Дуга по 3 точкам" data-tip-desc="Построить дугу: начало, конец и точка прогиба." data-tip-key="3 клика" data-i18n-aria="rib.arcAria" data-i18n-tip="tip.arc">
-                <svg viewBox="0 0 24 24"><path d="M5 17A9 9 0 0 1 19 7"/><circle cx="5" cy="17" r="1.5"/><circle cx="19" cy="7" r="1.5"/></svg>
+              <button type="button" class="cn-rb-lg" data-draw-tool="arc" id="toolArc" aria-label="Дуга" data-tip-title="Дуга по 3 точкам" data-tip-desc="Построить дугу: начало, конец и точка прогиба." data-tip-key="3 клика" data-i18n-aria="rib.arcAria" data-i18n-tip="tip.arc">
+                <svg viewBox="0 0 32 32"><path d="M7 23A12 12 0 0 1 25 9" fill="none" stroke="var(--cu-accent-ink)" stroke-width="2.2"/><circle cx="7" cy="23" r="2.2" fill="#D98A2B"/><circle cx="25" cy="9" r="2.2" fill="#D98A2B"/></svg>
+                <span data-i18n="rib.arcAria">Дуга</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="text" id="toolText" aria-label="Векторный текст" data-tip-title="Векторный текст" data-tip-desc="Добавить векторную надпись в выбранный слой на лист." data-i18n-aria="rib.textAria" data-i18n-tip="tip.text">
-                <svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M8 19h8"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="btnOpenShapeDialog" aria-label="По точным размерам" data-tip-title="Построить по размерам" data-tip-desc="Создать фигуру или параметрическую деталь по точным миллиметрам." data-i18n-aria="rib.shapeDlgAria" data-i18n-tip="tip.shapeDlg">
-                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="12" height="12" rx="1"/><path d="M4 19h12M19 4v12M16 19l-2-1.5M4 19l2-1.5M19 4l-1.5 2M19 16l-1.5-2"/></svg>
-              </button>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" data-draw-tool="text" id="toolText" aria-label="Векторный текст" data-tip-title="Векторный текст" data-tip-desc="Добавить векторную надпись в выбранный слой на лист." data-i18n-aria="rib.textAria" data-i18n-tip="tip.text">
+                  <svg viewBox="0 0 24 24"><path d="M5 6h14M12 6v13M8 19h8" stroke="var(--cu-accent-ink)" stroke-width="2" stroke-linecap="round"/></svg>
+                  <span data-i18n="rib.textShort">Текст</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="btnOpenShapeDialog" aria-label="По точным размерам" data-tip-title="Построить по размерам" data-tip-desc="Создать фигуру или параметрическую деталь по точным миллиметрам." data-i18n-aria="rib.shapeDlgAria" data-i18n-tip="tip.shapeDlg">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="4" width="12" height="12" rx="1" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><path d="M4 19h12M19 4v12" stroke="#C77A1D" stroke-width="1.7" stroke-linecap="round"/></svg>
+                  <span data-i18n="rib.shapeShort">По размерам</span>
+                </button>
+              </div>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpPrims">Примитивы</span>
           </div>
           <div class="cn-rib-sep"></div>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" data-draw-tool="trim" id="toolTrim" aria-label="Обрезать" data-tip-title="Обрезка (Trim)" data-tip-desc="Отсечь участок линии, дуги, окружности или детали до пересечения с другой линией." data-i18n-aria="rib.trimAria" data-i18n-tip="tip.trim">
-                <svg viewBox="0 0 24 24"><circle cx="6.5" cy="7" r="2.5"/><circle cx="6.5" cy="17" r="2.5"/><path d="M8.7 8.4L19 16M8.7 15.6L19 8M15 4v16"/></svg>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" data-draw-tool="trim" id="toolTrim" aria-label="Обрезать" data-tip-title="Обрезка (Trim)" data-tip-desc="Отсечь участок линии, дуги, окружности или детали до пересечения с другой линией." data-i18n-aria="rib.trimAria" data-i18n-tip="tip.trim">
+                  <svg viewBox="0 0 24 24"><circle cx="6.5" cy="7" r="2.2" fill="none" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><circle cx="6.5" cy="17" r="2.2" fill="none" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><path d="M8.7 8.4L19 16M8.7 15.6L19 8" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><path d="M15 4v16" stroke="#C77A1D" stroke-width="1.8"/></svg>
+                  <span data-i18n="rib.trimAria">Обрезать</span>
+                </button>
+                <button type="button" class="cn-rb-sm" data-draw-tool="extend" id="toolExtend" aria-label="Удлинить" data-tip-title="Удлинение до линии (Extend)" data-tip-desc="Кликните ближе к концу отрезка или дуги — он вытянется до пересечения с границей." data-i18n-aria="rib.extendAria" data-i18n-tip="tip.extend">
+                  <svg viewBox="0 0 24 24"><path d="M4 17l12-12M14 5h2v2" fill="none" stroke="var(--cu-accent-ink)" stroke-width="1.8" stroke-linecap="round"/><line x1="18" y1="3" x2="18" y2="21" stroke="#C77A1D" stroke-width="1.8"/></svg>
+                  <span data-i18n="rib.extendAria">Удлинить</span>
+                </button>
+              </div>
+              <button type="button" class="cn-rb-lg" data-draw-tool="split" id="toolSplit" aria-label="Разрезать деталь" data-tip-title="Разрезать деталь по линии" data-tip-desc="Кликните по линии, пересекающей деталь — она разделится на две независимые замкнутые детали." data-i18n-aria="rib.splitAria" data-i18n-tip="tip.split">
+                <svg viewBox="0 0 32 32"><path d="M16 4v24" stroke="var(--cu-err)" stroke-width="2"/><rect x="5" y="9" width="7" height="14" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><rect x="20" y="9" width="7" height="14" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.6"/></svg>
+                <span data-i18n="rib.splitShort">Разрезать</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="split" id="toolSplit" aria-label="Разрезать деталь" data-tip-title="Разрезать деталь по линии" data-tip-desc="Кликните по линии, пересекающей деталь — она разделится на две независимые замкнутые детали." data-i18n-aria="rib.splitAria" data-i18n-tip="tip.split">
-                <svg viewBox="0 0 24 24"><path d="M12 3v18"/><path d="M4 7h5v10H4zM15 7h5v10h-5z"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="extend" id="toolExtend" aria-label="Удлинить" data-tip-title="Удлинение до линии (Extend)" data-tip-desc="Кликните ближе к концу отрезка или дуги — он вытянется до пересечения с границей." data-i18n-aria="rib.extendAria" data-i18n-tip="tip.extend">
-                <svg viewBox="0 0 24 24"><path d="M4 17l8-8M12 9h0" stroke-dasharray="none"/><path d="M12 9l4-4M14 5h2v2" /><line x1="18" y1="3" x2="18" y2="21"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="btnOpenScaleDlg" aria-label="Масштабировать" data-tip-title="Масштабировать (Scale)" data-tip-desc="Изменить масштаб выбранной фигуры графики или контура детали." data-i18n-aria="rib.scaleDlgAria" data-i18n-tip="tip.scaleDlg">
-                <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="btnExplodeTarget" aria-label="Разбить на примитивы" data-tip-title="Разбить на примитивы (Explode)" data-tip-desc="Превратить прямоугольник, текст или деталь в отдельные отрезки и дуги." data-i18n-aria="rib.explodeAria" data-i18n-tip="tip.explode">
-                <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" stroke-dasharray="3 2"/><circle cx="5" cy="5" r="1.5"/><circle cx="19" cy="5" r="1.5"/><circle cx="19" cy="19" r="1.5"/><circle cx="5" cy="19" r="1.5"/></svg>
-              </button>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="btnOpenScaleDlg" aria-label="Масштабировать" data-tip-title="Масштабировать (Scale)" data-tip-desc="Изменить масштаб выбранной фигуры графики или контура детали." data-i18n-aria="rib.scaleDlgAria" data-i18n-tip="tip.scaleDlg">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="10" width="8" height="8" rx="1" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><path d="M14 4h6v6M20 4l-7 7" stroke="var(--cu-accent-ink)" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>
+                  <span data-i18n="rib.scaleShort">Масштаб</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="btnExplodeTarget" aria-label="Разбить на примитивы" data-tip-title="Разбить на примитивы (Explode)" data-tip-desc="Превратить прямоугольник, текст или деталь в отдельные отрезки и дуги." data-i18n-aria="rib.explodeAria" data-i18n-tip="tip.explode">
+                  <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" fill="none" stroke="var(--cu-accent-ink)" stroke-width="1.6" stroke-dasharray="3 2"/><circle cx="5" cy="5" r="1.5" fill="#D98A2B"/><circle cx="19" cy="5" r="1.5" fill="#D98A2B"/><circle cx="19" cy="19" r="1.5" fill="#D98A2B"/><circle cx="5" cy="19" r="1.5" fill="#D98A2B"/></svg>
+                  <span data-i18n="rib.explodeShort">Разбить</span>
+                </button>
+              </div>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpCad">Редактор CAD</span>
           </div>
           <div class="cn-rib-sep"></div>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" id="btnOpenRectArray" aria-label="Прямоугольный массив" data-tip-title="Прямоугольный массив" data-tip-desc="Размножить выбранную фигуру или деталь сеткой X×Y." data-i18n-aria="rib.rectArrAria" data-i18n-tip="tip.rectArr">
-                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></svg>
+              <button type="button" class="cn-rb-lg" id="btnOpenRectArray" aria-label="Прямоугольный массив" data-tip-title="Прямоугольный массив" data-tip-desc="Размножить выбранную фигуру или деталь сеткой X×Y." data-i18n-aria="rib.rectArrAria" data-i18n-tip="tip.rectArr">
+                <svg viewBox="0 0 32 32"><rect x="5" y="5" width="9" height="9" rx="1.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><rect x="18" y="5" width="9" height="9" rx="1.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><rect x="5" y="18" width="9" height="9" rx="1.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><rect x="18" y="18" width="9" height="9" rx="1.5" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.6"/></svg>
+                <span data-i18n="rib.rectArrShort">Сетка X×Y</span>
               </button>
-              <button type="button" class="cn-rib-sq" id="btnOpenCircArray" aria-label="Круговой массив" data-tip-title="Круговой массив" data-tip-desc="Размножить выбранную фигуру или деталь по окружности или дуге." data-i18n-aria="rib.circArrAria" data-i18n-tip="tip.circArr">
-                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><circle cx="12" cy="4.5" r="2"/><circle cx="18.5" cy="8.5" r="2"/><circle cx="18.5" cy="15.5" r="2"/><circle cx="12" cy="19.5" r="2"/><circle cx="5.5" cy="15.5" r="2"/><circle cx="5.5" cy="8.5" r="2"/></svg>
+              <button type="button" class="cn-rb-lg" id="btnOpenCircArray" aria-label="Круговой массив" data-tip-title="Круговой массив" data-tip-desc="Размножить выбранную фигуру или деталь по окружности или дуге." data-i18n-aria="rib.circArrAria" data-i18n-tip="tip.circArr">
+                <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="2.5" fill="#D98A2B"/><circle cx="16" cy="6" r="2.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.5"/><circle cx="24.5" cy="11" r="2.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.5"/><circle cx="24.5" cy="21" r="2.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.5"/><circle cx="16" cy="26" r="2.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.5"/><circle cx="7.5" cy="21" r="2.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.5"/><circle cx="7.5" cy="11" r="2.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.5"/></svg>
+                <span data-i18n="rib.circArrShort">По кругу</span>
               </button>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpArrays">Массивы</span>
@@ -198,17 +352,23 @@
           <div class="cn-rib-sep"></div>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" id="btnConvertToPart" aria-label="Собрать в деталь" data-tip-title="Собрать в деталь" data-tip-desc="Превратить графику листа в деталь раскроя в списке проекта." data-i18n-aria="rib.toPartAria" data-i18n-tip="tip.toPart">
-                <svg viewBox="0 0 24 24"><polygon points="12,3 20,7.5 20,16.5 12,21 4,16.5 4,7.5"/><path d="M12 12v9M12 12l8-4.5M12 12L4 7.5"/></svg>
+              <button type="button" class="cn-rb-lg" id="btnConvertToPart" aria-label="Собрать в деталь" data-tip-title="Собрать в деталь" data-tip-desc="Превратить графику листа в деталь раскроя в списке проекта." data-i18n-aria="rib.toPartAria" data-i18n-tip="tip.toPart">
+                <svg viewBox="0 0 32 32"><polygon points="16,4 27,10 27,22 16,28 5,22 5,10" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.8"/><path d="M16 16v12M16 16l11-6M16 16L5 10" stroke="var(--cu-ok)" stroke-width="1.5"/></svg>
+                <span data-i18n="rib.toPartAria">В деталь</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-act="undo" id="ribBtnDrawUndo" aria-label="Отменить" data-tip-title="Отменить" data-tip-desc="Отменить последнее графическое действие или операцию CAD." data-tip-key="Ctrl+Z" data-i18n-aria="rib.undoAria" data-i18n-tip="tip.drawUndo">
-                <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq is-danger" id="btnDeleteGraphic" aria-label="Удалить фигуру" data-tip-title="Удалить выбранную фигуру" data-tip-desc="Удалить выделенный элемент свободной графики с листа." data-tip-key="Delete" data-i18n-aria="rib.delGraphicAria" data-i18n-tip="tip.delGraphic">
-                <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="btnClearGraphics" aria-label="Очистить графику" data-tip-title="Очистить графику листа" data-tip-desc="Удалить всю свободную графику с активного листа (детали остаются)." data-i18n-aria="rib.clearGraphicsAria" data-i18n-tip="tip.clearGraphics">
-                <svg viewBox="0 0 24 24"><path d="M3 20h18"/><path d="M16 4l4 4-9 9H7v-4z"/></svg>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" data-act="undo" id="ribBtnDrawUndo" aria-label="Отменить" data-tip-title="Отменить" data-tip-desc="Отменить последнее графическое действие или операцию CAD." data-tip-key="Ctrl+Z" data-i18n-aria="rib.undoAria" data-i18n-tip="tip.drawUndo">
+                  <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="var(--cu-accent-ink)" stroke-width="1.8" stroke-linecap="round"/></svg>
+                  <span data-i18n="rib.undoAria">Отменить</span>
+                </button>
+                <button type="button" class="cn-rb-sm is-danger" id="btnDeleteGraphic" aria-label="Удалить фигуру" data-tip-title="Удалить выбранную фигуру" data-tip-desc="Удалить выделенный элемент свободной графики с листа." data-tip-key="Delete" data-i18n-aria="rib.delGraphicAria" data-i18n-tip="tip.delGraphic">
+                  <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                  <span data-i18n="rib.delGraphicShort">Удалить</span>
+                </button>
+              </div>
+              <button type="button" class="cn-rb-lg" id="btnClearGraphics" aria-label="Очистить графику" data-tip-title="Очистить графику листа" data-tip-desc="Удалить всю свободную графику с активного листа (детали остаются)." data-i18n-aria="rib.clearGraphicsAria" data-i18n-tip="tip.clearGraphics">
+                <svg viewBox="0 0 32 32"><path d="M4 26h24" stroke="var(--cu-ink-3)" stroke-width="2" stroke-linecap="round"/><path d="M21 6l5 5-12 12H9v-5z" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.8" stroke-linejoin="round"/></svg>
+                <span data-i18n="rib.clearGraphicsShort">Очистить</span>
               </button>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpOps">Операции</span>
@@ -218,38 +378,53 @@
         <div class="cn-rib-pane" id="ribPaneCam" hidden>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" data-act="combineSelected" id="ribBtnCombine" aria-label="Объединить детали" data-tip-title="Объединить детали в блок" data-tip-desc="Связать 2 и более выбранные детали в единый блок резки (перемещаются и экспортируются в CypCut как единый Block)." data-i18n-aria="rib.combineAria" data-i18n-tip="tip.combine">
-                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="8" rx="1.5"/><rect x="13" y="12" width="8" height="8" rx="1.5"/><path d="M8 15h3v3M16 9h-3V6" stroke-dasharray="2 2"/></svg>
+              <button type="button" class="cn-rb-lg" data-act="coedgeSelected" id="ribBtnCoedge" aria-label="Совмещённый рез краями" data-tip-title="Объединить краями (Coedge)" data-tip-desc="Придвинуть выбранные детали вплотную с зазором 2 × компенсация реза, чтобы прорезать общую грань за один проход лазера." data-i18n-aria="rib.coedgeAria" data-i18n-tip="tip.coedge">
+                <svg viewBox="0 0 32 32"><rect x="5" y="6" width="22" height="10" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.7"/><rect x="5" y="16" width="22" height="10" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.7"/><line x1="3" y1="16" x2="29" y2="16" stroke="#D98A2B" stroke-width="2.4"/></svg>
+                <span>Coedge</span>
               </button>
-              <button type="button" class="cn-rib-sq" data-act="coedgeSelected" id="ribBtnCoedge" aria-label="Совмещённый рез краями" data-tip-title="Объединить краями (Coedge)" data-tip-desc="Придвинуть выбранные детали вплотную с зазором 2 × компенсация реза, чтобы прорезать общую грань за один проход лазера." data-i18n-aria="rib.coedgeAria" data-i18n-tip="tip.coedge">
-                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="8"/><rect x="4" y="12" width="16" height="8"/><line x1="2" y1="12" x2="22" y2="12" stroke-width="2.2"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-act="ungroupSelected" id="ribBtnUngroup" aria-label="Разъединить блок" data-tip-title="Разъединить блок" data-tip-desc="Разбить выбранный объединённый блок или совмещённый рез обратно на независимые детали." data-i18n-aria="rib.ungroupAria" data-i18n-tip="tip.ungroup">
-                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1"/><rect x="14" y="13" width="7" height="7" rx="1"/><path d="M15 5l4 4M19 5l-4 4"/></svg>
-              </button>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" data-act="combineSelected" id="ribBtnCombine" aria-label="Объединить детали" data-tip-title="Объединить детали в блок" data-tip-desc="Связать 2 и более выбранные детали в единый блок резки (перемещаются и экспортируются в CypCut как единый Block)." data-i18n-aria="rib.combineAria" data-i18n-tip="tip.combine">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="8" rx="1.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><rect x="13" y="12" width="8" height="8" rx="1.5" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.6"/><path d="M8 15h3v3M16 9h-3V6" fill="none" stroke="#D98A2B" stroke-width="1.7" stroke-dasharray="2 2"/></svg>
+                  <span data-i18n="rib.combineShort">В блок</span>
+                </button>
+                <button type="button" class="cn-rb-sm" data-act="ungroupSelected" id="ribBtnUngroup" aria-label="Разъединить блок" data-tip-title="Разъединить блок" data-tip-desc="Разбить выбранный объединённый блок или совмещённый рез обратно на независимые детали." data-i18n-aria="rib.ungroupAria" data-i18n-tip="tip.ungroup">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><rect x="14" y="13" width="7" height="7" rx="1" fill="#FCEEDB" stroke="#C77A1D" stroke-width="1.6"/><path d="M15 5l4 4M19 5l-4 4" stroke="var(--cu-err)" stroke-width="1.7"/></svg>
+                  <span data-i18n="rib.ungroupShort">Разбить</span>
+                </button>
+              </div>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpGroup">Объединение</span>
           </div>
           <div class="cn-rib-sep"></div>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" id="ribBtnSortSmart" aria-label="Умная сортировка" data-tip-title="Умная сортировка резки" data-tip-desc="Сначала вложенные детали внутри окон, затем кратчайший холостой ход с 2-opt." data-i18n-aria="rib.sortSmartAria" data-i18n-tip="tip.sortSmart">
-                <svg viewBox="0 0 24 24"><circle cx="5" cy="18" r="2"/><circle cx="12" cy="6" r="2"/><circle cx="19" cy="16" r="2"/><path d="M6.5 16.3L10.8 7.8M13.3 7.7l4.4 6.6"/><path d="M16 15h3v-3"/></svg>
+              <button type="button" class="cn-rb-lg" id="ribBtnSortSmart" aria-label="Умная сортировка" data-tip-title="Умная сортировка резки" data-tip-desc="Сначала вложенные детали внутри окон, затем кратчайший холостой ход с 2-opt." data-i18n-aria="rib.sortSmartAria" data-i18n-tip="tip.sortSmart">
+                <svg viewBox="0 0 32 32"><circle cx="7" cy="24" r="3" fill="var(--cu-accent-ink)"/><circle cx="16" cy="8" r="3" fill="#D98A2B"/><circle cx="25" cy="22" r="3" fill="var(--cu-ok)"/><path d="M8.5 21.5L14.5 10.5M17.5 10.5L23.5 19.5" stroke="var(--cu-ink-2)" stroke-width="1.8"/></svg>
+                <span data-i18n="rib.sortSmartShort">Сортировка</span>
               </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnSortSnakeX" aria-label="Змейка по X" data-tip-title="Сортировка змейкой по X" data-tip-desc="Упорядочить резку деталей вертикальными полосами слева направо (вложенные детали раньше рамок)." data-i18n-aria="rib.sortSnakeXAria" data-i18n-tip="tip.sortSnakeX">
-                <svg viewBox="0 0 24 24"><path d="M5 19V5h7v14h7V5"/><path d="M17 8l2-3 2 3"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnSortSnakeY" aria-label="Змейка по Y" data-tip-title="Сортировка змейкой по Y" data-tip-desc="Упорядочить резку горизонтальными рядами снизу вверх (вложенные детали раньше рамок)." data-i18n-aria="rib.sortSnakeYAria" data-i18n-tip="tip.sortSnakeY">
-                <svg viewBox="0 0 24 24"><path d="M5 19h14v-7H5V5h14"/><path d="M16 3l3 2-3 2"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnCutFirst" aria-label="Резать первой" data-tip-title="Поставить первой в резке (#1)" data-tip-desc="Переместить выбранную деталь или блок в самое начало очереди резки листа." data-i18n-aria="rib.cutFirstAria" data-i18n-tip="tip.cutFirst">
-                <svg viewBox="0 0 24 24"><path d="M12 19V6M7 11l5-5 5 5"/><line x1="6" y1="3" x2="18" y2="3"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnShowCamOverlay" aria-label="Показать траекторию" data-tip-title="Показать / скрыть траекторию CAM" data-tip-desc="Отображать или скрывать на листе номера очереди резки, холостой ход, направление по контурам, врезки и микроперемычки." data-i18n-aria="rib.camOverlayAria" data-i18n-tip="tip.camOverlay">
-                <svg viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="3"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnSimulate" aria-label="Симуляция резки" data-tip-title="Симуляция резки лазером" data-tip-desc="Запустить пошаговую анимацию движения лазерной головы с заданной скоростью резки, врезками и холостыми переходами." data-i18n-aria="rib.simulateAria" data-i18n-tip="tip.simulate">
-                <svg viewBox="0 0 24 24"><polygon points="6,4 20,12 6,20"/></svg>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="ribBtnSortSnakeX" aria-label="Змейка по X" data-tip-title="Сортировка змейкой по X" data-tip-desc="Упорядочить резку деталей вертикальными полосами слева направо (вложенные детали раньше рамок)." data-i18n-aria="rib.sortSnakeXAria" data-i18n-tip="tip.sortSnakeX">
+                  <svg viewBox="0 0 24 24"><path d="M5 19V5h7v14h7V5" fill="none" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><path d="M17 8l2-3 2 3" fill="none" stroke="#D98A2B" stroke-width="1.8"/></svg>
+                  <span data-i18n="rib.sortSnakeXAria">Змейка по X</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="ribBtnSortSnakeY" aria-label="Змейка по Y" data-tip-title="Сортировка змейкой по Y" data-tip-desc="Упорядочить резку горизонтальными рядами снизу вверх (вложенные детали раньше рамок)." data-i18n-aria="rib.sortSnakeYAria" data-i18n-tip="tip.sortSnakeY">
+                  <svg viewBox="0 0 24 24"><path d="M5 19h14v-7H5V5h14" fill="none" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><path d="M16 3l3 2-3 2" fill="none" stroke="#D98A2B" stroke-width="1.8"/></svg>
+                  <span data-i18n="rib.sortSnakeYAria">Змейка по Y</span>
+                </button>
+              </div>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="ribBtnCutFirst" aria-label="Резать первой" data-tip-title="Поставить первой в резке (#1)" data-tip-desc="Переместить выбранную деталь или блок в самое начало очереди резки листа." data-i18n-aria="rib.cutFirstAria" data-i18n-tip="tip.cutFirst">
+                  <svg viewBox="0 0 24 24"><path d="M12 19V6M7 11l5-5 5 5" fill="none" stroke="var(--cu-ok)" stroke-width="2"/><line x1="6" y1="3" x2="18" y2="3" stroke="var(--cu-accent-ink)" stroke-width="2"/></svg>
+                  <span data-i18n="rib.cutFirstAria">Резать первой</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="ribBtnShowCamOverlay" aria-label="Показать траекторию" data-tip-title="Показать / скрыть траекторию CAM" data-tip-desc="Отображать или скрывать на листе номера очереди резки, холостой ход, направление по контурам, врезки и микроперемычки." data-i18n-aria="rib.camOverlayAria" data-i18n-tip="tip.camOverlay">
+                  <svg viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.7"/><circle cx="12" cy="12" r="3" fill="var(--cu-accent-ink)"/></svg>
+                  <span data-i18n="rib.camOverlayShort">Траектория</span>
+                </button>
+              </div>
+              <button type="button" class="cn-rb-lg" id="ribBtnSimulate" aria-label="Симуляция резки" data-tip-title="Симуляция резки лазером" data-tip-desc="Запустить пошаговую анимацию движения лазерной головы с заданной скоростью резки, врезками и холостыми переходами." data-i18n-aria="rib.simulateAria" data-i18n-tip="tip.simulate">
+                <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><polygon points="13,10 23,16 13,22" fill="var(--cu-accent-ink)"/></svg>
+                <span data-i18n="rib.simulateShort">Симуляция</span>
               </button>
             </div>
             <span class="cn-rib-lbl" data-i18n="rib.grpCutOrder">Порядок резки</span>
@@ -257,35 +432,50 @@
           <div class="cn-rib-sep"></div>
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
-              <button type="button" class="cn-rib-sq" id="ribBtnToggleLead" aria-label="Врезки" data-tip-title="Врезки (Lead-in / Lead-out)" data-tip-desc="Включить или выключить автоматические линии врезки снаружи контуров и внутри отверстий." data-i18n-aria="rib.leadAria" data-i18n-tip="tip.lead">
-                <svg viewBox="0 0 24 24"><rect x="7" y="6" width="13" height="12" rx="1.5"/><path d="M2 15l5-3"/><circle cx="2" cy="15" r="1.6"/></svg>
+              <button type="button" class="cn-rb-lg" id="ribBtnToggleLead" aria-label="Врезки" data-tip-title="Врезки (Lead-in / Lead-out)" data-tip-desc="Включить или выключить автоматические линии врезки снаружи контуров и внутри отверстий." data-i18n-aria="rib.leadAria" data-i18n-tip="tip.lead">
+                <svg viewBox="0 0 32 32"><rect x="10" y="7" width="16" height="18" rx="2" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><path d="M4 22l6-4" stroke="#D98A2B" stroke-width="2.2"/><circle cx="4" cy="22" r="2.2" fill="#D98A2B"/></svg>
+                <span data-i18n="rib.leadAria">Врезки</span>
               </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnToggleKerf" aria-label="Компенсация реза" data-tip-title="Компенсация реза (Kerf)" data-tip-desc="Включить или выключить экспорт компенсации ширины луча (наружу для деталей, внутрь для отверстий)." data-i18n-aria="rib.kerfAria" data-i18n-tip="tip.kerf">
-                <svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1"/><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/></svg>
+              <button type="button" class="cn-rb-lg" id="ribBtnToggleKerf" aria-label="Компенсация реза" data-tip-title="Компенсация реза (Kerf)" data-tip-desc="Включить или выключить экспорт компенсации ширины луча (наружу для деталей, внутрь для отверстий)." data-i18n-aria="rib.kerfAria" data-i18n-tip="tip.kerf">
+                <svg viewBox="0 0 32 32"><rect x="9" y="9" width="14" height="14" rx="1.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><rect x="5" y="5" width="22" height="22" rx="2.5" fill="none" stroke="#D98A2B" stroke-dasharray="3 2" stroke-width="1.6"/></svg>
+                <span>Kerf</span>
               </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnToggleMj" aria-label="Микроперемычки" data-tip-title="Авто-микроперемычки" data-tip-desc="Включить или выключить автоматические микроперемычки на контурах резки." data-i18n-aria="rib.autoMjAria" data-i18n-tip="tip.autoMj">
-                <svg viewBox="0 0 24 24"><path d="M4 8V5h16v14H4v-3"/><circle cx="4" cy="12" r="2"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="microjoint" id="toolMicrojoint" aria-label="Перемычка вручную" data-tip-title="Микроперемычка кликом" data-tip-desc="Кликните по режущему контуру детали, чтобы поставить или убрать микроперемычку в указанной точке." data-i18n-aria="rib.manMjAria" data-i18n-tip="tip.manMj">
-                <svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="21" y2="12"/><circle cx="12" cy="12" r="2.5"/><path d="M12 4v4M12 16v4"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-draw-tool="contour" id="toolContour" aria-label="Выбор контуров" data-tip-title="Выбор контуров (Наружный ↔ Внутренний)" data-tip-desc="Выделяйте отдельные контуры детали (клик, Ctrl/Shift для нескольких или рамкой), чтобы поменять тип Наружный ↔ Внутренний и направление врезки." data-i18n-aria="rib.contourAria" data-i18n-tip="tip.contour">
-                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="8" y="9" width="8" height="6" rx="1" stroke-dasharray="2.5 1.5"/><path d="M12 1v3M12 12l2-2"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnCamDialog" aria-label="Параметры CAM" data-tip-title="Настроить врезки, Kerf и перемычки" data-tip-desc="Открыть параметры длины/типа врезок, величины компенсации реза и ширины микроперемычек." data-i18n-aria="rib.camDlgAria" data-i18n-tip="tip.camDlg">
-                <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" id="ribBtnExportRemnants" aria-label="Деловые куски в экспорт" data-tip-title="Экспортировать деловые куски (.lxds / .dxf)" data-tip-desc="Включать вырез деловых остатков и гравировку их размеров при экспорте в .lxds и .dxf." data-i18n-aria="rib.exportRemnantsAria" data-i18n-tip="tip.exportRemnants">
-                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M8 9h8M8 13h5M15 16l2 2 3-3"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-act="exportLxds" id="ribBtnExportLxds" aria-label="Экспорт CypCut" data-tip-title="Экспорт готовой программы в CypCut (.lxds)" data-tip-desc="Сохранить раскладку со всеми блоками, порядком резки, врезками, компенсациями и микроперемычками в формат .lxds." data-i18n-aria="rib.exportLxdsAria" data-i18n-tip="tip.exportLxds">
-                <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-              </button>
-              <button type="button" class="cn-rib-sq" data-act="exportNsp" id="ribBtnExportNsp" aria-label="Экспорт RayTools" data-tip-title="Экспорт готовой программы в RayTools (.nsp)" data-tip-desc="Сохранить раскладку со слоями CUT/ENGRAVE, дугами, врезками и компенсацией реза в формат RayTools .nsp." data-i18n-aria="rib.exportNspAria" data-i18n-tip="tip.exportNsp">
-                <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/><circle cx="19" cy="6" r="2.2"/></svg>
-              </button>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="ribBtnToggleMj" aria-label="Микроперемычки" data-tip-title="Авто-микроперемычки" data-tip-desc="Включить или выключить автоматические микроперемычки на контурах резки." data-i18n-aria="rib.autoMjAria" data-i18n-tip="tip.autoMj">
+                  <svg viewBox="0 0 24 24"><path d="M4 8V5h16v14H4v-3" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.7"/><circle cx="4" cy="12" r="2.2" fill="#D98A2B"/></svg>
+                  <span data-i18n="rib.autoMjShort">Авто-перем.</span>
+                </button>
+                <button type="button" class="cn-rb-sm" data-draw-tool="microjoint" id="toolMicrojoint" aria-label="Перемычка вручную" data-tip-title="Микроперемычка кликом" data-tip-desc="Кликните по режущему контуру детали, чтобы поставить или убрать микроперемычку в указанной точке." data-i18n-aria="rib.manMjAria" data-i18n-tip="tip.manMj">
+                  <svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="9" y2="12" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><line x1="15" y1="12" x2="21" y2="12" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><circle cx="12" cy="12" r="2.5" fill="#D98A2B"/><path d="M12 4v4M12 16v4" stroke="#D98A2B" stroke-width="1.7"/></svg>
+                  <span data-i18n="rib.manMjShort">Перем. кликом</span>
+                </button>
+              </div>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" data-draw-tool="contour" id="toolContour" aria-label="Выбор контуров" data-tip-title="Выбор контуров (Наружный ↔ Внутренний)" data-tip-desc="Выделяйте отдельные контуры детали (клик, Ctrl/Shift для нескольких или рамкой), чтобы поменять тип Наружный ↔ Внутренний и направление врезки." data-i18n-aria="rib.contourAria" data-i18n-tip="tip.contour">
+                  <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.6"/><rect x="8" y="9" width="8" height="6" rx="1" fill="var(--cu-surface)" stroke="#D98A2B" stroke-dasharray="2.5 1.5" stroke-width="1.5"/></svg>
+                  <span data-i18n="rib.contourShort">Контуры</span>
+                </button>
+                <button type="button" class="cn-rb-sm" id="ribBtnCamDialog" aria-label="Параметры CAM" data-tip-title="Настроить врезки, Kerf и перемычки" data-tip-desc="Открыть параметры длины/типа врезок, величины компенсации реза и ширины микроперемычек." data-i18n-aria="rib.camDlgAria" data-i18n-tip="tip.camDlg">
+                  <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6" stroke="var(--cu-ink-2)" stroke-width="1.7"/><circle cx="9" cy="6" r="2" fill="var(--cu-accent)"/><line x1="4" y1="12" x2="20" y2="12" stroke="var(--cu-ink-2)" stroke-width="1.7"/><circle cx="15" cy="12" r="2" fill="#D98A2B"/><line x1="4" y1="18" x2="20" y2="18" stroke="var(--cu-ink-2)" stroke-width="1.7"/><circle cx="11" cy="18" r="2" fill="var(--cu-ok)"/></svg>
+                  <span data-i18n="rib.camDlgShort">Параметры CAM</span>
+                </button>
+              </div>
+              <div class="cn-rb-stack">
+                <button type="button" class="cn-rb-sm" id="ribBtnExportRemnants" aria-label="Деловые куски в экспорт" data-tip-title="Экспортировать деловые куски (.lxds / .dxf)" data-tip-desc="Включать вырез деловых остатков и гравировку их размеров при экспорте." data-i18n-aria="rib.exportRemnantsAria" data-i18n-tip="tip.exportRemnants">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1.5" fill="var(--cu-ok-soft)" stroke="var(--cu-ok)" stroke-width="1.6"/><path d="M8 9h8M8 13h5M15 16l2 2 3-3" fill="none" stroke="var(--cu-ok)" stroke-width="1.7"/></svg>
+                  <span data-i18n="rib.exportRemnantsShort">Остатки в ЧПУ</span>
+                </button>
+                <div class="cn-cam-exp-row">
+                  <button type="button" class="cn-rb-sm" data-act="exportLxds" id="ribBtnExportLxds" aria-label="Экспорт CypCut" data-tip-title="Экспорт готовой программы в CypCut (.lxds)" data-tip-desc="Сохранить раскладку со всеми блоками, порядком резки, врезками, компенсациями и микроперемычками в формат .lxds." data-i18n-aria="rib.exportLxdsAria" data-i18n-tip="tip.exportLxds">
+                    <span>CypCut</span>
+                  </button>
+                  <button type="button" class="cn-rb-sm" data-act="exportNsp" id="ribBtnExportNsp" aria-label="Экспорт RayTools" data-tip-title="Экспорт готовой программы в RayTools (.nsp)" data-tip-desc="Сохранить раскладку со слоями CUT/ENGRAVE, дугами, врезками и компенсацией реза в формат RayTools .nsp." data-i18n-aria="rib.exportNspAria" data-i18n-tip="tip.exportNsp">
+                    <span>RayTools</span>
+                  </button>
+                </div>
+              </div>
             </div>
-            <span class="cn-rib-lbl" data-i18n="rib.grpCam">Подготовка CypCut</span>
+            <span class="cn-rib-lbl" data-i18n="rib.grpCam">Подготовка ЧПУ</span>
           </div>
         </div>
       </div>
@@ -293,17 +483,69 @@
 
     <!-- Main 3-column workspace -->
     <main class="cn-workspace" id="workspace">
-      <!-- Left Sidebar: Sheet/Optimize + Parts -->
+      <!-- Left Sidebar: 2 Tabs (Parts / Stock) + Pinned Optimization Footer -->
       <aside class="cn-left" id="leftPanel">
-        <div class="cn-left-scroll">
+        <div class="cn-left-tabs">
+          <button type="button" class="cn-left-tab is-on" id="tabLeftParts">
+            <span data-i18n="left.tabParts">Детали</span>
+            <span class="cn-tab-badge" id="badgePartsCount">0</span>
+          </button>
+          <button type="button" class="cn-left-tab" id="tabLeftStock">
+            <span data-i18n="left.tabStock">Заготовки</span>
+            <span class="cn-tab-badge" id="badgeStockCount">0</span>
+            <span class="cn-tab-badge is-warn" id="badgeUnresolvedTab" hidden>⚠ 0</span>
+          </button>
+        </div>
+
+        <div class="cn-unresolved-bar" id="unresolvedBanner" hidden>
+          <div>
+            <b id="unresolvedTitle">⚠ 0 дет. без материала/толщины</b>
+            <small data-i18n="left.unresSub">Уточните перед раскладкой — неоднозначностей не будет</small>
+          </div>
+          <button type="button" class="cu-btn cu-btn-sm cn-btn-warn" id="btnOpenUnresolved" data-i18n="left.unresFill">Заполнить…</button>
+        </div>
+
+        <!-- Tab 1: Full-Height Project Parts -->
+        <div class="cn-left-pane" id="leftPaneParts">
+          <section class="cu-sec cn-parts-sec" id="secParts">
+            <div class="cu-sec-h is-static"><span data-i18n="left.secParts">Детали проекта</span><span class="cu-sum" id="sumParts">0 поз. · 0 шт.</span></div>
+            <div class="cn-parts-tools">
+              <div class="cu-field cn-search-field">
+                <input id="inpPartSearch" type="search" placeholder="Поиск детали…" data-i18n-ph="left.searchPh">
+              </div>
+              <button type="button" class="cu-btn cu-btn-sm" id="btnConsolidate" data-act="consolidate" title="Найти одинаковые детали и объединить их количество" data-i18n="left.consolidate" data-i18n-title="left.consolidateTip">Объед. дубли</button>
+            </div>
+            <div class="cn-parts-subbar" id="partsSubbar">
+              <label class="cu-switch cn-mirror-all-sw" title="Разрешить или запретить автозеркалирование сразу для всех деталей проекта" data-i18n-title="left.mirrorAllTip">
+                <input type="checkbox" id="chkMirrorAll"><span class="cu-switch-t"></span><span data-i18n="left.mirrorAll">Зеркало для всех</span>
+              </label>
+            </div>
+            <div class="cn-parts-list" id="partsList">
+              <div class="cu-empty" data-i18n="left.partsEmpty">Пока нет деталей. Перетащите файлы на окно или нажмите «Импорт».</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Tab 2: Stock Sheet Cards (grouped by Material x Thickness) + Default Sheet Settings -->
+        <div class="cn-left-pane cn-left-pane-scroll" id="leftPaneStock" hidden>
+          <div class="cn-stock-hint" data-i18n="left.stockHint">Карточки создаются по материалу и толщине. Двойной клик — настройка листа.</div>
+          <div class="cn-stock-list" id="stockCardsList"></div>
+
           <section class="cu-sec" data-cu-id="sheet" id="secSheet">
-            <div class="cu-sec-h"><span data-i18n="left.secSheet">Лист и расчёт</span><span class="cu-sum" id="sumSheet">3000 × 1500 · 90°</span></div>
+            <div class="cu-sec-h"><span data-i18n="left.secSheetDefaults">Параметры по умолчанию</span><span class="cu-sum" id="sumSheet">3000 × 1500 · 90°</span></div>
             <div class="cu-sec-c">
               <div class="cu-row">
                 <label for="presetSelect" data-i18n="left.preset">Формат</label>
                 <div class="cn-inline-pair">
                   <div class="cu-select cn-grow"><select id="presetSelect"></select></div>
                   <button class="cu-icon-btn" id="btnEditPresets" title="Настроить форматы листов" data-i18n-title="left.editPresetsTip">✎</button>
+                </div>
+              </div>
+
+              <div class="cu-row">
+                <label for="selDefaultMaterial" data-i18n="left.material">Материал</label>
+                <div class="cu-select cn-grow" title="Материал по умолчанию, если он не определился из имени файла" data-i18n-title="left.materialTip">
+                  <select id="selDefaultMaterial"></select>
                 </div>
               </div>
 
@@ -319,98 +561,122 @@
               </div>
               <div class="cn-grid-2">
                 <div class="cn-mini-field">
-                  <span data-i18n="left.gap">Зазор</span>
+                  <div class="cn-mini-head">
+                    <span data-i18n="left.gap">Зазор</span>
+                    <button type="button" class="cn-auto-pill" id="btnAutoGapBadge" title="Автоподбор зазора и отступа по толщине листа" data-i18n-title="left.autoGapTip">Авто</button>
+                  </div>
                   <div class="cu-field"><input id="inpGap" data-cu-num data-min="0" data-max="500" data-step="1" data-dec="1" value="8"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
                 </div>
                 <div class="cn-mini-field">
-                  <span data-i18n="left.margin">Отступ</span>
+                  <div class="cn-mini-head">
+                    <span data-i18n="left.margin">Отступ</span>
+                  </div>
                   <div class="cu-field"><input id="inpMargin" data-cu-num data-min="0" data-max="500" data-step="1" data-dec="1" value="10"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
                 </div>
               </div>
-
-              <div class="cu-row">
-                <label data-i18n="left.angleStep">Шаг угла</label>
-                <div class="cu-seg" id="segAngle">
-                  <button type="button" class="is-on" data-value="90">90°</button>
-                  <button type="button" data-value="45">45°</button>
-                  <button type="button" data-value="30">30°</button>
-                  <button type="button" data-value="15">15°</button>
-                  <button type="button" data-value="1" data-i18n="left.angleAny" data-i18n-title="left.angleAnyTip" title="Любой угол (адаптивный поиск по кромкам и до 1°)">Любой</button>
-                </div>
-              </div>
-
-              <div class="cu-row">
-                <label for="selEffort" data-i18n="left.time">Время</label>
-                <div class="cn-inline-pair">
-                  <div class="cu-select cn-grow">
-                    <select id="selEffort">
-                      <option value="0" data-i18n="left.eff0">15 сек (быстро)</option>
-                      <option value="1" selected data-i18n="left.eff1">30 сек</option>
-                      <option value="2" data-i18n="left.eff2">90 сек</option>
-                      <option value="3" data-i18n="left.eff3">3 мин</option>
-                      <option value="4" data-i18n="left.eff4">5 мин (тщательно)</option>
-                      <option value="5" data-i18n="left.eff5">10 мин (максимум)</option>
-                    </select>
-                  </div>
-                  <div class="cn-corner-picker" title="Прижим деталей к углу листа при доводке" data-i18n-title="left.cornerPickerTip">
-                    <button type="button" class="cn-corner-auto is-on" data-corner="Auto" title="Авто (максимальный остаток)" data-i18n="left.cornerAuto" data-i18n-title="left.cornerAutoTip">Авто</button>
-                    <div class="cn-corner-grid">
-                      <button type="button" data-corner="TopLeft" title="К левому верхнему углу (← ↑)" data-i18n-title="left.cornerTLTip">↖</button>
-                      <button type="button" data-corner="TopRight" title="К правому верхнему углу (→ ↑)" data-i18n-title="left.cornerTRTip">↗</button>
-                      <button type="button" data-corner="BottomLeft" title="К левому нижнему углу (← ↓)" data-i18n-title="left.cornerBLTip">↙</button>
-                      <button type="button" data-corner="BottomRight" title="К правому нижнему углу (→ ↓)" data-i18n-title="left.cornerBRTip">↘</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="cu-btns cn-calc-btns">
-                <button type="button" class="cu-btn-primary" id="btnOptimize" data-act="optimize" data-i18n="left.optimize">Оптимизировать</button>
-                <button type="button" class="cu-btn" id="btnStopTop" data-act="stopOptimize" hidden data-i18n="left.stop">Стоп</button>
-                <button type="button" class="cu-btn" id="btnSimple" data-act="simpleNest" title="Быстрая прямоугольная раскладка без поворота" data-i18n="left.simple" data-i18n-title="left.simpleTip">Быстрая</button>
-              </div>
             </div>
           </section>
+        </div>
 
-          <section class="cu-sec" data-cu-id="engrave" id="secEngrave">
-            <div class="cu-sec-h"><span data-i18n="left.secEngrave">Гравировка номеров</span><span class="cu-sum" id="sumEngrave">Выкл.</span></div>
-            <div class="cu-sec-c">
-              <div class="cn-engrave-top">
+        <!-- Pinned Bottom Footer: Quick Calculation Params + Optimize / Fast -->
+        <div class="cn-left-foot">
+          <button type="button" class="cn-foot-params-bar" id="btnToggleQuickOpts" title="Нажмите, чтобы развернуть параметры расчёта и гравировки" data-i18n-title="left.quickOptsTip">
+            <span id="quickOptsSummary">Угол: 90° · 30 сек · Авто · Грав.: Выкл.</span>
+            <span id="quickOptsArrow">▾</span>
+          </button>
+
+          <div class="cn-foot-quick-opts" id="quickOptsPanel" hidden>
+            <div class="cu-row">
+              <label data-i18n="left.angleStep">Шаг угла</label>
+              <div class="cu-seg" id="segAngle">
+                <button type="button" class="is-on" data-value="90">90°</button>
+                <button type="button" data-value="45">45°</button>
+                <button type="button" data-value="30">30°</button>
+                <button type="button" data-value="15">15°</button>
+                <button type="button" data-value="1" data-i18n="left.angleAny" data-i18n-title="left.angleAnyTip" title="Любой угол (адаптивный поиск по кромкам и до 1°)">Любой</button>
+              </div>
+            </div>
+
+            <div class="cu-row">
+              <label for="selEffort" data-i18n="left.time">Время</label>
+              <div class="cn-inline-pair">
+                <div class="cu-select cn-grow">
+                  <select id="selEffort">
+                    <option value="0" data-i18n="left.eff0">15 сек (быстро)</option>
+                    <option value="1" selected data-i18n="left.eff1">30 сек</option>
+                    <option value="2" data-i18n="left.eff2">90 сек</option>
+                    <option value="3" data-i18n="left.eff3">3 мин</option>
+                    <option value="4" data-i18n="left.eff4">5 мин (тщательно)</option>
+                    <option value="5" data-i18n="left.eff5">10 мин (максимум)</option>
+                  </select>
+                </div>
+                <div class="cn-corner-picker" title="Прижим деталей к углу листа при доводке" data-i18n-title="left.cornerPickerTip">
+                  <button type="button" class="cn-corner-auto is-on" data-corner="Auto" title="Авто (максимальный остаток)" data-i18n="left.cornerAuto" data-i18n-title="left.cornerAutoTip">Авто</button>
+                  <div class="cn-corner-grid">
+                    <button type="button" data-corner="TopLeft" title="К левому верхнему углу (← ↑)" data-i18n-title="left.cornerTLTip">↖</button>
+                    <button type="button" data-corner="TopRight" title="К правому верхнему углу (→ ↑)" data-i18n-title="left.cornerTRTip">↗</button>
+                    <button type="button" data-corner="BottomLeft" title="К левому нижнему углу (← ↓)" data-i18n-title="left.cornerBLTip">↙</button>
+                    <button type="button" data-corner="BottomRight" title="К правому нижнему углу (→ ↓)" data-i18n-title="left.cornerBRTip">↘</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="cu-row">
+              <label data-i18n="left.nestMode">Режим</label>
+              <div class="cu-seg" id="segNestMode">
+                <button type="button" class="is-on" data-value="standard" title="Разложить заданное количество деталей на минимум листов" data-i18n="left.modeStandard" data-i18n-title="left.modeStandardTip">По списку</button>
+                <button type="button" data-value="fillSheets" title="Подобрать максимум комплектов из деталей списка на указанное число листов" data-i18n="left.modeFillSheets" data-i18n-title="left.modeFillSheetsTip">На листы</button>
+              </div>
+            </div>
+
+            <div class="cn-kit-panel" id="kitFillPanel" hidden>
+              <div class="cn-grid-2 cn-kit-grid">
+                <div class="cn-mini-field">
+                  <span data-i18n="left.targetSheets">Листов</span>
+                  <div class="cu-field"><input id="inpTargetSheets" data-cu-num data-min="1" data-max="100" data-step="1" data-dec="0" value="1"><span class="cu-unit" data-i18n="unit.pcs">шт</span></div>
+                </div>
+                <div class="cn-mini-field">
+                  <span data-i18n="left.maxKits">Комплектов</span>
+                  <div class="cu-field"><input id="inpMaxKits" data-cu-num data-min="0" data-max="1000" data-step="1" data-dec="0" value="0" placeholder="Макс." data-i18n-ph="left.maxKitsPh"><span class="cu-unit" id="unitMaxKits">макс.</span></div>
+                </div>
+              </div>
+              <div class="cn-kit-hint" data-i18n="left.kitFillHint">Детали в списке задают 1 комплект. Значение «0» — подобрать максимум.</div>
+            </div>
+
+            <div class="cn-kit-applied" id="kitAppliedBar" hidden>
+              <span id="kitAppliedText"></span>
+              <button type="button" class="cu-link" id="btnResetKitBase" data-act="resetKitBase" data-i18n="left.resetKitBase">Вернуть 1 компл.</button>
+            </div>
+
+            <section class="cu-sec cn-foot-engrave" data-cu-id="engrave" id="secEngrave">
+              <div class="cn-engrave-head-row">
                 <label class="cu-switch" title="Наносить порядковый номер детали из списка слоем ENGRAVE" data-i18n-title="left.engraveTip">
-                  <input type="checkbox" id="chkEngraveEnabled"><span class="cu-switch-t"></span><span data-i18n="left.engraveEnable">Номера деталей</span>
+                  <input type="checkbox" id="chkEngraveEnabled"><span class="cu-switch-t"></span><span data-i18n="left.secEngrave">Гравировка номеров</span>
                 </label>
-                <button type="button" class="cu-btn cu-btn-sm" id="btnExportTable" data-act="exportTable" title="Скачать таблицу нумерации (.xlsx)" data-i18n="left.exportTableBtn" data-i18n-title="left.exportTableTip">Таблица .xlsx</button>
+                <span class="cu-sum" id="sumEngrave">Выкл.</span>
               </div>
-              <div class="cn-grid-2 cn-engrave-fields">
-                <div class="cn-mini-field">
-                  <span data-i18n="left.minSide">Мин. сторона</span>
-                  <div class="cu-field"><input id="inpEngraveMinSide" data-cu-num data-min="0" data-max="2000" data-step="1" data-dec="0" value="15"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+              <div class="cn-engrave-body" id="engraveDetailsBody" hidden>
+                <div class="cn-grid-2 cn-engrave-fields">
+                  <div class="cn-mini-field">
+                    <span data-i18n="left.minSide">Мин. сторона</span>
+                    <div class="cu-field"><input id="inpEngraveMinSide" data-cu-num data-min="0" data-max="2000" data-step="1" data-dec="0" value="15"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+                  </div>
+                  <div class="cn-mini-field">
+                    <span data-i18n="left.digitHeight">Высота цифр</span>
+                    <div class="cu-field"><input id="inpEngraveHeight" data-cu-num data-min="3" data-max="40" data-step="0.5" data-dec="1" value="7,0"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+                  </div>
                 </div>
-                <div class="cn-mini-field">
-                  <span data-i18n="left.digitHeight">Высота цифр</span>
-                  <div class="cu-field"><input id="inpEngraveHeight" data-cu-num data-min="3" data-max="40" data-step="0.5" data-dec="1" value="7,0"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
-                </div>
+                <button type="button" class="cu-btn cu-btn-sm cn-engrave-table-btn" id="btnExportTable" data-act="exportTable" title="Скачать таблицу нумерации (.xlsx)" data-i18n="left.exportTableBtn" data-i18n-title="left.exportTableTip">Таблица нумерации</button>
               </div>
-            </div>
-          </section>
+            </section>
+          </div>
 
-          <section class="cu-sec cn-parts-sec" id="secParts">
-            <div class="cu-sec-h is-static"><span data-i18n="left.secParts">Детали проекта</span><span class="cu-sum" id="sumParts">0 поз. · 0 шт.</span></div>
-            <div class="cn-parts-tools">
-              <div class="cu-field cn-search-field">
-                <input id="inpPartSearch" type="search" placeholder="Поиск детали…" data-i18n-ph="left.searchPh">
-              </div>
-              <button type="button" class="cu-btn cu-btn-sm" id="btnConsolidate" data-act="consolidate" title="Найти одинаковые детали и объединить их количество" data-i18n="left.consolidate" data-i18n-title="left.consolidateTip">Объед. дубли</button>
-            </div>
-            <div class="cn-parts-subbar" id="partsSubbar">
-              <label class="cu-switch cn-mirror-all-sw" title="Разрешить или запретить автозеркалирование сразу для всех деталей проекта" data-i18n-title="left.mirrorAllTip">
-                <input type="checkbox" id="chkMirrorAll"><span class="cu-switch-t"></span><span data-i18n="left.mirrorAll">Зеркало для всех</span>
-              </label>
-            </div>
-            <div class="cn-parts-list" id="partsList">
-              <div class="cu-empty" data-i18n="left.partsEmpty">Пока нет деталей. Перетащите DXF на окно или нажмите «＋ DXF».</div>
-            </div>
-          </section>
+          <div class="cu-btns cn-calc-btns">
+            <button type="button" class="cu-btn-primary" id="btnOptimize" data-act="optimize" data-i18n="left.optimize">Оптимизировать</button>
+            <button type="button" class="cu-btn" id="btnStopTop" data-act="stopOptimize" hidden data-i18n="left.stop">Стоп</button>
+            <button type="button" class="cu-btn" id="btnSimple" data-act="simpleNest" title="Быстрая прямоугольная раскладка без поворота" data-i18n="left.simple" data-i18n-title="left.simpleTip">Быстрая</button>
+          </div>
         </div>
       </aside>
 
@@ -425,8 +691,10 @@
             <div class="cn-callout-body">
               <b id="proposalTitle" data-i18n="stage.proposalTitle">Предложение ИИ</b>
               <div id="proposalText"></div>
+              <div id="proposalNote" class="cn-proposal-note" hidden></div>
             </div>
             <div class="cn-callout-actions">
+              <button type="button" class="cu-btn cu-btn-sm" id="btnToggleProposalView" data-act="toggleProposalView" data-i18n="stage.showCurrent">Показать текущую</button>
               <button type="button" class="cu-btn-primary cu-btn-sm" data-act="applyProposal" data-i18n="stage.apply">Применить</button>
               <button type="button" class="cu-btn cu-btn-sm" data-act="rejectProposal" data-i18n="stage.reject">Отклонить</button>
             </div>
@@ -454,8 +722,8 @@
               <h3 data-i18n="stage.emptyTitle">Раскрой DXF</h3>
               <p data-i18n-html="stage.emptyDescHtml">Перетащите сюда файлы <b>.dxf</b> или <b>.cnest</b>, либо нажмите кнопку ниже.</p>
               <div class="cu-btns">
-                <button type="button" class="cu-btn-primary" data-act="importDxf" data-i18n="stage.emptyAddDxf">＋ Добавить DXF</button>
-                <button type="button" class="cu-btn" data-act="openProject" data-i18n="stage.emptyOpen">Открыть .cnest</button>
+                <button type="button" class="cu-btn-primary" data-act="importDxf" data-i18n="stage.emptyAddDxf">＋ Добавить детали</button>
+                <button type="button" class="cu-btn" data-act="openProject" data-i18n="stage.emptyOpen">Открыть проект</button>
               </div>
             </div>
           </div>
@@ -538,18 +806,26 @@
           <div class="cn-snap-bar" id="snapToggleBar">
             <span class="cn-coords-pill" id="cursorCoords">X: — · Y: —</span>
             <button type="button" class="cn-snap-btn is-on" id="btnGridToggle" data-tip-title="Координатная сетка" data-tip-desc="Показать или скрыть координатную сетку на листе (шаг кратен зазору между деталями)." data-tip-key="G" data-i18n="stage.gridBtn" data-i18n-tip="tip.gridToggle">Сетка</button>
-            <button type="button" class="cn-snap-chip is-on" id="btnSnapGrid" data-tip-title="Привязка краёв к сетке" data-tip-desc="Притягивать края и углы перетаскиваемых деталей к линиям и узлам координатной сетки (Alt — временно без сетки)." data-i18n="stage.snapGridChip" data-i18n-tip="tip.snapGrid">⊞ К сетке</button>
-            <button type="button" class="cn-snap-btn is-on" id="btnSnapMaster" data-tip-title="Объектная привязка (OSnap)" data-tip-desc="Включить или выключить привязки к характерным точкам геометрии." data-tip-key="F3" data-i18n="stage.snapMasterChip" data-i18n-tip="tip.snapMaster">Привязка</button>
-            <button type="button" class="cn-snap-chip is-on" data-snap="endpoint" data-tip-title="Конец (Endpoint)" data-tip-desc="Привязка к концам отрезков, дуг и углам прямоугольников." data-i18n="stage.snapEndChip" data-i18n-tip="tip.snapEnd">□ Конец</button>
-            <button type="button" class="cn-snap-chip is-on" data-snap="midpoint" data-tip-title="Середина (Midpoint)" data-tip-desc="Привязка к серединам отрезков и сторон." data-i18n="stage.snapMidChip" data-i18n-tip="tip.snapMid">△ Серед.</button>
-            <button type="button" class="cn-snap-chip is-on" data-snap="center" data-tip-title="Центр (Center)" data-tip-desc="Привязка к центрам окружностей, дуг и прямоугольников." data-i18n="stage.snapCenterChip" data-i18n-tip="tip.snapCenter">○ Центр</button>
-            <button type="button" class="cn-snap-chip is-on" data-snap="intersection" data-tip-title="Пересечение (Intersection)" data-tip-desc="Привязка к точкам пересечения линий, дуг и окружностей." data-i18n="stage.snapInterChip" data-i18n-tip="tip.snapInter">✕ Пересеч.</button>
+            <button type="button" class="cn-snap-btn is-on" id="btnSnapGrid" data-tip-title="Привязка краёв к сетке" data-tip-desc="Притягивать края и углы перетаскиваемых деталей к линиям и узлам координатной сетки (Alt — временно без сетки)." data-i18n="stage.snapGridChip" data-i18n-tip="tip.snapGrid">⊞ К сетке</button>
+            <div class="cn-dropdown-wrap cn-osnap-wrap">
+              <button type="button" class="cn-snap-btn is-on" id="btnSnapMaster" data-tip-title="Объектная привязка (OSnap)" data-tip-desc="Включить или выключить привязки к характерным точкам геометрии." data-tip-key="F3" data-i18n="stage.snapMasterChip" data-i18n-tip="tip.snapMaster">Привязка</button>
+              <button type="button" class="cn-snap-btn cn-snap-caret" id="btnOsnapMenu" title="Настроить объектные привязки" data-i18n-title="stage.osnapMenuTip">▾</button>
+              <div class="cn-osnap-popover" id="osnapPopover" hidden>
+                <button type="button" class="cn-snap-chip is-on" data-snap="endpoint" data-tip-title="Конец (Endpoint)" data-tip-desc="Привязка к концам отрезков, дуг и углам прямоугольников." data-i18n="stage.snapEndChip" data-i18n-tip="tip.snapEnd">□ Конец</button>
+                <button type="button" class="cn-snap-chip is-on" data-snap="midpoint" data-tip-title="Середина (Midpoint)" data-tip-desc="Привязка к серединам отрезков и сторон." data-i18n="stage.snapMidChip" data-i18n-tip="tip.snapMid">△ Серед.</button>
+                <button type="button" class="cn-snap-chip is-on" data-snap="center" data-tip-title="Центр (Center)" data-tip-desc="Привязка к центрам окружностей, дуг и прямоугольников." data-i18n="stage.snapCenterChip" data-i18n-tip="tip.snapCenter">○ Центр</button>
+                <button type="button" class="cn-snap-chip is-on" data-snap="intersection" data-tip-title="Пересечение (Intersection)" data-tip-desc="Привязка к точкам пересечения линий, дуг и окружностей." data-i18n="stage.snapInterChip" data-i18n-tip="tip.snapInter">✕ Пересеч.</button>
+              </div>
+            </div>
           </div>
         </footer>
       </section>
 
+      <!-- Right Vertical Splitter -->
+      <div class="cn-splitter" id="rightSplitter" role="separator" aria-orientation="vertical" title="Потяните для изменения ширины; двойной клик — сброс" data-i18n-title="left.splitterTip"></div>
+
       <!-- Right Sidebar: Sheets strip -->
-      <aside class="cn-right">
+      <aside class="cn-right" id="rightPanel">
         <div class="cn-right-head">
           <span id="sheetsHeader" data-i18n="stage.sheetsHeaderInit">Листы (0)</span>
         </div>
@@ -560,6 +836,15 @@
 
   <!-- Context Menu -->
   <div class="cn-ctx-menu" id="ctxMenu" hidden></div>
+
+  <!-- External File Drag & Drop Overlay -->
+  <div class="cn-file-drop-overlay" id="fileDropOverlay" hidden>
+    <div class="cu-card cn-file-drop-card">
+      <div class="cn-file-drop-icon">⇩</div>
+      <h3 data-i18n="drop.title">Отпустите файлы для добавления</h3>
+      <p data-i18n="drop.desc">Поддерживаются .dxf, .ipt, проекты .cnest, .lxds, .nsp и папки с DXF</p>
+    </div>
+  </div>
 
   <!-- Slide-over Drawer: Settings -->
   <div class="cn-backdrop" id="settingsBackdrop" hidden>
@@ -573,7 +858,8 @@
         <button type="button" class="cn-rib-tab" data-set-tab="names" data-i18n="set.tabNames">Имена файлов</button>
         <button type="button" class="cn-rib-tab" data-set-tab="nest" data-i18n="set.tabNest">Раскрой и сетка</button>
         <button type="button" class="cn-rib-tab" data-set-tab="export" data-i18n="set.tabExport">Листы и экспорт</button>
-        <button type="button" class="cn-rib-tab" data-set-tab="ui" data-i18n="set.tabUi">Оформление</button>
+        <button type="button" class="cn-rib-tab" data-set-tab="ui" data-i18n="set.tabUi">Общие</button>
+        <button type="button" class="cn-rib-tab" data-set-tab="mcp" data-i18n="set.tabMcp">MCP / ИИ</button>
       </div>
       <div class="cn-drawer-body">
         <!-- Tab 1: Import & CAD -->
@@ -648,8 +934,9 @@
               </div>
             </div>
             <div id="fnTemplatesList" class="cn-fn-tpl-list"></div>
-            <div class="cn-preset-actions">
+            <div class="cn-preset-actions" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
               <button type="button" class="cu-link" id="btnResetFnTemplates" data-i18n="set.resetFnTpls">Загрузить стандартные шаблоны (12)</button>
+              <button type="button" class="cu-btn cu-btn-sm" id="btnReparseLoadedParts" data-i18n="set.reparseLoaded">Применить к текущим деталям</button>
             </div>
             <div class="cn-fn-tester">
               <div class="cu-field cn-grow"><input id="inpFnTestSample" placeholder="Проверка: 3мм_Ст3_2шт_Кронштейн.dxf" data-i18n-ph="set.fnTestPh"></div>
@@ -678,6 +965,17 @@
           </div>
 
           <div class="cu-sec">
+            <div class="cu-sec-h is-static" data-i18n="set.secAutoGap">Автоподбор зазора и отступа</div>
+            <label class="cu-switch"><input type="checkbox" id="chkAutoGapMargin"><span class="cu-switch-t"></span><span data-i18n="set.autoGapMargin">Автоматически устанавливать зазор и отступ по толщине листа</span></label>
+            <div class="cn-presets-table-wrap">
+              <table class="cu-table cn-autogap-tbl">
+                <thead><tr><th data-i18n="set.colThickRange">Толщина</th><th class="num" data-i18n="set.colRecGap">Зазор, мм</th><th class="num" data-i18n="set.colRecMargin">Отступ, мм</th></tr></thead>
+                <tbody id="autoGapRulesBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="cu-sec">
             <div class="cu-sec-h is-static" data-i18n="set.secGrid">Координатная сетка</div>
             <label class="cu-switch"><input type="checkbox" id="chkShowGrid"><span class="cu-switch-t"></span><span data-i18n="set.showGrid">Показывать координатную сетку на листе</span></label>
             <div class="cu-row">
@@ -696,6 +994,45 @@
               <label for="inpMinRemnantDim" data-i18n="set.minRemnantDim">Мин. сторона делового куска, мм</label>
               <input class="cu-in" id="inpMinRemnantDim" type="text" style="width:96px;text-align:right">
             </div>
+          </div>
+
+          <div class="cu-sec">
+            <div class="cu-sec-h is-static" data-i18n="set.secLaserMachine">Лазерный станок и режимы резки</div>
+            <div class="cu-row">
+              <label for="selSetLaserPower" data-i18n="set.laserPower">Мощность лазера, кВт</label>
+              <div class="cu-select">
+                <select id="selSetLaserPower">
+                  <option value="1">1 кВт</option>
+                  <option value="1.5">1.5 кВт</option>
+                  <option value="2">2 кВт</option>
+                  <option value="3" selected>3 кВт</option>
+                  <option value="4">4 кВт</option>
+                  <option value="6">6 кВт</option>
+                  <option value="8">8 кВт</option>
+                  <option value="10">10 кВт</option>
+                  <option value="12">12 кВт</option>
+                  <option value="15">15 кВт</option>
+                  <option value="20">20 кВт</option>
+                  <option value="30">30 кВт</option>
+                </select>
+              </div>
+            </div>
+            <div class="cu-row">
+              <label for="selSetAssistGas" data-i18n="set.assistGas">Режущий газ</label>
+              <div class="cu-select">
+                <select id="selSetAssistGas">
+                  <option value="0" data-i18n="cost.gasAuto">Авто (по материалу и толщине)</option>
+                  <option value="1" data-i18n="cost.gasO2">O₂ (кислород)</option>
+                  <option value="2" data-i18n="cost.gasAir">Воздух</option>
+                  <option value="3" data-i18n="cost.gasN2">N₂ (азот)</option>
+                </select>
+              </div>
+            </div>
+            <div class="cu-row">
+              <label for="inpSetDynamicsFactor" data-i18n="set.dynamicsFactor">Коэф. динамики и переездов</label>
+              <input class="cu-in" id="inpSetDynamicsFactor" type="number" min="1" max="3" step="0.05" value="1.20" style="width:96px;text-align:right">
+            </div>
+            <div class="cu-hint" data-i18n="set.laserHint">Усреднённые скорости резки и пробивки подбираются автоматически по материалу и толщине.</div>
           </div>
         </div>
 
@@ -777,10 +1114,41 @@
           <div class="cu-sec">
             <div class="cu-sec-h is-static" data-i18n="set.secUpdates">Обновления программы</div>
             <label class="cu-switch"><input type="checkbox" id="chkAutoUpdate"><span class="cu-switch-t"></span><span data-i18n="set.autoUpdate">Автоматически проверять обновления при запуске</span></label>
-            <div class="cu-row">
-              <span class="cu-hint" id="setUpdateVersionHint">—</span>
+            <div class="cn-upd-row">
+              <span class="cu-hint is-flush" id="setUpdateVersionHint">—</span>
               <button type="button" class="cu-btn cu-btn-sm" id="btnCheckUpdatesNow" data-i18n="set.checkUpdates">Проверить сейчас</button>
             </div>
+          </div>
+        </div>
+
+        <!-- Tab 5: MCP / AI Integration -->
+        <div class="cn-set-pane" id="setPaneMcp" hidden>
+          <div class="cu-sec">
+            <div class="cu-sec-h is-static" data-i18n="set.secMcpBridge">Локальный MCP-мост</div>
+            <div class="cn-mcp-status-row">
+              <span id="mcpStatusBadge" class="cn-mcp-badge is-off">—</span>
+              <code id="mcpPipeName" class="cn-mcp-pipe"></code>
+            </div>
+            <label class="cu-switch"><input type="checkbox" id="chkMcpEnabled"><span class="cu-switch-t"></span><span data-i18n="set.mcpEnabled">Включить локальный MCP-мост</span></label>
+            <label class="cu-switch"><input type="checkbox" id="chkMcpDirect"><span class="cu-switch-t"></span><span data-i18n="set.mcpDirect">Разрешить прямое управление раскладкой</span></label>
+            <div class="cu-hint" data-i18n="set.mcpDirectHint">По умолчанию ИИ предлагает правки через предпросмотр на канве и кнопку «Применить». При включении прямые команды сохраняют историю для Ctrl+Z.</div>
+          </div>
+          <div class="cu-sec">
+            <div class="cu-sec-h is-static" data-i18n="set.secMcpConnect">Подключение ИИ-клиента</div>
+            <div class="cn-mcp-path-row">
+              <div class="cu-field cn-grow"><input id="inpMcpPath" type="text" readonly></div>
+              <button type="button" class="cu-btn cu-btn-sm" id="btnCopyMcpPath" data-i18n="set.mcpCopyPath">Копировать путь</button>
+            </div>
+            <div class="cu-hint cn-mcp-warn" id="mcpMissingWarn" hidden data-i18n="set.mcpMissing">Файл Consysto.Nesting.Mcp.exe не найден рядом с программой.</div>
+            <div class="cu-row" style="margin-top:8px">
+              <div class="cu-seg" id="segMcpClient">
+                <button type="button" class="is-on" data-value="claude" data-i18n="set.mcpClientClaude">Claude / Cursor</button>
+                <button type="button" data-value="codex" data-i18n="set.mcpClientCodex">Codex TOML</button>
+                <button type="button" data-value="headless" data-i18n="set.mcpClientHeadless">Headless JSON</button>
+              </div>
+              <button type="button" class="cu-btn cu-btn-sm" id="btnCopyMcpConfig" data-i18n="set.mcpCopyConfig">Скопировать конфиг</button>
+            </div>
+            <pre id="mcpConfigCode" class="cn-mcp-code"></pre>
           </div>
         </div>
       </div>
@@ -1163,7 +1531,7 @@
         <div class="cn-update-notes" id="updateNotesBox"></div>
         <div class="cn-update-progress" id="updateProgressWrap" hidden>
           <div class="cn-update-bar"><div class="cn-update-bar-fill" id="updateProgressFill" style="width:0%"></div></div>
-          <div class="cu-hint" id="updateProgressText">0%</div>
+          <div class="cu-hint is-flush" id="updateProgressText">0%</div>
         </div>
       </div>
       <div class="cu-foot cn-drawer-foot">
@@ -1190,6 +1558,47 @@
       </div>
 
       <div class="cn-cost-toolbar">
+        <label class="cn-cost-ctrl">
+          <span data-i18n="cost.pricingMode">Расчёт резки</span>
+          <select id="selCostPricingMode" class="cu-select">
+            <option value="0" data-i18n="cost.pricingPriceList">По прайсу (₽/м)</option>
+            <option value="1" data-i18n="cost.pricingMachineHour">По машино-часу</option>
+          </select>
+        </label>
+        <label class="cn-cost-ctrl">
+          <span data-i18n="cost.laserPower">Мощность</span>
+          <select id="selCostLaserPower" class="cu-select">
+            <option value="1">1 кВт</option>
+            <option value="1.5">1.5 кВт</option>
+            <option value="2">2 кВт</option>
+            <option value="3" selected>3 кВт</option>
+            <option value="4">4 кВт</option>
+            <option value="6">6 кВт</option>
+            <option value="8">8 кВт</option>
+            <option value="10">10 кВт</option>
+            <option value="12">12 кВт</option>
+            <option value="15">15 кВт</option>
+            <option value="20">20 кВт</option>
+            <option value="30">30 кВт</option>
+          </select>
+        </label>
+        <label class="cn-cost-ctrl">
+          <span data-i18n="cost.assistGas">Газ</span>
+          <select id="selCostAssistGas" class="cu-select">
+            <option value="0" data-i18n="cost.gasAutoShort">Авто</option>
+            <option value="1">O₂</option>
+            <option value="2" data-i18n="cost.gasAir">Воздух</option>
+            <option value="3">N₂</option>
+          </select>
+        </label>
+        <label class="cn-cost-ctrl" id="costMachineHourWrap" title="Стоимость 1 часа работы станка">
+          <span data-i18n="cost.machineHourRate">Ставка / ч</span>
+          <input type="number" id="inpCostMachineHour" class="cu-field cn-cost-num" step="100" min="0" max="1000000" value="3500">
+        </label>
+        <label class="cn-cost-ctrl" title="Коэффициент динамики и холостых переездов">
+          <span data-i18n="cost.dynamics">Динамика</span>
+          <input type="number" id="inpCostDynamics" class="cu-field cn-cost-num" step="0.05" min="1" max="3" value="1.20">
+        </label>
         <label class="cn-cost-ctrl">
           <span data-i18n="cost.currency">Валюта</span>
           <select id="selCostCurrency" class="cu-select">
@@ -1247,9 +1656,25 @@
       <div class="cn-cost-tabs">
         <button type="button" class="cn-rib-tab is-on" id="tabCostEstimate" data-cost-tab="estimate" data-i18n="cost.tabEstimate">Смета</button>
         <button type="button" class="cn-rib-tab" id="tabCostPrices" data-cost-tab="prices" data-i18n="cost.tabPrices">Прайс-лист</button>
+        <button type="button" class="cn-rib-tab" id="tabCostHeader" data-cost-tab="header" data-i18n="cost.tabHeader">Шапка и реквизиты</button>
       </div>
 
       <div class="cn-cost-body" id="costPaneEstimate">
+        <div class="cn-cost-header-bar" id="costHeaderQuickBar">
+          <label class="cn-cost-ctrl">
+            <span data-i18n="cost.contractor">Исполнитель</span>
+            <select id="selQuickContractor" class="cu-select"></select>
+          </label>
+          <label class="cn-cost-ctrl">
+            <span data-i18n="cost.customer">Заказчик</span>
+            <select id="selQuickCustomer" class="cu-select"></select>
+          </label>
+          <label class="cn-cost-ctrl">
+            <span data-i18n="cost.docNumShort">№ док.</span>
+            <input type="text" id="inpQuickDocNum" class="cu-field" placeholder="СМ-001" style="width:92px">
+          </label>
+          <button type="button" class="cu-btn cu-btn-sm" id="btnEditHeaderReq" data-i18n="cost.editReqBtn">✎ Реквизиты и шапка</button>
+        </div>
         <div class="cn-cost-kpis" id="costKpis"></div>
         <div class="cn-cost-meta" id="costMetaLine"></div>
         <div class="cn-cost-warns" id="costWarnings" hidden></div>
@@ -1257,12 +1682,14 @@
           <table class="cn-presets-table cn-cost-table">
             <thead>
               <tr>
+                <th data-i18n="cost.colThumb">Эскиз</th>
                 <th data-i18n="cost.colPart">Деталь</th>
                 <th data-i18n="cost.colMat">Материал</th>
                 <th class="num" data-i18n="cost.colThk">Толщ.</th>
                 <th class="num" data-i18n="cost.colQty">Кол-во</th>
                 <th class="num" data-i18n="cost.colCutM">Рез, м</th>
                 <th class="num" data-i18n="cost.colPierces">Врезки</th>
+                <th class="num" data-i18n="cost.colTime">Время, мин</th>
                 <th class="num" data-i18n="cost.colBends">Гибы</th>
                 <th class="num" data-i18n="cost.colMass">Масса, кг</th>
                 <th class="num" data-i18n="cost.colMetal">Металл</th>
@@ -1285,6 +1712,7 @@
           <button type="button" class="cu-btn cu-btn-sm" id="btnImportPriceList" data-i18n="cost.importRates">Импорт CSV/XLSX</button>
           <button type="button" class="cu-btn cu-btn-sm" id="btnExportPriceList" data-i18n="cost.exportRates">Экспорт CSV/XLSX</button>
           <button type="button" class="cu-btn cu-btn-sm" id="btnResetPriceList" data-i18n="cost.resetRates">Сбросить по умолчанию</button>
+          <button type="button" class="cu-btn cu-btn-sm" id="btnFillRatesFromHour" data-i18n="cost.fillFromHour">⚡ Заполнить из машино-часа</button>
           <div class="cn-spacer"></div>
           <button type="button" class="cu-btn-primary cu-btn-sm" id="btnApplyPriceList" data-i18n="cost.applyRates">Применить и пересчитать</button>
         </div>
@@ -1307,6 +1735,69 @@
         </div>
       </div>
 
+      <div class="cn-cost-body" id="costPaneHeader" hidden>
+        <div class="cn-header-doc-grid">
+          <label class="cn-cost-ctrl">
+            <span data-i18n="cost.hdrTitle">Заголовок документа</span>
+            <input type="text" id="inpHdrDocTitle" class="cu-field" placeholder="Смета на лазерную резку">
+          </label>
+          <label class="cn-cost-ctrl">
+            <span data-i18n="cost.hdrNumber">Номер документа</span>
+            <input type="text" id="inpHdrDocNum" class="cu-field" placeholder="СМ-2026-001">
+          </label>
+          <label class="cn-cost-ctrl">
+            <span data-i18n="cost.hdrOrder">Заказ / проект</span>
+            <input type="text" id="inpHdrOrder" class="cu-field" placeholder="Корпус шкафа управления">
+          </label>
+          <label class="cn-cost-ctrl cn-hdr-span2">
+            <span data-i18n="cost.hdrNotes">Примечание в шапке отчёта</span>
+            <input type="text" id="inpHdrNotes" class="cu-field" placeholder="Срок изготовления 3 рабочих дня, самовывоз">
+          </label>
+        </div>
+
+        <div class="cn-parties-editor">
+          <div class="cn-party-card">
+            <div class="cn-party-head">
+              <strong data-i18n="cost.contractor">Исполнитель</strong>
+              <div class="cn-party-pick">
+                <select id="selHdrContractor" class="cu-select"></select>
+                <button type="button" class="cu-btn cu-btn-sm" id="btnSaveContractor" data-i18n="cost.saveCompany">Сохранить в базу</button>
+                <button type="button" class="cu-btn cu-btn-sm" id="btnDelContractor" title="Удалить выбранную фирму из базы">✕</button>
+              </div>
+            </div>
+            <div class="cn-party-fields">
+              <input type="text" id="inpContractorName" class="cu-field" placeholder="Название организации (ООО / ИП)">
+              <input type="text" id="inpContractorInn" class="cu-field" placeholder="ИНН / КПП">
+              <input type="text" id="inpContractorAddress" class="cu-field" placeholder="Адрес">
+              <input type="text" id="inpContractorPhone" class="cu-field" placeholder="Телефон">
+              <input type="text" id="inpContractorEmail" class="cu-field" placeholder="Email">
+              <input type="text" id="inpContractorContact" class="cu-field" placeholder="Контактное лицо">
+              <input type="text" id="inpContractorBank" class="cu-field cn-hdr-span2" placeholder="Банковские реквизиты (р/с, БИК, банк)">
+            </div>
+          </div>
+
+          <div class="cn-party-card">
+            <div class="cn-party-head">
+              <strong data-i18n="cost.customer">Заказчик</strong>
+              <div class="cn-party-pick">
+                <select id="selHdrCustomer" class="cu-select"></select>
+                <button type="button" class="cu-btn cu-btn-sm" id="btnSaveCustomer" data-i18n="cost.saveCompany">Сохранить в базу</button>
+                <button type="button" class="cu-btn cu-btn-sm" id="btnDelCustomer" title="Удалить выбранную фирму из базы">✕</button>
+              </div>
+            </div>
+            <div class="cn-party-fields">
+              <input type="text" id="inpCustomerName" class="cu-field" placeholder="Название организации (ООО / ИП)">
+              <input type="text" id="inpCustomerInn" class="cu-field" placeholder="ИНН / КПП">
+              <input type="text" id="inpCustomerAddress" class="cu-field" placeholder="Адрес">
+              <input type="text" id="inpCustomerPhone" class="cu-field" placeholder="Телефон">
+              <input type="text" id="inpCustomerEmail" class="cu-field" placeholder="Email">
+              <input type="text" id="inpCustomerContact" class="cu-field" placeholder="Контактное лицо">
+              <input type="text" id="inpCustomerBank" class="cu-field cn-hdr-span2" placeholder="Банковские реквизиты (р/с, БИК, банк)">
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="cu-foot cn-drawer-foot">
         <div class="cu-btns" style="width:100%;justify-content:space-between">
           <div style="display:flex;gap:8px">
@@ -1314,6 +1805,117 @@
             <button type="button" class="cu-btn-primary" id="btnCostExportPdf" data-i18n="cost.exportPdf">Экспорт PDF</button>
           </div>
           <button type="button" class="cu-btn" id="btnCloseCostFoot" data-i18n="cost.close">Закрыть</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Unresolved Parts Material & Thickness -->
+  <div class="cn-backdrop" id="unresolvedBackdrop" hidden>
+    <div class="cu-card cn-tool-modal cn-unres-modal" role="dialog" aria-labelledby="unresTitle">
+      <div class="cu-head cn-drawer-head">
+        <div>
+          <div class="cu-title" id="unresTitle" data-i18n="unres.title">Уточните материал и толщину деталей</div>
+          <div class="cu-ver" data-i18n="unres.sub">Анализатор имён не определил параметры этих деталей. Заполните таблицу, чтобы исключить ошибки в раскрое и смете.</div>
+        </div>
+        <button type="button" class="cu-icon-btn" id="btnCloseUnresolved" title="Закрыть">✕</button>
+      </div>
+      <div class="cn-modal-form">
+        <div class="cn-bulk-bar">
+          <span class="cn-bulk-lbl" data-i18n="unres.bulkLbl">Для всех неопределённых сразу:</span>
+          <div class="cu-select cn-bulk-mat"><select id="selUnresBulkMat"></select></div>
+          <div class="cu-field cn-bulk-thk"><input id="inpUnresBulkThk" type="number" step="0.5" min="0.1" max="500" value="3"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+          <button type="button" class="cu-btn-primary cu-btn-sm" id="btnUnresApplyAll" data-i18n="unres.applyAll">Применить ко всем</button>
+        </div>
+        <div class="cn-unres-table-wrap">
+          <table class="cu-table cn-unres-tbl">
+            <thead>
+              <tr>
+                <th data-i18n="unres.colThumb">Эскиз</th>
+                <th data-i18n="unres.colPart">Деталь</th>
+                <th data-i18n="unres.colMat">Материал</th>
+                <th data-i18n="unres.colThk">Толщина, мм</th>
+                <th data-i18n="unres.colState">Статус</th>
+              </tr>
+            </thead>
+            <tbody id="unresolvedTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="cu-foot cn-drawer-foot">
+        <div class="cu-btns">
+          <button type="button" class="cu-btn" id="btnCancelUnresolved" data-i18n="unres.later">Отложить</button>
+          <button type="button" class="cu-btn-primary" id="btnConfirmUnresolved" data-i18n="unres.confirm">Применить и обновить заготовки</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Per-Stock-Group Settings (Double-click on Stock Card) -->
+  <div class="cn-backdrop" id="stockEditBackdrop" hidden>
+    <div class="cu-card cn-tool-modal" role="dialog" aria-labelledby="stockEditTitle">
+      <div class="cu-head cn-drawer-head">
+        <div>
+          <div class="cu-title" id="stockEditTitle">Настройка заготовки</div>
+          <div class="cu-ver" id="stockEditSub" data-i18n="stock.sub">Параметры листа для всех деталей этой группы</div>
+        </div>
+        <button type="button" class="cu-icon-btn" id="btnCloseStockEdit" title="Закрыть">✕</button>
+      </div>
+      <div class="cn-modal-form">
+        <div class="cu-row">
+          <label for="selStockPreset" data-i18n="left.preset">Формат</label>
+          <div class="cu-select"><select id="selStockPreset"></select></div>
+        </div>
+        <div class="cn-grid-2">
+          <div class="cn-mini-field">
+            <span data-i18n="left.sheetX">Лист X</span>
+            <div class="cu-field"><input id="inpStockW" type="number" min="100" max="10000" step="50"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+          </div>
+          <div class="cn-mini-field">
+            <span data-i18n="left.sheetY">Лист Y</span>
+            <div class="cu-field"><input id="inpStockH" type="number" min="100" max="10000" step="50"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+          </div>
+        </div>
+        <div class="cn-grid-2">
+          <div class="cn-mini-field">
+            <div class="cn-mini-head">
+              <span data-i18n="left.gap">Зазор</span>
+              <button type="button" class="cn-auto-pill" id="btnStockAutoBadge">Авто</button>
+            </div>
+            <div class="cu-field"><input id="inpStockGap" type="number" min="0" max="500" step="0.5"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+          </div>
+          <div class="cn-mini-field">
+            <div class="cn-mini-head"><span data-i18n="left.margin">Отступ</span></div>
+            <div class="cu-field"><input id="inpStockMargin" type="number" min="0" max="500" step="0.5"><span class="cu-unit" data-i18n="unit.mm">мм</span></div>
+          </div>
+        </div>
+        <div class="cu-row">
+          <label data-i18n="left.angleStep">Шаг угла</label>
+          <div class="cu-seg" id="segStockAngle">
+            <button type="button" data-value="90">90°</button>
+            <button type="button" data-value="45">45°</button>
+            <button type="button" data-value="30">30°</button>
+            <button type="button" data-value="15">15°</button>
+            <button type="button" data-value="1" data-i18n="left.angleAny">Любой</button>
+          </div>
+        </div>
+        <div class="cu-row">
+          <label for="selStockCorner" data-i18n="set.defaultCorner">Угол прижима</label>
+          <div class="cu-select">
+            <select id="selStockCorner">
+              <option value="Auto" data-i18n="set.cornerOptAuto">Авто (лучший остаток)</option>
+              <option value="TopLeft" data-i18n="set.cornerOptTL">Левый верхний (← ↑)</option>
+              <option value="BottomLeft" data-i18n="set.cornerOptBL">Левый нижний (← ↓)</option>
+              <option value="TopRight" data-i18n="set.cornerOptTR">Правый верхний (→ ↑)</option>
+              <option value="BottomRight" data-i18n="set.cornerOptBR">Правый нижний (→ ↓)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="cu-foot cn-drawer-foot">
+        <div class="cu-btns">
+          <button type="button" class="cu-btn" id="btnCancelStockEdit" data-i18n="scl.cancel">Отмена</button>
+          <button type="button" class="cu-btn-primary" id="btnSaveStockEdit" data-i18n="stock.save">Сохранить параметры</button>
         </div>
       </div>
     </div>

@@ -1,7 +1,10 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Consysto.FlatPattern.Geometry;
 using Consysto.Nesting.Core;
+using Consysto.Nesting.Rendering;
 using Consysto.Shared;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -23,6 +26,7 @@ internal sealed partial class MainForm
 
     private bool webActive;
     private bool webReady;
+    private bool webRevealed;
     private bool webIsSingleSheetBusy;
     private string webProgressStage = "";
     private string webProgressElapsed = "";
@@ -33,7 +37,9 @@ internal sealed partial class MainForm
     private string? lastSentPalette;
     private string? lastSentThemeId;
 
+    private const string WebVirtualHost = "nesting.consysto.local";
     private string? activeWebTempDir;
+    private string? activeWebHostHtmlFile;
 
     private static string WebViewDataDirectory =>
         Environment.GetEnvironmentVariable("CONSYSTO_WEBVIEW_DIR")
@@ -66,6 +72,8 @@ internal sealed partial class MainForm
             {
                 webActive = false;
                 webReady = false;
+                if (startupSplash != null && !IsDisposed)
+                    startupSplash.Visible = false;
                 LogWebViewError($"Primary: {firstEx}\nRetry: {secondEx}");
             }
         }
@@ -85,7 +93,14 @@ internal sealed partial class MainForm
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async Task InitializeWebHostCoreAsync(string userDataDirectory)
     {
-        var web = new WebView2 { Dock = DockStyle.Fill, Bounds = ClientRectangle, Visible = false };
+        bool bootDark = ResolveDarkTheme();
+        var web = new WebView2
+        {
+            Dock = DockStyle.Fill,
+            Bounds = ClientRectangle,
+            Visible = false,
+            DefaultBackgroundColor = ResolveCaramelColors(bootDark).Page
+        };
         Controls.Add(web);
         web.SendToBack();
         var env = await CoreWebView2Environment.CreateAsync(null, userDataDirectory);
@@ -108,6 +123,7 @@ internal sealed partial class MainForm
         web.CoreWebView2.Settings.AreDevToolsEnabled = false;
         web.CoreWebView2.Settings.IsStatusBarEnabled = false;
         web.CoreWebView2.Settings.IsZoomControlEnabled = false;
+        web.AllowExternalDrop = true;
 
         web.CoreWebView2.NewWindowRequested += (_, args) => args.Handled = true;
         web.CoreWebView2.NavigationStarting += OnWebNavigationStarting;
@@ -115,18 +131,7 @@ internal sealed partial class MainForm
         web.CoreWebView2.NavigationCompleted += (_, args) =>
         {
             if (!args.IsSuccess || IsDisposed) return;
-            webReady = true;
-            webActive = true;
-            webStateBuilder.ResetSentVariants();
-            if (legacyRoot != null) legacyRoot.Visible = false;
-            web.Dock = DockStyle.Fill;
-            web.Bounds = ClientRectangle;
-            web.Visible = true;
-            web.BringToFront();
-            SyncWebViewBounds();
-            SendWebTheme(force: true);
-            SendWebState();
-            webThemeTimer?.Start();
+            RevealWebView();
         };
 
         webThemeTimer = new System.Windows.Forms.Timer { Interval = 5000 };
@@ -134,8 +139,25 @@ internal sealed partial class MainForm
 
         webView = web;
 
-        string html = LoadWorkspaceHtml();
-        web.CoreWebView2.NavigateToString(html);
+        string html = LoadWorkspaceHtml(bootDark);
+        try
+        {
+            string hostDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Consysto", "Nesting", "ui-host");
+            Directory.CreateDirectory(hostDir);
+            string fileName = $"workspace_{Environment.ProcessId}.html";
+            string hostFile = Path.Combine(hostDir, fileName);
+            File.WriteAllText(hostFile, html, System.Text.Encoding.UTF8);
+            activeWebHostHtmlFile = hostFile;
+            web.CoreWebView2.SetVirtualHostNameToFolderMapping(
+                WebVirtualHost, hostDir, CoreWebView2HostResourceAccessKind.Allow);
+            web.CoreWebView2.Navigate($"https://{WebVirtualHost}/{fileName}");
+        }
+        catch
+        {
+            web.CoreWebView2.NavigateToString(html);
+        }
     }
 
     private void SyncWebViewBounds()
@@ -162,6 +184,11 @@ internal sealed partial class MainForm
         foreach (var pending in pendingLayerRequests.Values)
             pending.Tcs.TrySetResult(null);
         pendingLayerRequests.Clear();
+        if (!string.IsNullOrEmpty(activeWebHostHtmlFile))
+        {
+            try { if (File.Exists(activeWebHostHtmlFile)) File.Delete(activeWebHostHtmlFile); } catch { }
+            activeWebHostHtmlFile = null;
+        }
         if (!string.IsNullOrEmpty(activeWebTempDir))
         {
             try { webView?.Dispose(); } catch { }
@@ -169,7 +196,7 @@ internal sealed partial class MainForm
         }
     }
 
-    private static string LoadWorkspaceHtml()
+    private static string LoadWorkspaceHtml(bool dark)
     {
         var asm = typeof(MainForm).Assembly;
         static string ReadRes(System.Reflection.Assembly a, string name)
@@ -189,14 +216,140 @@ internal sealed partial class MainForm
         html = html.Replace("<!--APP_CSS-->", css);
         html = html.Replace("<!--APP_I18N-->", i18n);
         html = html.Replace("<!--APP_JS-->", js);
+
+        string themeAttr = dark ? "dark" : "light";
+        string palette = CaramelUi.Palette;
+        html = html.Replace(
+            "<html lang=\"ru\">",
+            $"<html lang=\"ru\" data-theme=\"{themeAttr}\" data-palette=\"{palette}\" style=\"color-scheme:{themeAttr}\">");
+
+        if (CaramelUi.CustomTheme is CaramelUi.Theme customTheme)
+        {
+            var dict = dark ? customTheme.Dark : customTheme.Light;
+            var cssVars = new StringBuilder("<style id=\"cn-boot-custom\">:root{");
+            foreach (var kv in dict)
+                cssVars.Append($"--cu-{kv.Key}:{kv.Value};");
+            cssVars.Append("}</style>\n</head>");
+            html = html.Replace("</head>", cssVars.ToString());
+        }
         return html;
+    }
+
+    private void RevealWebView()
+    {
+        if (IsDisposed || webView == null || webRevealed) return;
+        webRevealed = true;
+        webReady = true;
+        webActive = true;
+        webStateBuilder.ResetSentVariants();
+        webView.Dock = DockStyle.Fill;
+        webView.Bounds = ClientRectangle;
+        webView.Visible = true;
+        webView.BringToFront();
+        if (startupSplash != null) startupSplash.Visible = false;
+        if (legacyRoot != null) legacyRoot.Visible = false;
+        SyncWebViewBounds();
+        SendWebTheme(force: true);
+        SendWebState();
+        webThemeTimer?.Start();
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private (Color Page, Color Panel, Color Ink, Color Ink2, Color Accent) ResolveCaramelColors(bool dark)
+    {
+        if (CaramelUi.CustomTheme is CaramelUi.Theme ct)
+        {
+            var d = dark ? ct.Dark : ct.Light;
+            static Color Parse(IReadOnlyDictionary<string, string> m, string key, Color fallback) =>
+                m.TryGetValue(key, out var hex) ? ColorTranslator.FromHtml(hex) : fallback;
+            var pal = CaramelPalette.Current(dark);
+            return (
+                Parse(d, "page", pal.Page),
+                Parse(d, "panel", pal.Panel),
+                Parse(d, "ink", pal.Ink),
+                Parse(d, "ink-2", pal.Ink2),
+                Parse(d, "accent", pal.Accent));
+        }
+        var p = CaramelPalette.Current(dark);
+        return (p.Page, p.Panel, p.Ink, p.Ink2, p.Accent);
+    }
+
+    private void ApplyNativeWindowTheme(bool dark)
+    {
+        var c = ResolveCaramelColors(dark);
+        BackColor = c.Page;
+        if (webView != null && !webView.IsDisposed)
+        {
+            try { webView.DefaultBackgroundColor = c.Page; } catch { }
+        }
+        if (IsHandleCreated)
+        {
+            int useDark = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(Handle, 20, ref useDark, sizeof(int)) != 0)
+                DwmSetWindowAttribute(Handle, 19, ref useDark, sizeof(int));
+        }
+    }
+
+    private Panel BuildStartupSplash((Color Page, Color Panel, Color Ink, Color Ink2, Color Accent) colors)
+    {
+        var splash = new Panel { Dock = DockStyle.Fill, BackColor = colors.Page };
+        var card = new TableLayoutPanel
+        {
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = colors.Page,
+            Padding = new Padding(24, 18, 24, 18)
+        };
+        var accentBar = new Panel
+        {
+            Size = new Size(44, 4),
+            BackColor = colors.Accent,
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 0, 0, 10)
+        };
+        var titleLbl = new Label
+        {
+            AutoSize = true,
+            Text = "Consysto Nesting",
+            Font = new Font("Segoe UI Semibold", 15f),
+            ForeColor = colors.Ink,
+            BackColor = Color.Transparent,
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        var subLbl = new Label
+        {
+            AutoSize = true,
+            Text = AppLoc.T("Загрузка интерфейса…", "Loading interface…"),
+            Font = new Font("Segoe UI", 9.5f),
+            ForeColor = colors.Ink2,
+            BackColor = Color.Transparent,
+            Anchor = AnchorStyles.None
+        };
+        card.Controls.Add(accentBar, 0, 0);
+        card.Controls.Add(titleLbl, 0, 1);
+        card.Controls.Add(subLbl, 0, 2);
+        splash.Controls.Add(card);
+        void CenterCard()
+        {
+            card.Location = new Point(
+                Math.Max(0, (splash.ClientSize.Width - card.Width) / 2),
+                Math.Max(0, (splash.ClientSize.Height - card.Height) / 2));
+        }
+        splash.Resize += (_, _) => CenterCard();
+        splash.Layout += (_, _) => CenterCard();
+        return splash;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void OnWebNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(e.Uri) || e.Uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
-            e.Uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
+            e.Uri.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
+            e.Uri.StartsWith($"https://{WebVirtualHost}/", StringComparison.OrdinalIgnoreCase))
             return;
 
         e.Cancel = true;
@@ -205,12 +358,7 @@ internal sealed partial class MainForm
         try
         {
             string localPath = new Uri(e.Uri).LocalPath;
-            if (!File.Exists(localPath)) return;
-            string ext = Path.GetExtension(localPath).ToLowerInvariant();
-            if (ext is ".cnest" or ".lxds" or ".nsp")
-                BeginInvoke(() => LoadProjectFile(localPath));
-            else if (ext is ".dxf" or ".ipt")
-                BeginInvoke(async () => await ImportFilesInteractiveAsync(new[] { localPath }));
+            BeginInvoke(async () => await HandleDroppedPathsAsync(new[] { localPath }, 1));
         }
         catch { }
     }
@@ -237,12 +385,32 @@ internal sealed partial class MainForm
             BeginInvoke(() =>
             {
                 if (IsDisposed) return;
-                webReady = true;
-                webActive = true;
+                RevealWebView();
                 SendWebTheme(force: true);
                 SendWebState();
                 StartBackgroundUpdateCheck();
             });
+            return;
+        }
+
+        if (type == "file.drop")
+        {
+            var droppedPaths = new List<string>();
+            if (e.AdditionalObjects != null)
+            {
+                foreach (var obj in e.AdditionalObjects)
+                {
+                    if (obj is CoreWebView2File wvFile && !string.IsNullOrWhiteSpace(wvFile.Path))
+                        droppedPaths.Add(wvFile.Path);
+                    else if (obj is CoreWebView2FileSystemHandle wvHandle && !string.IsNullOrWhiteSpace(wvHandle.Path))
+                        droppedPaths.Add(wvHandle.Path);
+                }
+            }
+            int expectedCount = root.TryGetProperty("count", out var cntProp) && cntProp.ValueKind == JsonValueKind.Number
+                ? cntProp.GetInt32()
+                : droppedPaths.Count;
+            if (IsHandleCreated)
+                BeginInvoke(async () => { if (!IsDisposed) await HandleDroppedPathsAsync(droppedPaths, expectedCount); });
             return;
         }
 
@@ -278,16 +446,26 @@ internal sealed partial class MainForm
         lastSentDark = dark;
         lastSentPalette = palette;
         lastSentThemeId = themeId;
+        ApplyNativeWindowTheme(dark);
         PostWebJson(CaramelUi.ThemeMessage(dark));
     }
 
     private void SendWebState()
     {
         if (!webReady || webView == null || IsDisposed) return;
-        var shown = activeOptimization != null ? activeLiveLayout : result;
+        var shown = ResolveShownLayout();
         var opts = new NestingOptions((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value);
         int rotStep = angleSelector.SelectedIndex switch { 1 => 45, 2 => 30, 3 => 15, 4 => 1, _ => 90 };
 
+        webStateBuilder.KitFillState = BuildKitFillUiSnapshot();
+        string mcpPath = ResolveMcpExePath();
+        webStateBuilder.McpState = new McpUiSnapshot(
+            uiSettings.McpEnabled, uiSettings.McpAllowDirectControl,
+            IsIpcRunning, IpcPipeName, mcpPath, File.Exists(mcpPath));
+        webStateBuilder.ViewingProposal = activeOptimization == null && workspace.Pending != null && showingProposalPreview;
+        webStateBuilder.AutoGapMarginManual = manualGapMarginOverride;
+        SyncStockConfigsFromParts();
+        webStateBuilder.StockConfigs = stockGroupConfigs;
         var payload = webStateBuilder.BuildStatePayload(
             session, workspace, preview, uiSettings, parts, layerMaps, shown,
             currentSheet, opts, rotStep, effortSelector.SelectedIndex,
@@ -463,6 +641,74 @@ internal sealed partial class MainForm
                     SendWebToast(AppLoc.T("Прайс-лист сброшен к значениям по умолчанию.", "Price list reset to defaults."));
                     return;
 
+                case "fillRatesFromMachineHour":
+                {
+                    UpdateCostSettingsFromPayload(payload);
+                    var generated = CostCalculator.GeneratePriceListFromMachineHour(
+                        uiSettings.CostPriceList,
+                        uiSettings.LaserPowerKw,
+                        uiSettings.LaserAssistGas,
+                        uiSettings.CostMachineHourRate,
+                        uiSettings.CuttingDynamicsFactor,
+                        uiSettings.CostGasCostPerHour);
+                    uiSettings.CostPriceList = generated.ToList();
+                    uiSettings.Save();
+                    SendCostEstimate();
+                    SendWebToast(AppLoc.T(
+                        $"Тарифы пересчитаны из машино-часа ({uiSettings.CostMachineHourRate:0.##} {uiSettings.CostCurrencySymbol}/ч, {uiSettings.LaserPowerKw:0.#} кВт).",
+                        $"Rates recalculated from machine-hour ({uiSettings.CostMachineHourRate:0.##} {uiSettings.CostCurrencySymbol}/h, {uiSettings.LaserPowerKw:0.#} kW)."));
+                    return;
+                }
+
+                case "updateReportHeader":
+                    UpdateReportHeaderFromPayload(payload);
+                    SendCostEstimate();
+                    return;
+
+                case "saveCompanyProfile":
+                {
+                    string role = GetStr(payload, "role", "both");
+                    string name = GetStr(payload, "name", "").Trim();
+                    if (string.IsNullOrEmpty(name))
+                    {
+                        SendWebToast(AppLoc.T("Укажите название организации.", "Specify company name."), "warn");
+                        return;
+                    }
+                    var profile = CompanyDirectoryStore.Upsert(new CompanyProfile(
+                        GetStr(payload, "id", ""),
+                        role is "contractor" or "customer" or "both" ? role : "both",
+                        name,
+                        GetStr(payload, "innKpp", ""),
+                        GetStr(payload, "address", ""),
+                        GetStr(payload, "phone", ""),
+                        GetStr(payload, "email", ""),
+                        GetStr(payload, "contactPerson", ""),
+                        GetStr(payload, "bankDetails", "")));
+                    string target = GetStr(payload, "assignAs", "");
+                    if (target == "contractor") uiSettings.ReportContractorId = profile.Id;
+                    else if (target == "customer") uiSettings.ReportCustomerId = profile.Id;
+                    uiSettings.Save();
+                    SendCostEstimate();
+                    SendWebToast(AppLoc.T($"Реквизиты «{profile.Name}» сохранены.", $"Company \"{profile.Name}\" saved."));
+                    return;
+                }
+
+                case "deleteCompanyProfile":
+                {
+                    string id = GetStr(payload, "id", "").Trim();
+                    if (!string.IsNullOrEmpty(id) && CompanyDirectoryStore.Delete(id))
+                    {
+                        if (string.Equals(uiSettings.ReportContractorId, id, StringComparison.OrdinalIgnoreCase))
+                            uiSettings.ReportContractorId = "";
+                        if (string.Equals(uiSettings.ReportCustomerId, id, StringComparison.OrdinalIgnoreCase))
+                            uiSettings.ReportCustomerId = "";
+                        uiSettings.Save();
+                        SendCostEstimate();
+                        SendWebToast(AppLoc.T("Организация удалена из базы.", "Company deleted from directory."));
+                    }
+                    return;
+                }
+
                 case "exportPriceList":
                     ExportPriceListDialog();
                     return;
@@ -493,6 +739,68 @@ internal sealed partial class MainForm
                     }
                     var parsed = FileNameMetadataParser.Parse(sample, tpls);
                     PostWebObject(new { type = "fileNameTestResult", result = parsed });
+                    return;
+                }
+
+                case "reparseFileNames":
+                {
+                    if (parts.Count == 0)
+                    {
+                        SendWebToast(AppLoc.T("Нет загруженных деталей.", "No parts loaded."));
+                        return;
+                    }
+                    var tpls = new List<string>();
+                    if (payload.TryGetProperty("templates", out var tEl) && tEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in tEl.EnumerateArray())
+                            if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                                tpls.Add(item.GetString()!.Trim());
+                    }
+                    IReadOnlyList<string> activeTpls = tpls.Count > 0 ? tpls : uiSettings.FileNameTemplates;
+                    var refMap = new Dictionary<PartDefinition, PartDefinition>(ReferenceEqualityComparer.Instance);
+                    int updated = 0, bendsUpdated = 0;
+                    for (int i = 0; i < parts.Count; i++)
+                    {
+                        var old = parts[i];
+                        string src = string.IsNullOrWhiteSpace(old.SourcePath) || old.SourcePath.StartsWith("embedded://", StringComparison.OrdinalIgnoreCase)
+                            ? old.Name
+                            : old.SourcePath;
+                        var parsed = FileNameMetadataParser.Parse(src, activeTpls);
+                        string nextMat = IsUnspecifiedMaterial(old.Material) && parsed.Material != null ? parsed.Material : old.Material;
+                        double nextThk = old.ThicknessMm <= 0 && parsed.ThicknessMm is > 0 ? parsed.ThicknessMm.Value : old.ThicknessMm;
+                        int nextBends = parsed.BendCount is >= 0 ? parsed.BendCount.Value : old.BendCount;
+                        if (string.Equals(nextMat, old.Material, StringComparison.Ordinal) &&
+                            Math.Abs(nextThk - old.ThicknessMm) < 1e-4 &&
+                            nextBends == old.BendCount)
+                            continue;
+                        var next = old with { Material = nextMat, ThicknessMm = nextThk, BendCount = nextBends };
+                        parts[i] = next;
+                        refMap[old] = next;
+                        CarryKitBaseOnReplace(old, next);
+                        if (nextBends != old.BendCount) bendsUpdated++;
+                        updated++;
+                    }
+                    if (refMap.Count > 0 && result != null)
+                    {
+                        foreach (var sh in result.Sheets)
+                        {
+                            for (int k = 0; k < sh.Placements.Count; k++)
+                            {
+                                var pl = sh.Placements[k];
+                                if (refMap.TryGetValue(pl.Part, out var nextPart))
+                                    sh.Placements[k] = pl with { Part = nextPart };
+                            }
+                        }
+                    }
+                    if (updated > 0)
+                    {
+                        SyncStockConfigsFromParts();
+                        UpdateList();
+                    }
+                    SendWebToast(updated > 0
+                        ? AppLoc.T($"Обновлено деталей: {updated} (гибы: {bendsUpdated}).", $"Updated {updated} part(s) (bends: {bendsUpdated}).")
+                        : AppLoc.T("Новых совпадений по шаблонам не найдено.", "No new matches found for current templates."));
+                    SendWebState();
                     return;
                 }
 
@@ -537,18 +845,41 @@ internal sealed partial class MainForm
 
                 case "setSheetOptions":
                 {
+                    double prevGap = (double)gap.Value;
+                    double prevMargin = (double)margin.Value;
+                    double nextGap = Math.Clamp(GetDouble(payload, "gap", 8), (double)gap.Minimum, (double)gap.Maximum);
+                    double nextMargin = Math.Clamp(GetDouble(payload, "margin", 10), (double)margin.Minimum, (double)margin.Maximum);
                     syncingSheetControls = true;
                     try
                     {
                         width.Value = (decimal)Math.Clamp(GetDouble(payload, "width", 3000), (double)width.Minimum, (double)width.Maximum);
                         height.Value = (decimal)Math.Clamp(GetDouble(payload, "height", 1500), (double)height.Minimum, (double)height.Maximum);
-                        gap.Value = (decimal)Math.Clamp(GetDouble(payload, "gap", 8), (double)gap.Minimum, (double)gap.Maximum);
-                        margin.Value = (decimal)Math.Clamp(GetDouble(payload, "margin", 10), (double)margin.Minimum, (double)margin.Maximum);
+                        gap.Value = (decimal)nextGap;
+                        margin.Value = (decimal)nextMargin;
                         SyncPresetSelectionToCurrentSize();
                     }
                     finally { syncingSheetControls = false; }
+                    if (Math.Abs(nextGap - prevGap) > 1e-4 || Math.Abs(nextMargin - prevMargin) > 1e-4)
+                    {
+                        double domThk = LaserGapMarginRecommendations.ResolveDominantThicknessMm(parts, result, currentSheet);
+                        var (recG, recM) = LaserGapMarginRecommendations.Recommend(domThk > 0 ? domThk : 3.0);
+                        bool matchesRec = Math.Abs(nextGap - recG) <= 1e-4 && Math.Abs(nextMargin - recM) <= 1e-4;
+                        manualGapMarginOverride = !matchesRec;
+                    }
                     OnSheetOptionsChanged();
                     pendingFitSheet = true;
+                    SendWebState();
+                    return;
+                }
+
+                case "applyAutoGapMargin":
+                {
+                    manualGapMarginOverride = false;
+                    bool changed = TryApplyAutoGapMargin(force: true, out double appliedThk);
+                    if (changed) OnSheetOptionsChanged();
+                    SendWebToast(AppLoc.T(
+                        $"Автоподбор для {appliedThk:0.#} мм: зазор {(double)gap.Value:0.#} мм, отступ {(double)margin.Value:0.#} мм.",
+                        $"Auto spacing for {appliedThk:0.#} mm: gap {(double)gap.Value:0.#} mm, margin {(double)margin.Value:0.#} mm."));
                     SendWebState();
                     return;
                 }
@@ -560,6 +891,30 @@ internal sealed partial class MainForm
                     if (result != null && result.Sheets.Count > 0)
                     {
                         preview.RotateSheets90(clockwise);
+                        bool syncedAnyFromSheets = false;
+                        foreach (var sh in result.Sheets)
+                        {
+                            if (IsUnspecifiedMaterial(sh.Material) || sh.ThicknessMm <= 0) continue;
+                            var cfg = GetOrCreateStockConfig(sh.Material, sh.ThicknessMm);
+                            var so = result.OptionsFor(sh);
+                            cfg.WidthMm = so.SheetWidthMm;
+                            cfg.HeightMm = so.SheetHeightMm;
+                            syncedAnyFromSheets = true;
+                        }
+                        if (!syncedAnyFromSheets)
+                        {
+                            foreach (var cfg in stockGroupConfigs.Values)
+                                (cfg.WidthMm, cfg.HeightMm) = (cfg.HeightMm, cfg.WidthMm);
+                        }
+                        var curOpt = result.OptionsFor(currentSheet);
+                        syncingSheetControls = true;
+                        try
+                        {
+                            width.Value = (decimal)Math.Clamp(curOpt.SheetWidthMm, (double)width.Minimum, (double)width.Maximum);
+                            height.Value = (decimal)Math.Clamp(curOpt.SheetHeightMm, (double)height.Minimum, (double)height.Maximum);
+                            SyncPresetSelectionToCurrentSize();
+                        }
+                        finally { syncingSheetControls = false; }
                         pendingFitSheet = true;
                         SendWebState();
                     }
@@ -574,6 +929,8 @@ internal sealed partial class MainForm
                             SyncPresetSelectionToCurrentSize();
                         }
                         finally { syncingSheetControls = false; }
+                        foreach (var cfg in stockGroupConfigs.Values)
+                            (cfg.WidthMm, cfg.HeightMm) = (cfg.HeightMm, cfg.WidthMm);
                         pendingFitSheet = true;
                         SendWebToast(AppLoc.T($"Ориентация листа: {(double)width.Value:0} × {(double)height.Value:0} мм", $"Sheet orientation: {(double)width.Value:0} × {(double)height.Value:0} mm"));
                         SendWebState();
@@ -588,6 +945,25 @@ internal sealed partial class MainForm
                     int eff = Math.Clamp(GetInt(payload, "effortIndex", 1), 0, effortSelector.Items.Count - 1);
                     effortSelector.SelectedIndex = eff;
                     SendWebState();
+                    return;
+                }
+
+                case "setKitFillOptions":
+                {
+                    string mode = GetStr(payload, "mode", uiSettings.NestMode);
+                    uiSettings.NestMode = string.Equals(mode, "fillSheets", StringComparison.OrdinalIgnoreCase)
+                        ? "fillSheets"
+                        : "standard";
+                    uiSettings.TargetSheetCount = Math.Clamp(GetInt(payload, "targetSheets", uiSettings.TargetSheetCount), 1, 100);
+                    uiSettings.MaxKitCount = Math.Clamp(GetInt(payload, "maxKits", uiSettings.MaxKitCount), 0, 1000);
+                    uiSettings.Save();
+                    SendWebState();
+                    return;
+                }
+
+                case "resetKitBase":
+                {
+                    ResetPartsToKitBase();
                     return;
                 }
 
@@ -632,6 +1008,27 @@ internal sealed partial class MainForm
                     return;
                 }
 
+                case "setRightWidth":
+                {
+                    uiSettings.RightPanelWidthPx = Math.Clamp(GetInt(payload, "width", 210), 170, 420);
+                    uiSettings.Save();
+                    return;
+                }
+
+                case "setDefaultMaterial":
+                {
+                    string mat = GetStr(payload, "material", "").Trim();
+                    if (!string.IsNullOrEmpty(mat))
+                    {
+                        int updated = SetDefaultMaterial(mat);
+                        SendWebState();
+                        SendWebToast(updated > 0
+                            ? AppLoc.T($"Материал по умолчанию: «{mat}» (обновлено деталей: {updated}).", $"Default material: \"{mat}\" ({updated} part(s) updated).")
+                            : AppLoc.T($"Материал по умолчанию: «{mat}».", $"Default material: \"{mat}\"."));
+                    }
+                    return;
+                }
+
                 case "previewThemeMode":
                 {
                     string mode = GetStr(payload, "themeMode", "system");
@@ -671,7 +1068,11 @@ internal sealed partial class MainForm
                     uiSettings.MergeAllDxfLayersToCut = GetBool(payload, "mergeAllLayers", uiSettings.MergeAllDxfLayersToCut);
                     uiSettings.SoftDxfImport = GetBool(payload, "softDxfImport", uiSettings.SoftDxfImport);
                     uiSettings.AutoParseFileNames = GetBool(payload, "autoParseFileNames", uiSettings.AutoParseFileNames);
+                    bool wasAutoGap = uiSettings.AutoGapMarginByThickness;
+                    uiSettings.AutoGapMarginByThickness = GetBool(payload, "autoGapMarginByThickness", uiSettings.AutoGapMarginByThickness);
                     uiSettings.CheckForUpdatesAutomatically = GetBool(payload, "checkForUpdatesAutomatically", uiSettings.CheckForUpdatesAutomatically);
+                    uiSettings.McpEnabled = GetBool(payload, "mcpEnabled", uiSettings.McpEnabled);
+                    uiSettings.McpAllowDirectControl = GetBool(payload, "mcpAllowDirectControl", uiSettings.McpAllowDirectControl);
                     if (payload.TryGetProperty("fileNameTemplates", out var tplEl) && tplEl.ValueKind == JsonValueKind.Array)
                     {
                         var tpls = new List<string>();
@@ -699,6 +1100,12 @@ internal sealed partial class MainForm
                     uiSettings.ShowGrid = GetBool(payload, "showGrid", uiSettings.ShowGrid);
                     uiSettings.GridMultiple = Math.Clamp(GetInt(payload, "gridMultiple", uiSettings.GridMultiple), 1, 50);
                     uiSettings.SnapToGrid = GetBool(payload, "snapToGrid", uiSettings.SnapToGrid);
+                    double lp = GetDouble(payload, "laserPowerKw", uiSettings.LaserPowerKw);
+                    if (lp > 0) uiSettings.LaserPowerKw = Math.Clamp(lp, 0.5, 30.0);
+                    int ag = GetInt(payload, "assistGas", (int)uiSettings.LaserAssistGas);
+                    if (Enum.IsDefined(typeof(LaserAssistGas), ag)) uiSettings.LaserAssistGas = (LaserAssistGas)ag;
+                    double dynF = GetDouble(payload, "dynamicsFactor", uiSettings.CuttingDynamicsFactor);
+                    if (dynF >= 1.0) uiSettings.CuttingDynamicsFactor = Math.Clamp(dynF, 1.0, 3.0);
 
                     if (payload.TryGetProperty("presets", out var presetsEl) && presetsEl.ValueKind == JsonValueKind.Array)
                     {
@@ -714,10 +1121,16 @@ internal sealed partial class MainForm
                     }
 
                     uiSettings.Save();
+                    if (!wasAutoGap && uiSettings.AutoGapMarginByThickness)
+                    {
+                        if (TryApplyAutoGapMargin(force: true, out _))
+                            OnSheetOptionsChanged();
+                    }
                     preview.ColorByPart = uiSettings.ColorByPart;
                     if (colorBtn != null) colorBtn.Checked = uiSettings.ColorByPart;
                     RefreshPresetSelector();
                     SendWebTheme(force: true);
+                    _ = SyncIpcStateAsync();
                     SendWebState();
                     if (wasShowRemnants && !uiSettings.ShowRemnants)
                     {
@@ -948,6 +1361,7 @@ internal sealed partial class MainForm
                     int qty = Math.Clamp(GetInt(payload, "qty", 1), 1, 10000);
                     if (pi >= 0 && pi < parts.Count && parts[pi].Quantity != qty)
                     {
+                        ClearKitAppliedState();
                         parts[pi] = parts[pi] with { Quantity = qty };
                         session.ClearLayout("quantity", AppLoc.T($"Количество «{parts[pi].Name}»: {qty}", $"Quantity \"{parts[pi].Name}\": {qty}"));
                         preview.ClearHistory();
@@ -966,6 +1380,7 @@ internal sealed partial class MainForm
                         var oldPart = parts[pi];
                         var updatedPart = oldPart with { ThicknessMm = thk };
                         parts[pi] = updatedPart;
+                        CarryKitBaseOnReplace(oldPart, updatedPart);
                         if (result != null)
                         {
                             foreach (var sh in result.Sheets)
@@ -978,6 +1393,12 @@ internal sealed partial class MainForm
                             }
                         }
                         UpdateList(pi);
+                        if (TryApplyAutoGapMargin(force: false, out double autoThk))
+                        {
+                            SendWebToast(AppLoc.T(
+                                $"Автоподбор ({autoThk:0.#} мм): зазор {(double)gap.Value:0.#} мм, отступ {(double)margin.Value:0.#} мм.",
+                                $"Auto spacing ({autoThk:0.#} mm): gap {(double)gap.Value:0.#} mm, margin {(double)margin.Value:0.#} mm."));
+                        }
                         UpdateView();
                     }
                     return;
@@ -990,6 +1411,12 @@ internal sealed partial class MainForm
                     var r = session.SetSheetThickness(si, thk);
                     if (!r.Ok && !string.IsNullOrEmpty(r.Reason))
                         SendWebToast(r.Reason);
+                    else if (TryApplyAutoGapMargin(force: false, out double autoThk))
+                    {
+                        SendWebToast(AppLoc.T(
+                            $"Автоподбор ({autoThk:0.#} мм): зазор {(double)gap.Value:0.#} мм, отступ {(double)margin.Value:0.#} мм.",
+                            $"Auto spacing ({autoThk:0.#} mm): gap {(double)gap.Value:0.#} mm, margin {(double)margin.Value:0.#} mm."));
+                    }
                     UpdateView();
                     return;
                 }
@@ -1017,9 +1444,12 @@ internal sealed partial class MainForm
                     int pi = GetInt(payload, "partIndex", -1);
                     if (pi >= 0 && pi < parts.Count)
                     {
-                        string name = parts[pi].Name;
+                        var removed = parts[pi];
+                        string name = removed.Name;
                         parts.RemoveAt(pi);
                         layerMaps.RemoveAt(pi);
+                        kitBaseQuantities.Remove(removed);
+                        if (parts.Count == 0) ClearKitAppliedState();
                         session.ClearLayout("remove-part", AppLoc.T($"Удалена деталь «{name}»", $"Removed part \"{name}\""));
                         preview.ClearHistory();
                         UpdateList();
@@ -1051,9 +1481,114 @@ internal sealed partial class MainForm
                     return;
                 }
 
+                case "saveStockGroup":
+                {
+                    string key = GetStr(payload, "key", "").Trim();
+                    if (!string.IsNullOrEmpty(key) && stockGroupConfigs.TryGetValue(key, out var cfg))
+                    {
+                        double prevW = cfg.WidthMm, prevH = cfg.HeightMm, prevG = cfg.GapMm, prevM = cfg.MarginMm;
+                        cfg.WidthMm = Math.Clamp(GetDouble(payload, "width", cfg.WidthMm), 100, 10000);
+                        cfg.HeightMm = Math.Clamp(GetDouble(payload, "height", cfg.HeightMm), 100, 10000);
+                        cfg.GapMm = Math.Clamp(GetDouble(payload, "gap", cfg.GapMm), 0, 500);
+                        cfg.MarginMm = Math.Clamp(GetDouble(payload, "margin", cfg.MarginMm), 0, 500);
+                        cfg.AutoGapMargin = GetBool(payload, "autoGapMargin", cfg.AutoGapMargin);
+                        int rot = GetInt(payload, "rotationStep", cfg.RotationStepDeg);
+                        cfg.RotationStepDeg = rot is 90 or 45 or 30 or 15 or 1 ? rot : 90;
+                        if (Enum.TryParse<PackingCornerPreference>(GetStr(payload, "corner", cfg.Corner.ToString()), true, out var cPref))
+                            cfg.Corner = cPref;
+
+                        bool dimsChanged = Math.Abs(cfg.WidthMm - prevW) > 1e-4 || Math.Abs(cfg.HeightMm - prevH) > 1e-4 ||
+                                           Math.Abs(cfg.GapMm - prevG) > 1e-4 || Math.Abs(cfg.MarginMm - prevM) > 1e-4;
+                        bool pureSwap = Math.Abs(cfg.WidthMm - prevH) <= 0.01 && Math.Abs(cfg.HeightMm - prevW) <= 0.01 &&
+                                        Math.Abs(cfg.WidthMm - prevW) > 0.01 &&
+                                        Math.Abs(cfg.GapMm - prevG) <= 1e-4 && Math.Abs(cfg.MarginMm - prevM) <= 1e-4;
+                        if (stockGroupConfigs.Count == 1)
+                        {
+                            syncingSheetControls = true;
+                            try
+                            {
+                                width.Value = (decimal)cfg.WidthMm;
+                                height.Value = (decimal)cfg.HeightMm;
+                                gap.Value = (decimal)cfg.GapMm;
+                                margin.Value = (decimal)cfg.MarginMm;
+                                manualGapMarginOverride = !cfg.AutoGapMargin;
+                                SyncPresetSelectionToCurrentSize();
+                            }
+                            finally { syncingSheetControls = false; }
+                        }
+                        if (pureSwap && result != null && result.Sheets.Count > 0)
+                        {
+                            if (preview.RotateGroupSheets90(cfg.Material, cfg.ThicknessMm, clockwise: true))
+                                pendingFitSheet = true;
+                        }
+                        else if (dimsChanged && result != null)
+                        {
+                            session.ClearLayout("stock-options", AppLoc.T($"Изменены параметры заготовки {cfg.Material} {cfg.ThicknessMm:0.#} мм", $"Stock options changed for {cfg.Material} {cfg.ThicknessMm:0.#} mm"));
+                            preview.ClearHistory();
+                            UpdateView();
+                        }
+                        SendWebToast(AppLoc.T(
+                            $"Заготовка {cfg.Material} · {cfg.ThicknessMm:0.#} мм: {cfg.WidthMm:0}×{cfg.HeightMm:0}, зазор {cfg.GapMm:0.#}, отступ {cfg.MarginMm:0.#} мм.",
+                            $"Stock {cfg.Material} · {cfg.ThicknessMm:0.#} mm: {cfg.WidthMm:0}×{cfg.HeightMm:0}, gap {cfg.GapMm:0.#}, margin {cfg.MarginMm:0.#} mm."));
+                        SendWebState();
+                    }
+                    return;
+                }
+
+                case "resolvePartsMetadata":
+                {
+                    if (payload.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        var refMap = new Dictionary<PartDefinition, PartDefinition>(ReferenceEqualityComparer.Instance);
+                        int updatedCount = 0;
+                        foreach (var item in itemsEl.EnumerateArray())
+                        {
+                            int pi = GetInt(item, "partIndex", -1);
+                            string mat = GetStr(item, "material", "").Trim();
+                            double thk = Math.Round(Math.Clamp(GetDouble(item, "thicknessMm", 0), 0, 500), 3);
+                            if (pi < 0 || pi >= parts.Count) continue;
+                            var oldPart = parts[pi];
+                            string nextMat = !string.IsNullOrEmpty(mat) ? mat : oldPart.Material;
+                            double nextThk = thk > 0 ? thk : oldPart.ThicknessMm;
+                            if (string.Equals(nextMat, oldPart.Material, StringComparison.Ordinal) && Math.Abs(nextThk - oldPart.ThicknessMm) < 1e-4)
+                                continue;
+                            var nextPart = oldPart with { Material = nextMat, ThicknessMm = nextThk };
+                            parts[pi] = nextPart;
+                            refMap[oldPart] = nextPart;
+                            CarryKitBaseOnReplace(oldPart, nextPart);
+                            defaultMaterialParts.Remove(nextPart);
+                            updatedCount++;
+                        }
+                        if (refMap.Count > 0 && result != null)
+                        {
+                            foreach (var sh in result.Sheets)
+                            {
+                                for (int k = 0; k < sh.Placements.Count; k++)
+                                {
+                                    var pl = sh.Placements[k];
+                                    if (refMap.TryGetValue(pl.Part, out var np))
+                                        sh.Placements[k] = pl with { Part = np };
+                                }
+                            }
+                        }
+                        if (updatedCount > 0)
+                        {
+                            SyncStockConfigsFromParts();
+                            TryApplyAutoGapMargin(force: false, out _);
+                            UpdateList();
+                            UpdateView();
+                            SendWebToast(AppLoc.T($"Обновлены параметры деталей: {updatedCount}.", $"Updated metadata for {updatedCount} part(s)."));
+                        }
+                    }
+                    SendWebState();
+                    return;
+                }
+
                 case "selectSheet":
                 {
                     SelectSheetFromThumbnail(GetInt(payload, "sheet", 0));
+                    if (uiSettings.AutoGapMarginByThickness && !manualGapMarginOverride)
+                        TryApplyAutoGapMargin(force: false, out _);
                     pendingFitSheet = true;
                     SendWebState();
                     return;
@@ -1560,6 +2095,10 @@ internal sealed partial class MainForm
                     SendWebState();
                     return;
 
+                case "toggleProposalView":
+                    ToggleProposalPreview();
+                    return;
+
                 case "layerModalResult":
                     HandleLayerModalResult(payload);
                     return;
@@ -1897,16 +2436,19 @@ internal sealed partial class MainForm
                 if (item.Part == null || item.Map == null) continue;
                 if (item.OpenSlits) anyInteriorOpenCuts = true;
                 if (item.SoftNotes) anySoftNotes = true;
-                int matchIdx = uiSettings.MergeIdenticalPartsOnImport ? FindIdenticalPartIndex(item.Part, uiSettings.DuplicateGeometryToleranceMm) : -1;
+                var builtPart = item.Part;
+                int matchIdx = uiSettings.MergeIdenticalPartsOnImport ? FindIdenticalPartIndex(builtPart, uiSettings.DuplicateGeometryToleranceMm) : -1;
                 if (matchIdx >= 0)
                 {
-                    parts[matchIdx] = parts[matchIdx] with { Quantity = parts[matchIdx].Quantity + item.Part.Quantity };
+                    ClearKitAppliedState();
+                    parts[matchIdx] = parts[matchIdx] with { Quantity = parts[matchIdx].Quantity + builtPart.Quantity };
                     merged++;
                 }
                 else
                 {
-                    parts.Add(item.Part);
+                    parts.Add(builtPart);
                     layerMaps.Add(item.Map);
+                    if (lastAppliedKitCount > 0) kitBaseQuantities[builtPart] = builtPart.Quantity;
                     added++;
                 }
             }
@@ -1987,6 +2529,7 @@ internal sealed partial class MainForm
                 int matchIdx = uiSettings.MergeIdenticalPartsOnImport ? FindIdenticalPartIndex(built, uiSettings.DuplicateGeometryToleranceMm) : -1;
                 if (matchIdx >= 0)
                 {
+                    ClearKitAppliedState();
                     parts[matchIdx] = parts[matchIdx] with { Quantity = parts[matchIdx].Quantity + built.Quantity };
                     merged++;
                 }
@@ -1994,6 +2537,7 @@ internal sealed partial class MainForm
                 {
                     parts.Add(built);
                     layerMaps.Add(layerMap);
+                    if (lastAppliedKitCount > 0) kitBaseQuantities[built] = built.Quantity;
                     added++;
                 }
             }
@@ -2004,15 +2548,29 @@ internal sealed partial class MainForm
         }
         }
 
+        bool autoApplied = false;
+        double autoAppliedThk = 0;
         if (added > 0 || merged > 0)
+        {
             session.ClearLayout("import", AppLoc.T($"Импорт: новых {added}, объединено {merged}", $"Import: {added} new, {merged} merged"));
+            SyncStockConfigsFromParts();
+            autoApplied = TryApplyAutoGapMargin(force: false, out autoAppliedThk);
+        }
         preview.ClearHistory();
         UpdateList();
         UpdateView();
+        if ((added > 0 || merged > 0) &&
+            Environment.GetEnvironmentVariable("CONSYSTO_NO_CLOSE_PROMPT") != "1" &&
+            parts.Any(p => IsUnspecifiedMaterial(p.Material) || p.ThicknessMm <= 0))
+        {
+            PostWebObject(new { type = "openUnresolvedModal" });
+        }
 
         string msg = merged > 0
             ? AppLoc.T($"Импортировано: {added}, объединено с существующими: {merged}. Позиций: {parts.Count}.", $"Imported: {added}, merged with existing: {merged}. Unique parts: {parts.Count}.")
             : AppLoc.T($"Импортировано: {added}. Всего деталей: {parts.Count}.", $"Imported: {added}. Total parts: {parts.Count}.");
+        if (autoApplied)
+            msg += AppLoc.T($" Автозазор ({autoAppliedThk:0.#} мм): {(double)gap.Value:0.#} / {(double)margin.Value:0.#} мм.", $" Auto spacing ({autoAppliedThk:0.#} mm): {(double)gap.Value:0.#} / {(double)margin.Value:0.#} mm.");
         if (anySoftNotes)
             msg += AppLoc.T(" Применён мягкий импорт DXF (пропущены аннотации/авто-единицы/очистка).", " Soft DXF import applied (annotations/units/cleanup).");
         if (anyInteriorOpenCuts)
@@ -2051,6 +2609,7 @@ internal sealed partial class MainForm
             var old = parts[index];
             var newer = BuildPartForImport(inspection, old.Quantity, map, uiSettings.ContourStitchToleranceMm, out bool usedOpenSlits, useSoft);
             parts[index] = newer with { Material = old.Material, ThicknessMm = old.ThicknessMm, AllowAutoMirror = old.AllowAutoMirror };
+            CarryKitBaseOnReplace(old, parts[index]);
             layerMaps[index] = map;
             session.ClearLayout("layer-map", AppLoc.T($"Назначены слои для «{newer.Name}»", $"Layer mapping updated for \"{newer.Name}\""));
             preview.ClearHistory();
@@ -2074,6 +2633,8 @@ internal sealed partial class MainForm
         {
             var costSettings = uiSettings.ToCostCalculatorSettings();
             var report = CostCalculator.Calculate(parts, result, costSettings, uiSettings.ToProductionSettings());
+            var companies = CompanyDirectoryStore.Load();
+            var header = BuildCurrentReportHeader(companies);
             PostWebObject(new
             {
                 type = "costEstimate",
@@ -2082,6 +2643,13 @@ internal sealed partial class MainForm
                 {
                     currencySymbol = costSettings.CurrencySymbol,
                     metalMode = (int)costSettings.MetalMode,
+                    pricingMode = (int)costSettings.PricingMode,
+                    machineHourRate = costSettings.MachineHourRate,
+                    gasCostPerHour = costSettings.GasCostPerHour,
+                    laserPowerKw = costSettings.LaserPowerKw,
+                    assistGas = (int)costSettings.AssistGas,
+                    dynamicsFactor = costSettings.DynamicsFactor,
+                    availablePowers = LaserCuttingModes.StandardPowersKw,
                     includeBends = costSettings.IncludeBends,
                     defaultBendPrice = costSettings.DefaultBendPrice,
                     markupPercent = costSettings.MarkupPercent,
@@ -2091,13 +2659,74 @@ internal sealed partial class MainForm
                     minimumOrderCost = costSettings.MinimumOrderCost,
                     vatPercent = costSettings.VatPercent,
                     priceList = costSettings.PriceList
-                }
+                },
+                reportHeader = header,
+                companies
             });
         }
         catch (Exception ex)
         {
             SendWebToast(AppLoc.T("Ошибка расчёта сметы: ", "Cost estimate error: ") + ex.Message);
         }
+    }
+
+    private ReportHeaderInfo BuildCurrentReportHeader(IReadOnlyList<CompanyProfile>? companies = null)
+    {
+        companies ??= CompanyDirectoryStore.Load();
+        var contractor = !string.IsNullOrWhiteSpace(uiSettings.ReportContractorId)
+            ? companies.FirstOrDefault(c => string.Equals(c.Id, uiSettings.ReportContractorId, StringComparison.OrdinalIgnoreCase))
+            : null;
+        var customer = !string.IsNullOrWhiteSpace(uiSettings.ReportCustomerId)
+            ? companies.FirstOrDefault(c => string.Equals(c.Id, uiSettings.ReportCustomerId, StringComparison.OrdinalIgnoreCase))
+            : null;
+        return new ReportHeaderInfo(
+            uiSettings.ReportDocumentTitle,
+            uiSettings.ReportDocumentNumber,
+            DateTime.Now.ToString("dd.MM.yyyy"),
+            uiSettings.ReportOrderTitle,
+            uiSettings.ReportNotes,
+            uiSettings.ReportContractorId,
+            contractor,
+            uiSettings.ReportCustomerId,
+            customer);
+    }
+
+    private Dictionary<string, byte[]> BuildPartThumbnailsPng()
+    {
+        var map = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        IEnumerable<PartDefinition> allParts = parts;
+        if (result != null && result.Sheets.Count > 0)
+            allParts = parts.Concat(result.Sheets.SelectMany(s => s.Placements).Select(pl => pl.Part));
+        foreach (var p in allParts.Distinct(ReferenceEqualityComparer.Instance).Cast<PartDefinition>())
+        {
+            string key = $"{p.Name}|{p.Material}|{p.ThicknessMm:0.###}";
+            if (map.ContainsKey(key)) continue;
+            try
+            {
+                byte[] png = SheetPngRenderer.RenderPartThumbnailPng(p, 96, 72);
+                map[key] = png;
+                map.TryAdd(p.Name, png);
+            }
+            catch { }
+        }
+        return map;
+    }
+
+    private void UpdateReportHeaderFromPayload(JsonElement payload)
+    {
+        if (payload.TryGetProperty("documentTitle", out var dt) && dt.ValueKind == JsonValueKind.String)
+            uiSettings.ReportDocumentTitle = (dt.GetString() ?? "").Trim();
+        if (payload.TryGetProperty("documentNumber", out var dn) && dn.ValueKind == JsonValueKind.String)
+            uiSettings.ReportDocumentNumber = (dn.GetString() ?? "").Trim();
+        if (payload.TryGetProperty("orderTitle", out var ot) && ot.ValueKind == JsonValueKind.String)
+            uiSettings.ReportOrderTitle = (ot.GetString() ?? "").Trim();
+        if (payload.TryGetProperty("notes", out var nt) && nt.ValueKind == JsonValueKind.String)
+            uiSettings.ReportNotes = (nt.GetString() ?? "").Trim();
+        if (payload.TryGetProperty("contractorId", out var ci) && ci.ValueKind == JsonValueKind.String)
+            uiSettings.ReportContractorId = (ci.GetString() ?? "").Trim();
+        if (payload.TryGetProperty("customerId", out var zi) && zi.ValueKind == JsonValueKind.String)
+            uiSettings.ReportCustomerId = (zi.GetString() ?? "").Trim();
+        uiSettings.Save();
     }
 
     private void UpdateCostSettingsFromPayload(JsonElement payload)
@@ -2114,6 +2743,26 @@ internal sealed partial class MainForm
             if (Enum.IsDefined(typeof(MetalCostMode), m))
                 uiSettings.CostMetalMode = (MetalCostMode)m;
         }
+        if (payload.TryGetProperty("pricingMode", out var pm) && pm.ValueKind == JsonValueKind.Number)
+        {
+            int pMode = pm.GetInt32();
+            if (Enum.IsDefined(typeof(CuttingPricingMode), pMode))
+                uiSettings.CostPricingMode = (CuttingPricingMode)pMode;
+        }
+        if (payload.TryGetProperty("machineHourRate", out var mhr) && mhr.ValueKind == JsonValueKind.Number)
+            uiSettings.CostMachineHourRate = Math.Clamp(mhr.GetDouble(), 0, 1_000_000);
+        if (payload.TryGetProperty("gasCostPerHour", out var gch) && gch.ValueKind == JsonValueKind.Number)
+            uiSettings.CostGasCostPerHour = Math.Clamp(gch.GetDouble(), 0, 1_000_000);
+        if (payload.TryGetProperty("laserPowerKw", out var lpk) && lpk.ValueKind == JsonValueKind.Number && lpk.GetDouble() > 0)
+            uiSettings.LaserPowerKw = Math.Clamp(lpk.GetDouble(), 0.5, 30.0);
+        if (payload.TryGetProperty("assistGas", out var ags) && ags.ValueKind == JsonValueKind.Number)
+        {
+            int agVal = ags.GetInt32();
+            if (Enum.IsDefined(typeof(LaserAssistGas), agVal))
+                uiSettings.LaserAssistGas = (LaserAssistGas)agVal;
+        }
+        if (payload.TryGetProperty("dynamicsFactor", out var dyn) && dyn.ValueKind == JsonValueKind.Number && dyn.GetDouble() >= 1.0)
+            uiSettings.CuttingDynamicsFactor = Math.Clamp(dyn.GetDouble(), 1.0, 3.0);
         if (payload.TryGetProperty("includeBends", out var ib) && (ib.ValueKind == JsonValueKind.True || ib.ValueKind == JsonValueKind.False))
             uiSettings.CostIncludeBends = ib.GetBoolean();
         if (payload.TryGetProperty("defaultBendPrice", out var dbp) && dbp.ValueKind == JsonValueKind.Number)
@@ -2185,7 +2834,7 @@ internal sealed partial class MainForm
         {
             var costSettings = uiSettings.ToCostCalculatorSettings();
             var report = CostCalculator.Calculate(parts, result, costSettings, uiSettings.ToProductionSettings());
-            CostEstimateExporter.ExportXlsx(dlg.FileName, report, costSettings.PriceList);
+            CostEstimateExporter.ExportXlsx(dlg.FileName, report, costSettings.PriceList, BuildCurrentReportHeader(), BuildPartThumbnailsPng());
             SendWebToast(AppLoc.T("Смета XLSX сохранена.", "Estimate XLSX saved."));
         }
         catch (Exception ex)
@@ -2266,7 +2915,7 @@ internal sealed partial class MainForm
         {
             var costSettings = uiSettings.ToCostCalculatorSettings();
             var report = CostCalculator.Calculate(parts, result, costSettings, uiSettings.ToProductionSettings());
-            string html = CostEstimateExporter.BuildPrintableHtml(report);
+            string html = CostEstimateExporter.BuildPrintableHtml(report, null, BuildCurrentReportHeader());
             await PdfEstimateExporter.ExportHtmlToPdfAsync(dlg.FileName, html);
             SendWebToast(AppLoc.T("Смета PDF сохранена.", "Estimate PDF saved."));
         }
@@ -2288,13 +2937,26 @@ internal sealed partial class MainForm
             await Task.Delay(2500).ConfigureAwait(false);
             var release = await AppUpdateService.CheckForUpdatesAsync().ConfigureAwait(false);
             if (release == null || release.Version <= AppUpdateService.CurrentVersion) return;
+            bool skipped = string.Equals(
+                AppUpdateService.FormatVersion(release.Version),
+                uiSettings.SkippedUpdateVersion,
+                StringComparison.OrdinalIgnoreCase);
             if (IsDisposed || !webReady) return;
             try
             {
                 BeginInvoke(() =>
                 {
                     if (!IsDisposed && webReady)
+                    {
                         SendWebState();
+                        if (!skipped)
+                        {
+                            string verText = AppUpdateService.FormatVersion(release.Version);
+                            SendWebToast(AppLoc.T(
+                                $"Доступно обновление Consysto Nesting {verText} — нажмите «↻» в шапке.",
+                                $"Consysto Nesting {verText} is available — click \"↻\" in the header."));
+                        }
+                    }
                 });
             }
             catch { }

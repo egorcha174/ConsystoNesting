@@ -23,6 +23,9 @@ internal sealed class UiSettings
     public string ThemeMode { get; set; } = "system";
     public string Language { get; set; } = "auto";
     public int LeftPanelWidthPx { get; set; } = 376;
+    public int RightPanelWidthPx { get; set; } = 210;
+    public string DefaultMaterial { get; set; } = "Сталь";
+    public bool AutoGapMarginByThickness { get; set; } = true;
     public bool EngravePartNumbers { get; set; } = false;
     public double EngraveMinSideMm { get; set; } = 15.0;
     public double EngraveTextHeightMm { get; set; } = 7.0;
@@ -39,6 +42,11 @@ internal sealed class UiSettings
     public bool ShowGrid { get; set; } = true;
     public int GridMultiple { get; set; } = 5;
     public bool SnapToGrid { get; set; } = true;
+
+    // Kit sheet-fill mode ("standard" or "fillSheets")
+    public string NestMode { get; set; } = "standard";
+    public int TargetSheetCount { get; set; } = 1;
+    public int MaxKitCount { get; set; } = 0;
 
     // Laser CAM preparation settings (CypCut .lxds)
     public bool CamShowOverlay { get; set; } = false;
@@ -62,9 +70,18 @@ internal sealed class UiSettings
     public bool CamExportBlocks { get; set; } = true;
     public bool CamMicrojointLeadIn { get; set; } = true;
 
+    // Cutting modes & machine profile
+    public bool UseMaterialCuttingModes { get; set; } = true;
+    public double LaserPowerKw { get; set; } = 3.0;
+    public LaserAssistGas LaserAssistGas { get; set; } = LaserAssistGas.Auto;
+    public double CuttingDynamicsFactor { get; set; } = 1.20;
+
     // Cutting cost calculator & price list
     public string CostCurrencySymbol { get; set; } = "₽";
     public MetalCostMode CostMetalMode { get; set; } = MetalCostMode.PartMass;
+    public CuttingPricingMode CostPricingMode { get; set; } = CuttingPricingMode.PriceList;
+    public double CostMachineHourRate { get; set; } = 3500.0;
+    public double CostGasCostPerHour { get; set; } = 0.0;
     public bool CostIncludeBends { get; set; } = false;
     public double CostDefaultBendPrice { get; set; } = 30.0;
     public double CostMarkupPercent { get; set; } = 0.0;
@@ -75,6 +92,14 @@ internal sealed class UiSettings
     public double CostVatPercent { get; set; } = 0.0;
     public List<CuttingPriceRate> CostPriceList { get; set; } = CostCalculatorSettings.Default.PriceList.ToList();
 
+    // Report header & company requisites selection
+    public string ReportDocumentTitle { get; set; } = "";
+    public string ReportDocumentNumber { get; set; } = "";
+    public string ReportOrderTitle { get; set; } = "";
+    public string ReportNotes { get; set; } = "";
+    public string ReportContractorId { get; set; } = "";
+    public string ReportCustomerId { get; set; } = "";
+
     // File name metadata analyzer
     public bool AutoParseFileNames { get; set; } = true;
     public int FileNameTemplatesVersion { get; set; } = 3;
@@ -83,6 +108,10 @@ internal sealed class UiSettings
     // Auto-update preferences
     public bool CheckForUpdatesAutomatically { get; set; } = true;
     public string SkippedUpdateVersion { get; set; } = "";
+
+    // MCP bridge preferences
+    public bool McpEnabled { get; set; } = true;
+    public bool McpAllowDirectControl { get; set; } = false;
 
     public PartNumberingOptions ToNumberingOptions() =>
         new(EngravePartNumbers, EngraveMinSideMm, EngraveTextHeightMm);
@@ -109,7 +138,17 @@ internal sealed class UiSettings
 
     public LxdsExportOptions ToLxdsOptions() =>
         new(Math.Clamp(LxdsEngraveChannelPort, 1, 15), LxdsRotateToPortrait, ToLaserCamOptions());
-    public ProductionSettings ToProductionSettings() => new(MaterialDensitiesKgM3, CutSpeedMmPerMin, EngraveSpeedMmPerMin, PierceSeconds, KerfAllowanceMm, MinimumRemnantDimensionMm);
+    public ProductionSettings ToProductionSettings() => new(
+        MaterialDensitiesKgM3,
+        CutSpeedMmPerMin,
+        EngraveSpeedMmPerMin,
+        PierceSeconds,
+        KerfAllowanceMm,
+        MinimumRemnantDimensionMm,
+        UseMaterialCuttingModes,
+        Math.Clamp(LaserPowerKw, 0.5, 30.0),
+        Enum.IsDefined(LaserAssistGas) ? LaserAssistGas : LaserAssistGas.Auto,
+        Math.Clamp(CuttingDynamicsFactor, 1.0, 3.0));
     public CostCalculatorSettings ToCostCalculatorSettings() => new(
         string.IsNullOrWhiteSpace(CostCurrencySymbol) ? "₽" : CostCurrencySymbol.Trim(),
         Enum.IsDefined(CostMetalMode) ? CostMetalMode : MetalCostMode.PartMass,
@@ -121,7 +160,13 @@ internal sealed class UiSettings
         Math.Clamp(CostSheetPrepPrice, 0, 1_000_000),
         Math.Clamp(CostMetalMarkupPercent, -99, 500),
         Math.Clamp(CostMinimumOrderCost, 0, 100_000_000),
-        Math.Clamp(CostVatPercent, 0, 100));
+        Math.Clamp(CostVatPercent, 0, 100),
+        Enum.IsDefined(CostPricingMode) ? CostPricingMode : CuttingPricingMode.PriceList,
+        Math.Clamp(CostMachineHourRate, 0, 1_000_000),
+        Math.Clamp(CuttingDynamicsFactor, 1.0, 3.0),
+        Math.Clamp(LaserPowerKw, 0.5, 30.0),
+        Enum.IsDefined(LaserAssistGas) ? LaserAssistGas : LaserAssistGas.Auto,
+        Math.Clamp(CostGasCostPerHour, 0, 1_000_000));
     public RemnantCutOptions ToRemnantCutOptions() => new(ShowRemnants && CutRemnants, KerfAllowanceMm, MinimumRemnantDimensionMm, Math.Max(8.0, EngraveTextHeightMm));
 
     public static List<SheetPreset> DefaultPresets() => DefaultPresets(false);
@@ -157,6 +202,9 @@ internal sealed class UiSettings
                     if (loaded.Language is not ("auto" or "ru" or "en"))
                         loaded.Language = "auto";
                     loaded.LeftPanelWidthPx = Math.Clamp(loaded.LeftPanelWidthPx, 310, 620);
+                    loaded.RightPanelWidthPx = loaded.RightPanelWidthPx > 0 ? Math.Clamp(loaded.RightPanelWidthPx, 170, 420) : 210;
+                    if (string.IsNullOrWhiteSpace(loaded.DefaultMaterial))
+                        loaded.DefaultMaterial = "Сталь";
                     loaded.EngraveMinSideMm = Math.Clamp(loaded.EngraveMinSideMm, 0.0, 2000.0);
                     loaded.EngraveTextHeightMm = Math.Clamp(loaded.EngraveTextHeightMm, 3.0, 40.0);
                     loaded.LxdsEngraveChannelPort = Math.Clamp(loaded.LxdsEngraveChannelPort, 1, 15);
@@ -168,6 +216,11 @@ internal sealed class UiSettings
                     loaded.KerfAllowanceMm = Math.Clamp(loaded.KerfAllowanceMm, 0, 20);
                     loaded.MinimumRemnantDimensionMm = Math.Clamp(loaded.MinimumRemnantDimensionMm, 0, 10000);
                     loaded.GridMultiple = Math.Clamp(loaded.GridMultiple, 1, 50);
+                    loaded.NestMode = string.Equals(loaded.NestMode, "fillSheets", StringComparison.OrdinalIgnoreCase)
+                        ? "fillSheets"
+                        : "standard";
+                    loaded.TargetSheetCount = Math.Clamp(loaded.TargetSheetCount, 1, 100);
+                    loaded.MaxKitCount = Math.Clamp(loaded.MaxKitCount, 0, 1000);
                     loaded.CamOuterKerfMm = Math.Clamp(loaded.CamOuterKerfMm, 0, 5);
                     loaded.CamInnerKerfMm = Math.Clamp(loaded.CamInnerKerfMm, 0, 5);
                     loaded.CamLeadLengthMm = Math.Clamp(loaded.CamLeadLengthMm, 0.2, 50);
@@ -184,6 +237,14 @@ internal sealed class UiSettings
                         loaded.CostCurrencySymbol = "₽";
                     if (!Enum.IsDefined(loaded.CostMetalMode))
                         loaded.CostMetalMode = MetalCostMode.PartMass;
+                    if (!Enum.IsDefined(loaded.CostPricingMode))
+                        loaded.CostPricingMode = CuttingPricingMode.PriceList;
+                    if (!Enum.IsDefined(loaded.LaserAssistGas))
+                        loaded.LaserAssistGas = LaserAssistGas.Auto;
+                    loaded.LaserPowerKw = loaded.LaserPowerKw > 0 ? Math.Clamp(loaded.LaserPowerKw, 0.5, 30.0) : 3.0;
+                    loaded.CuttingDynamicsFactor = loaded.CuttingDynamicsFactor >= 1.0 ? Math.Clamp(loaded.CuttingDynamicsFactor, 1.0, 3.0) : 1.20;
+                    loaded.CostMachineHourRate = Math.Clamp(loaded.CostMachineHourRate, 0, 1_000_000);
+                    loaded.CostGasCostPerHour = Math.Clamp(loaded.CostGasCostPerHour, 0, 1_000_000);
                     loaded.CostDefaultBendPrice = Math.Clamp(loaded.CostDefaultBendPrice, 0, 1_000_000);
                     loaded.CostMarkupPercent = Math.Clamp(loaded.CostMarkupPercent, -99, 1000);
                     if (loaded.CostPriceList == null || loaded.CostPriceList.Count == 0)

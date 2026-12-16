@@ -48,7 +48,8 @@ internal sealed class SheetThumbnailCard : Control
 
         int placedCount = sheet?.Placements.Count ?? 0;
         double utilPercent = 0;
-        if (layout != null && sheet != null && layout.Options.SheetWidthMm > 0 && layout.Options.SheetHeightMm > 0)
+        var sheetOpts = layout != null && sheet != null ? layout.OptionsFor(sheet) : layout?.Options;
+        if (layout != null && sheet != null && sheetOpts != null && sheetOpts.SheetWidthMm > 0 && sheetOpts.SheetHeightMm > 0)
         {
             double partArea = 0;
             foreach (var pl in sheet.Placements)
@@ -56,7 +57,7 @@ internal sealed class SheetThumbnailCard : Control
                 var sh = ResolveShape(pl, shapeCache);
                 if (sh != null) partArea += sh.MaterialAreaMm2;
             }
-            utilPercent = partArea / (layout.Options.SheetWidthMm * layout.Options.SheetHeightMm) * 100.0;
+            utilPercent = partArea / (sheetOpts.SheetWidthMm * sheetOpts.SheetHeightMm) * 100.0;
         }
 
         titleText = AppLoc.T($"Лист {sheetIndex + 1}", $"Sheet {sheetIndex + 1}");
@@ -134,8 +135,9 @@ internal sealed class SheetThumbnailCard : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Color.Transparent);
 
-        double sheetW = layout?.Options.SheetWidthMm > 0 ? layout.Options.SheetWidthMm : 3000;
-        double sheetH = layout?.Options.SheetHeightMm > 0 ? layout.Options.SheetHeightMm : 1500;
+        var sheetOpts = layout != null && sheet != null ? layout.OptionsFor(sheet) : layout?.Options;
+        double sheetW = sheetOpts?.SheetWidthMm > 0 ? sheetOpts.SheetWidthMm : 3000;
+        double sheetH = sheetOpts?.SheetHeightMm > 0 ? sheetOpts.SheetHeightMm : 1500;
         float pad = 2f;
         float scale = (float)Math.Min((width - 2 * pad) / sheetW, (height - 2 * pad) / sheetH);
         float drawW = (float)(sheetW * scale);

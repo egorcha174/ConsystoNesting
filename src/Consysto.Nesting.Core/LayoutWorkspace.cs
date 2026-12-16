@@ -78,6 +78,33 @@ public sealed class LayoutWorkspace
         return LayoutCommandResult.Success;
     }
 
+    /// <summary>Submits an optimizer-generated candidate layout as a revision-bound
+    /// proposal for operator confirmation.</summary>
+    public LayoutCommandResult ProposeLayout(NestingResult candidateLayout,
+        string expectedRevision,string? note)
+    {
+        ArgumentNullException.ThrowIfNull(candidateLayout);
+        if(Pending!=null)
+            return LayoutCommandResult.Fail(
+                "Уже есть предложение, ожидающее решения оператора.");
+        if(Session.Layout==null)
+            return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(!string.Equals(expectedRevision,Session.RevisionId,StringComparison.Ordinal))
+            return LayoutCommandResult.Fail(
+                "Раскладка изменилась с момента запуска расчёта.");
+        if(!SameOptions(candidateLayout,Session.Layout))
+            return LayoutCommandResult.Fail("Параметры листа изменились.");
+        if(candidateLayout.TotalCount!=Session.ExpectedCount)
+            return LayoutCommandResult.Fail(
+                "В предложенной раскладке не совпадает количество деталей.");
+        if(!LayoutSafety.ValidateAll(candidateLayout,out string reason))
+            return LayoutCommandResult.Fail("Раскладка содержит ошибки: "+reason);
+        Pending=new LayoutProposal(Guid.NewGuid(),Guid.Empty,expectedRevision,
+            candidateLayout,DateTimeOffset.UtcNow,note);
+        ProposalChanged?.Invoke();
+        return LayoutCommandResult.Success;
+    }
+
     /// <summary>Called only when the operator presses Apply in the window.</summary>
     public LayoutCommandResult ApplyPending()
     {

@@ -6,11 +6,12 @@ namespace Consysto.Nesting.Core;
 // Transport-neutral read models. They are serialised by the local MCP bridge
 // and can also be written to disk for benchmark and learning records.
 public sealed record NestingOptionsDto(double SheetWidthMm,double SheetHeightMm,
-    double GapMm,double MarginMm);
+    double GapMm,double MarginMm,double ReserveRightMm=0,int RotationStepDegrees=90,
+    double MinimumRemnantDimensionMm=100);
 
 public sealed record PartInfoDto(int Index,string Name,string SourcePath,
     double WidthMm,double HeightMm,int Quantity,string Material,double ThicknessMm,
-    bool AllowAutoMirror,double? MaterialAreaMm2,double CutLengthMm);
+    bool AllowAutoMirror,double? MaterialAreaMm2,double CutLengthMm,int BendCount=0);
 
 public sealed record PlacementDto(string Id,int PartIndex,int Instance,int Sheet,
     double X,double Y,double Angle,bool Mirrored,
@@ -68,7 +69,7 @@ public sealed record HistoryDto(string RevisionId,int Total,
 public static class LayoutSnapshot
 {
     public static SessionInfoDto Session(LayoutSession session,string app,string version,
-        int processId,LayoutProposal? pending=null)
+        int processId,LayoutProposal? pending=null,NestingSessionOptions? sessionOptions=null)
     {
         var layout=session.Layout;
         var index=PartIndex(session);
@@ -92,9 +93,27 @@ public static class LayoutSnapshot
             .Select(c=>new ConflictDto(c.Kind,c.SheetIndex,c.IndexA,c.IndexB,
                 c.PartA,c.PartB,c.Reason))
             .ToArray();
+        NestingOptionsDto? optionsDto=layout!=null
+            ?new NestingOptionsDto(
+                layout.Options.SheetWidthMm,
+                layout.Options.SheetHeightMm,
+                layout.Options.GapMm,
+                layout.Options.MarginMm,
+                sessionOptions?.ReserveRightMm??0,
+                sessionOptions?.RotationStepDegrees??90,
+                sessionOptions?.MinimumRemnantDimensionMm??100)
+            :(sessionOptions!=null
+                ?new NestingOptionsDto(
+                    sessionOptions.SheetWidthMm,
+                    sessionOptions.SheetHeightMm,
+                    sessionOptions.GapMm,
+                    sessionOptions.MarginMm,
+                    sessionOptions.ReserveRightMm,
+                    sessionOptions.RotationStepDegrees,
+                    sessionOptions.MinimumRemnantDimensionMm)
+                :null);
         return new SessionInfoDto(app,version,processId,session.RevisionId,
-            layout!=null,layout==null?null:new NestingOptionsDto(layout.Options.SheetWidthMm,
-                layout.Options.SheetHeightMm,layout.Options.GapMm,layout.Options.MarginMm),
+            layout!=null,optionsDto,
             session.Parts.Count,session.TotalCount,session.ExpectedCount,parts,sheets,
             placements,layout==null?null:Evaluate(session),valid,
             string.IsNullOrEmpty(reason)?null:reason,conflicts,
@@ -219,7 +238,7 @@ public static class LayoutSnapshot
     private static PartInfoDto Part(PartDefinition part,int index)=>new(index,part.Name,
         part.SourcePath,Math.Round(part.Bounds.Width,3),Math.Round(part.Bounds.Height,3),
         part.Quantity,part.Material,part.ThicknessMm,part.AllowAutoMirror,
-        PartArea(part),Math.Round(CutLength(part),3));
+        PartArea(part),Math.Round(CutLength(part),3),part.BendCount);
 
     private static PlacementDto Placement(NestingPlacement placement,
         IReadOnlyDictionary<PartDefinition,int> index,int sheet)

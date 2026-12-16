@@ -28,8 +28,12 @@ public static class ShelfNesting
         foreach(var (p,i) in expanded)
         {
             var w=p.Bounds.Width; var h=p.Bounds.Height;
-            if(w > options.SheetWidthMm-2*options.MarginMm+1e-8 || h > options.SheetHeightMm-2*options.MarginMm+1e-8)
-                throw new InvalidOperationException($"Деталь {p.Name} ({w:0.###}×{h:0.###} мм) не помещается на лист.");
+            double usableW = options.SheetWidthMm - 2 * options.MarginMm;
+            double usableH = options.SheetHeightMm - 2 * options.MarginMm;
+            if(w > usableW + 1e-8 || h > usableH + 1e-8)
+                throw new InvalidOperationException(CoreLoc.T(
+                    $"Деталь «{p.Name}» ({w:0.#} × {h:0.#} мм) не помещается в рабочую зону листа ({usableW:0.#} × {usableH:0.#} мм).",
+                    $"Part \"{p.Name}\" ({w:0.#} × {h:0.#} mm) exceeds usable sheet area ({usableW:0.#} × {usableH:0.#} mm)."));
             if(sheet is null) { sheet = new NestingSheet{Index=output.Sheets.Count};output.Sheets.Add(sheet); }
             if(x+w > options.SheetWidthMm-options.MarginMm+1e-8)
             {x=options.MarginMm;y+=rowHeight+options.GapMm;rowHeight=0;}
@@ -45,31 +49,39 @@ public static class ShelfNesting
         return output;
     }
 
-    public static NestingResult PlaceByMaterialAndThickness(IEnumerable<PartDefinition> definitions, NestingOptions options)
+    public static NestingResult PlaceByMaterialAndThickness(
+        IEnumerable<PartDefinition> definitions,
+        NestingOptions options,
+        Func<string, double, NestingOptions>? optionsForGroup = null)
     {
         var all = definitions.ToArray();
         var groups = all.GroupBy(p => (Mat: p.Material.Trim().ToUpperInvariant(), Thk: Math.Round(p.ThicknessMm, 3))).ToArray();
         if (groups.Length <= 1)
         {
-            var single = Place(all, options);
-            if (all.Length > 0)
+            var rep = all.Length > 0 ? all[0] : null;
+            var singleOpts = rep != null ? (optionsForGroup?.Invoke(rep.Material, rep.ThicknessMm) ?? options) : options;
+            var single = Place(all, singleOpts);
+            if (rep != null)
             {
-                var rep = all[0];
                 foreach (var sh in single.Sheets)
                 {
                     sh.ThicknessMm = Math.Round(rep.ThicknessMm, 3);
                     sh.Material = rep.Material;
+                    sh.Options = singleOpts;
                 }
             }
             return single;
         }
 
+        NestingOptions? firstGroupOpts = null;
         var combined = new NestingResult { Options = options };
         foreach (var grp in groups.OrderBy(g => g.Key.Thk).ThenBy(g => g.Key.Mat))
         {
             var grpParts = grp.ToArray();
-            var grpLayout = Place(grpParts, options);
             var rep = grpParts[0];
+            var grpOpts = optionsForGroup?.Invoke(rep.Material, rep.ThicknessMm) ?? options;
+            firstGroupOpts ??= grpOpts;
+            var grpLayout = Place(grpParts, grpOpts);
             foreach (var sh in grpLayout.Sheets)
             {
                 int idx = combined.Sheets.Count;
@@ -77,13 +89,15 @@ public static class ShelfNesting
                 {
                     Index = idx,
                     ThicknessMm = Math.Round(rep.ThicknessMm, 3),
-                    Material = rep.Material
+                    Material = rep.Material,
+                    Options = grpOpts
                 };
                 foreach (var pl in sh.Placements)
                     copy.Placements.Add(pl with { SheetIndex = idx });
                 combined.Sheets.Add(copy);
             }
         }
+        if (firstGroupOpts != null) combined.Options = firstGroupOpts;
         return combined;
     }
 }

@@ -1,6 +1,8 @@
 using System.Reflection;
+using System.Text.Json;
 using Consysto.Nesting.Core;
 using Consysto.Nesting.Ipc;
+using Consysto.Nesting.Rendering;
 
 namespace Consysto.Nesting.Desktop;
 
@@ -48,10 +50,25 @@ internal sealed partial class MainForm : Form
     Panel? proposalBar;
     Label? proposalLabel;
     RowStyle? proposalRow;
+    bool showingProposalPreview;
+    Guid lastProposalId;
     TableLayoutPanel? legacyRoot;
+    Panel? startupSplash;
     private NestingResult? result => session.Layout;
     int currentSheet;
     string? lastSavedWorkSignature;
+    private readonly Dictionary<PartDefinition, int> kitBaseQuantities = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<PartDefinition> defaultMaterialParts = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<string, StockGroupConfig> stockGroupConfigs = new(StringComparer.OrdinalIgnoreCase);
+    private int lastAppliedKitCount;
+    private int? lastRequestedMaxKits;
+    private int activeLiveBestKits;
+    private IReadOnlyList<PartDefinition>? activeLiveBestParts;
+    private bool manualGapMarginOverride;
+    private double mcpReserveRightMm;
+    private string? mcpProjectPath;
+    private CancellationTokenSource? activeMcpNestingCts;
+    private readonly object mcpCtsGate = new();
 
     static NumericUpDown Number(int start, int low, int high) => new() { Minimum = low, Maximum = high, Value = start, Width = 78 };
 
@@ -60,8 +77,7 @@ internal sealed partial class MainForm : Form
         session = workspace.Session;
         parts = session.Parts;
         layerMaps = session.LayerMaps;
-        router = new NestingRouter(workspace, "Consysto Nesting", VersionText,
-            () => LicenseManager.Unlocked ? null : LicenseManager.Describe());
+        router = new NestingRouter(workspace, new DesktopHostBridge(this), "Consysto Nesting", VersionText);
         workspace.ProposalChanged += () =>
         {
             if (IsDisposed) return;
@@ -74,7 +90,9 @@ internal sealed partial class MainForm : Form
         Size = new Size(1340, 840);
         MinimumSize = new Size(960, 620);
         Font = new Font("Segoe UI", 9.5f);
-        BackColor = Color.FromArgb(242, 246, 249);
+        var bootDark = ResolveDarkTheme();
+        var bootColors = ResolveCaramelColors(bootDark);
+        BackColor = bootColors.Page;
         KeyPreview = true;
         KeyDown += MainFormKeyDown;
         FormClosing += MainForm_FormClosing;
@@ -94,19 +112,22 @@ internal sealed partial class MainForm : Form
         preview.Changed = () =>
         {
             currentSheet = preview.Sheet;
-            if (result != null &&
-                (Math.Abs((double)width.Value - result.Options.SheetWidthMm) > 0.01 ||
-                 Math.Abs((double)height.Value - result.Options.SheetHeightMm) > 0.01))
+            if (result != null)
             {
-                syncingSheetControls = true;
-                try
+                var curOpt = result.OptionsFor(currentSheet);
+                if (Math.Abs((double)width.Value - curOpt.SheetWidthMm) > 0.01 ||
+                    Math.Abs((double)height.Value - curOpt.SheetHeightMm) > 0.01)
                 {
-                    width.Value = (decimal)Math.Clamp(result.Options.SheetWidthMm, (double)width.Minimum, (double)width.Maximum);
-                    height.Value = (decimal)Math.Clamp(result.Options.SheetHeightMm, (double)height.Minimum, (double)height.Maximum);
-                    SyncPresetSelectionToCurrentSize();
+                    syncingSheetControls = true;
+                    try
+                    {
+                        width.Value = (decimal)Math.Clamp(curOpt.SheetWidthMm, (double)width.Minimum, (double)width.Maximum);
+                        height.Value = (decimal)Math.Clamp(curOpt.SheetHeightMm, (double)height.Minimum, (double)height.Maximum);
+                        SyncPresetSelectionToCurrentSize();
+                    }
+                    finally { syncingSheetControls = false; }
+                    pendingFitSheet = true;
                 }
-                finally { syncingSheetControls = false; }
-                pendingFitSheet = true;
             }
             if (partsGrid.RowCount != parts.Count) UpdateList();
             if (!updatingView && activeOptimization == null)
@@ -127,6 +148,7 @@ internal sealed partial class MainForm : Form
 
         var split = new SplitContainer { Dock = DockStyle.Fill, BackColor = Color.FromArgb(228, 234, 239) };
         root.Controls.Add(split, 0, 1);
+        Load += (_, _) => _ = InitializeWebHostSafelyAsync();
         Shown += (_, _) =>
         {
             int available = split.ClientSize.Width - split.SplitterWidth;
@@ -136,7 +158,6 @@ internal sealed partial class MainForm : Form
                 split.Panel2MinSize = 420;
                 split.SplitterDistance = Math.Clamp(385, 310, available - 420);
             }
-            _ = InitializeWebHostSafelyAsync();
             StartIpc();
         };
 
@@ -150,8 +171,22 @@ internal sealed partial class MainForm : Form
 
         AllowDrop = true;
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
-        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] files) BeginInvoke(async () => await ImportFilesInteractiveAsync(files)); };
+        DragDrop += (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] files) BeginInvoke(async () => await HandleDroppedPathsAsync(files, files.Length)); };
+
+        if (!string.Equals(Environment.GetEnvironmentVariable("CONSYSTO_NO_WEBVIEW"), "1", StringComparison.Ordinal))
+        {
+            startupSplash = BuildStartupSplash(bootColors);
+            Controls.Add(startupSplash);
+            startupSplash.BringToFront();
+        }
+
         MarkProjectClean();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyNativeWindowTheme(ResolveDarkTheme());
     }
 
     private string CurrentWorkSignature()
@@ -567,6 +602,7 @@ internal sealed partial class MainForm : Form
                 {
                     if (parts[e.RowIndex].Quantity != q)
                     {
+                        ClearKitAppliedState();
                         parts[e.RowIndex] = parts[e.RowIndex] with { Quantity = q };
                         session.ClearLayout("quantity", AppLoc.T($"Количество «{parts[e.RowIndex].Name}»: {q}", $"Quantity \"{parts[e.RowIndex].Name}\": {q}"));
                         preview.ClearHistory();
@@ -619,6 +655,8 @@ internal sealed partial class MainForm : Form
         using var dialog = new PartMaterialForm(old.Name, old.Material, old.ThicknessMm);
         if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.Material)) return;
         parts[index] = old with { Material = dialog.Material, ThicknessMm = dialog.ThicknessMm };
+        CarryKitBaseOnReplace(old, parts[index]);
+        defaultMaterialParts.Remove(parts[index]);
         if (result != null && result.Sheets.SelectMany(x => x.Placements).Any(x => ReferenceEquals(x.Part, old)))
         {
             session.ClearLayout("material", AppLoc.T($"Изменён материал или толщина «{old.Name}»", $"Updated material or thickness of \"{old.Name}\""));
@@ -666,8 +704,10 @@ internal sealed partial class MainForm : Form
     private void SetPartMirrorPermission(int index, bool allow)
     {
         if (index < 0 || index >= parts.Count) return;
+        var oldPart = parts[index];
         session.SetMirrorPermission(index, allow);
         var updated = parts[index];
+        CarryKitBaseOnReplace(oldPart, updated);
         preview.ClearHistory();
         UpdateView();
         syncingGrid = true;
@@ -682,7 +722,10 @@ internal sealed partial class MainForm : Form
     private void SetAllMirrorPermissions(bool allow)
     {
         if (parts.Count == 0) return;
+        var oldParts = parts.ToArray();
         session.SetMirrorPermissionAll(allow);
+        for (int i = 0; i < oldParts.Length && i < parts.Count; i++)
+            CarryKitBaseOnReplace(oldParts[i], parts[i]);
         preview.ClearHistory();
         UpdateList(SelectedPartIndex);
         UpdateView();
@@ -695,10 +738,14 @@ internal sealed partial class MainForm : Form
     {
         int idx = SelectedPartIndex;
         if (idx < 0 || idx >= parts.Count) return;
-        string name = parts[idx].Name;
+        var removed = parts[idx];
+        string name = removed.Name;
         parts.RemoveAt(idx);
         layerMaps.RemoveAt(idx);
+        kitBaseQuantities.Remove(removed);
+        if (parts.Count == 0) ClearKitAppliedState();
         session.ClearLayout("remove-part", AppLoc.T($"Удалена деталь «{name}»", $"Removed part \"{name}\""));
+        ClearKitAppliedState();
         preview.ClearHistory();
         UpdateList();
         UpdateView();
@@ -827,12 +874,17 @@ internal sealed partial class MainForm : Form
         RefreshSheetThumbnails(result);
     }
 
+    private NestingResult? ResolveShownLayout() =>
+        activeOptimization != null
+            ? activeLiveLayout
+            : (workspace.Pending != null && showingProposalPreview ? workspace.Pending.Layout : result);
+
     private void SelectSheetFromThumbnail(int sheetIdx)
     {
-        var shownLayout = activeOptimization != null ? activeLiveLayout : result;
+        var shownLayout = ResolveShownLayout();
         int maxSheet = Math.Max(0, (shownLayout?.Sheets.Count ?? 1) - 1);
         currentSheet = Math.Clamp(sheetIdx, 0, maxSheet);
-        if (activeOptimization != null)
+        if (activeOptimization != null || (workspace.Pending != null && showingProposalPreview))
         {
             if (shownLayout != null)
             {
@@ -841,6 +893,11 @@ internal sealed partial class MainForm : Form
                 preview.Invalidate();
             }
             UpdateSheetThumbnailSelection();
+            if (activeOptimization == null && webActive && webReady)
+            {
+                pendingFitSheet = true;
+                SendWebState();
+            }
             return;
         }
         UpdateView();
@@ -1054,6 +1111,7 @@ internal sealed partial class MainForm : Form
 
     private void OnSheetOptionsChanged()
     {
+        SyncSingleStockGroupFromGlobalControls();
         if (result != null)
         {
             session.ClearLayout("sheet-options", AppLoc.T("Изменены параметры листа", "Sheet parameters changed"));
@@ -1061,6 +1119,79 @@ internal sealed partial class MainForm : Form
             UpdateView();
             status.Text = AppLoc.T("Параметры листа изменены — пересчитайте раскладку.", "Sheet parameters changed — recalculate layout.");
         }
+    }
+
+    internal StockGroupConfig GetOrCreateStockConfig(string material, double thicknessMm)
+    {
+        string key = StockGroupConfig.MakeKey(material, thicknessMm);
+        if (stockGroupConfigs.TryGetValue(key, out var existing))
+            return existing;
+
+        var (recGap, recMargin) = uiSettings.AutoGapMarginByThickness && thicknessMm > 0
+            ? LaserGapMarginRecommendations.Recommend(thicknessMm)
+            : ((double)gap.Value, (double)margin.Value);
+
+        int rot = angleSelector.SelectedIndex switch { 1 => 45, 2 => 30, 3 => 15, 4 => 1, _ => 90 };
+        var created = new StockGroupConfig
+        {
+            Key = key,
+            Material = string.IsNullOrWhiteSpace(material) ? uiSettings.DefaultMaterial : material.Trim(),
+            ThicknessMm = Math.Round(thicknessMm, 3),
+            WidthMm = (double)width.Value,
+            HeightMm = (double)height.Value,
+            GapMm = recGap,
+            MarginMm = recMargin,
+            AutoGapMargin = uiSettings.AutoGapMarginByThickness,
+            RotationStepDeg = rot,
+            Corner = uiSettings.DefaultPackingCorner
+        };
+        stockGroupConfigs[key] = created;
+        return created;
+    }
+
+    internal void SyncStockConfigsFromParts()
+    {
+        foreach (var p in parts)
+        {
+            if (IsUnspecifiedMaterial(p.Material) || p.ThicknessMm <= 0) continue;
+            GetOrCreateStockConfig(p.Material, p.ThicknessMm);
+        }
+    }
+
+    private void SyncSingleStockGroupFromGlobalControls()
+    {
+        var resolvedGroups = parts
+            .Where(p => !IsUnspecifiedMaterial(p.Material) && p.ThicknessMm > 0)
+            .Select(p => StockGroupConfig.MakeKey(p.Material, p.ThicknessMm))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (resolvedGroups.Count == 1 && stockGroupConfigs.TryGetValue(resolvedGroups[0], out var cfg))
+        {
+            cfg.WidthMm = (double)width.Value;
+            cfg.HeightMm = (double)height.Value;
+            cfg.GapMm = (double)gap.Value;
+            cfg.MarginMm = (double)margin.Value;
+            cfg.AutoGapMargin = uiSettings.AutoGapMarginByThickness && !manualGapMarginOverride;
+        }
+    }
+
+    internal NestingOptions ResolveOptionsForGroup(string material, double thicknessMm)
+    {
+        if (IsUnspecifiedMaterial(material) || thicknessMm <= 0)
+            return CurrentOptions();
+        return GetOrCreateStockConfig(material, thicknessMm).ToNestingOptions();
+    }
+
+    internal IrregularNestingSettings ResolveSettingsForGroup(string material, double thicknessMm, IrregularNestingSettings baseSettings)
+    {
+        if (IsUnspecifiedMaterial(material) || thicknessMm <= 0)
+            return baseSettings;
+        var cfg = GetOrCreateStockConfig(material, thicknessMm);
+        return baseSettings with
+        {
+            RotationStepDegrees = cfg.RotationStepDeg,
+            CornerPreference = cfg.Corner
+        };
     }
 
     internal void ApplyWindowLanguage()
@@ -1085,6 +1216,36 @@ internal sealed partial class MainForm : Form
     }
 
     private NestingOptions CurrentOptions() => new((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value);
+
+    internal bool TryApplyAutoGapMargin(bool force, out double appliedThicknessMm)
+    {
+        appliedThicknessMm = 0;
+        if (!uiSettings.AutoGapMarginByThickness) return false;
+        if (manualGapMarginOverride && !force) return false;
+
+        double thk = LaserGapMarginRecommendations.ResolveDominantThicknessMm(parts, result, currentSheet);
+        if (thk <= 0)
+        {
+            if (!force) return false;
+            thk = 3.0;
+        }
+
+        var (recGap, recMargin) = LaserGapMarginRecommendations.Recommend(thk);
+        appliedThicknessMm = thk;
+        manualGapMarginOverride = false;
+
+        bool changed = Math.Abs((double)gap.Value - recGap) > 1e-4 || Math.Abs((double)margin.Value - recMargin) > 1e-4;
+        if (!changed) return false;
+
+        syncingSheetControls = true;
+        try
+        {
+            gap.Value = (decimal)Math.Clamp(recGap, (double)gap.Minimum, (double)gap.Maximum);
+            margin.Value = (decimal)Math.Clamp(recMargin, (double)margin.Minimum, (double)margin.Maximum);
+        }
+        finally { syncingSheetControls = false; }
+        return true;
+    }
 
     private bool CanExport()
     {
@@ -1114,6 +1275,7 @@ internal sealed partial class MainForm : Form
         if (part.Geometry.Elements.Any(e => e.Layer == "ENGRAVE")) map["ENGRAVE"] = LayerOperation.Engrave;
         parts.Add(part);
         layerMaps.Add(map);
+        if (lastAppliedKitCount > 0) kitBaseQuantities[part] = part.Quantity;
         if (placeOnCurrentSheet)
         {
             EnsureEditableLayout();
@@ -1198,8 +1360,13 @@ internal sealed partial class MainForm : Form
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
         session.ClearAll(AppLoc.T("Новый проект", "New project"));
+        defaultMaterialParts.Clear();
+        stockGroupConfigs.Clear();
+        manualGapMarginOverride = false;
+        ClearKitAppliedState();
         webStateBuilder.ResetSentVariants();
         currentSheet = 0;
+        ClearKitAppliedState();
         preview.ClearHistory();
         UpdateList();
         UpdateView();
@@ -1247,9 +1414,13 @@ internal sealed partial class MainForm : Form
                         sharedMappings = new Dictionary<string, LayerOperation>(layerMap, StringComparer.OrdinalIgnoreCase);
                 }
                 var built = BuildPartForImport(inspection, 1, layerMap, uiSettings.ContourStitchToleranceMm, out _, uiSettings.SoftDxfImport);
+                if (uiSettings.AutoParseFileNames)
+                    built = FileNameMetadataParser.ApplyTo(built, file, uiSettings.FileNameTemplates);
+                ApplyDefaultMaterialIfUnspecified(ref built);
                 int matchIdx = uiSettings.MergeIdenticalPartsOnImport ? FindIdenticalPartIndex(built, uiSettings.DuplicateGeometryToleranceMm) : -1;
                 if (matchIdx >= 0)
                 {
+                    ClearKitAppliedState();
                     parts[matchIdx] = parts[matchIdx] with { Quantity = parts[matchIdx].Quantity + built.Quantity };
                     merged++;
                 }
@@ -1257,17 +1428,110 @@ internal sealed partial class MainForm : Form
                 {
                     parts.Add(built);
                     layerMaps.Add(layerMap);
+                    if (lastAppliedKitCount > 0) kitBaseQuantities[built] = built.Quantity;
                     added++;
                 }
             }
             catch (Exception ex) { errors.Add(Path.GetFileName(file) + ": " + ex.Message); }
         }
-        if (added > 0 || merged > 0) session.ClearLayout("import", AppLoc.T($"Импорт: новых {added}, объединено {merged}", $"Import: {added} new, {merged} merged"));
+        if (added > 0 || merged > 0)
+        {
+            session.ClearLayout("import", AppLoc.T($"Импорт: новых {added}, объединено {merged}", $"Import: {added} new, {merged} merged"));
+            TryApplyAutoGapMargin(force: false, out _);
+        }
         preview.ClearHistory(); UpdateList(); UpdateView();
         status.Text = merged > 0
             ? AppLoc.T($"Импортировано: {added}, объединено с существующими: {merged}. Позиций: {parts.Count}.", $"Imported: {added}, merged with existing: {merged}. Items: {parts.Count}.")
             : AppLoc.T($"Импортировано: {added}. Всего деталей: {parts.Count}.", $"Imported: {added}. Total parts: {parts.Count}.");
         if (errors.Count > 0) MessageBox.Show(this, string.Join("\n", errors.Take(8)), AppLoc.T("Отклонённые файлы", "Rejected files"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    internal async Task HandleDroppedPathsAsync(IReadOnlyList<string> rawPaths, int expectedCount = 0)
+    {
+        if (IsDisposed) return;
+        if (activeOptimization != null || preview.ReviewMode)
+        {
+            string busyMsg = AppLoc.T(
+                "Дождитесь завершения текущей операции.",
+                "Wait for the current operation to finish.");
+            if (webActive && webReady) SendWebToast(busyMsg, "warn");
+            else status.Text = busyMsg;
+            return;
+        }
+        if (!LicenseManager.Unlocked)
+        {
+            if (webActive && webReady)
+                PostWebObject(new { type = "openLicenseModal", message = LicenseManager.Describe() });
+            return;
+        }
+
+        if (rawPaths.Count == 0)
+        {
+            if (expectedCount > 0)
+            {
+                string noPathMsg = AppLoc.T(
+                    "Не удалось получить путь к перетащенным файлам. Откройте их через «＋ DXF».",
+                    "Could not read local paths of dropped files. Use “＋ DXF” instead.");
+                if (webActive && webReady) SendWebToast(noPathMsg, "warn");
+                else status.Text = noPathMsg;
+            }
+            return;
+        }
+
+        var partFiles = new List<string>();
+        var projectFiles = new List<string>();
+        var seenPartFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var raw in rawPaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string p;
+            try { p = Path.GetFullPath(raw); }
+            catch { continue; }
+
+            if (Directory.Exists(p))
+            {
+                try
+                {
+                    foreach (var f in Directory.EnumerateFiles(p)
+                        .Where(f => Path.GetExtension(f).ToLowerInvariant() is ".dxf" or ".ipt")
+                        .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (seenPartFiles.Add(f)) partFiles.Add(f);
+                    }
+                }
+                catch { }
+            }
+            else if (File.Exists(p))
+            {
+                string ext = Path.GetExtension(p).ToLowerInvariant();
+                if (ext is ".dxf" or ".ipt")
+                {
+                    if (seenPartFiles.Add(p)) partFiles.Add(p);
+                }
+                else if (ext is ".cnest" or ".lxds" or ".nsp")
+                {
+                    projectFiles.Add(p);
+                }
+            }
+        }
+
+        if (partFiles.Count > 0)
+        {
+            await ImportFilesInteractiveAsync(partFiles);
+            return;
+        }
+        if (projectFiles.Count > 0)
+        {
+            LoadProjectFile(projectFiles[0]);
+            return;
+        }
+
+        string unsupportedMsg = AppLoc.T(
+            "Поддерживаются файлы .dxf, .ipt, .cnest, .lxds, .nsp и папки с DXF.",
+            "Supported files: .dxf, .ipt, .cnest, .lxds, .nsp and folders with DXF.");
+        if (webActive && webReady) SendWebToast(unsupportedMsg, "warn");
+        else status.Text = unsupportedMsg;
     }
 
     private void ConsolidateIdenticalParts()
@@ -1368,6 +1632,7 @@ internal sealed partial class MainForm : Form
             layerMaps.Clear(); layerMaps.AddRange(newMaps);
             session.ClearLayout("consolidate", AppLoc.T($"Объединены одинаковые детали: -{mergedCount} поз.", $"Merged identical parts: -{mergedCount} items"));
         }
+        ClearKitAppliedState();
         preview.ClearHistory();
         UpdateList();
         UpdateView();
@@ -1583,6 +1848,8 @@ internal sealed partial class MainForm : Form
             var old = parts[index];
             var newer = BuildPartForImport(inspection, old.Quantity, map, uiSettings.ContourStitchToleranceMm, out _, useSoft);
             parts[index] = newer with { Material = old.Material, ThicknessMm = old.ThicknessMm, AllowAutoMirror = old.AllowAutoMirror };
+        CarryKitBaseOnReplace(old, parts[index]);
+        defaultMaterialParts.Remove(parts[index]);
             layerMaps[index] = map;
             session.ClearLayout("layer-map", AppLoc.T($"Назначены слои для «{newer.Name}»", $"Assigned layers for \"{newer.Name}\""));
             preview.ClearHistory(); UpdateList(index); UpdateView();
@@ -1916,6 +2183,11 @@ internal sealed partial class MainForm : Form
     private async Task RunOptimizeAsync(bool skipConfirm, IReadOnlyList<PairCompositeBuilder.Built>? customPairs = null)
     {
         if (activeOptimization != null) return;
+        if (customPairs == null && string.Equals(uiSettings.NestMode, "fillSheets", StringComparison.OrdinalIgnoreCase))
+        {
+            await RunKitSheetFillAsync(skipConfirm);
+            return;
+        }
         if (parts.Count == 0)
         {
             string noParts = AppLoc.T("Сначала добавьте DXF-развёртки.", "Add DXF parts first.");
@@ -1969,9 +2241,11 @@ internal sealed partial class MainForm : Form
         var progress = new Progress<IrregularNestingProgress>(p =>
         {
             if (IsDisposed || !ReferenceEquals(activeOptimization, cancel)) return;
-            latestStage = AppLoc.T(
-                $"{p.Message} · {p.Sheets} лист(ов), использование {p.UtilizationPercent:0.##}%",
-                $"{p.Message} · {p.Sheets} sheet(s), utilization {p.UtilizationPercent:0.##}%");
+            latestStage = p.Sheets > 0
+                ? AppLoc.T(
+                    $"{p.Message} · {p.Sheets} лист(ов), использование {p.UtilizationPercent:0.##}%",
+                    $"{p.Message} · {p.Sheets} sheet(s), utilization {p.UtilizationPercent:0.##}%")
+                : p.Message;
             RefreshStatusText();
             if (p.PreviewLayout != null)
             {
@@ -2002,7 +2276,9 @@ internal sealed partial class MainForm : Form
                     if (p.PreviewLayout != null) Volatile.Write(ref latestWorkerPreview, p.PreviewLayout);
                     ((IProgress<IrregularNestingProgress>)progress).Report(p);
                 },
-                cancel.Token, customPairs != null ? null : current, customPairs), cancel.Token);
+                cancel.Token, customPairs != null ? null : current, customPairs,
+                (mat, thk) => ResolveOptionsForGroup(mat, thk),
+                (mat, thk) => ResolveSettingsForGroup(mat, thk, settings)), cancel.Token);
             if (IsDisposed) return;
             liveClock.Stop();
             bool currentSafe = current != null && current.TotalCount == parts.Sum(p => p.Quantity) &&
@@ -2093,9 +2369,17 @@ internal sealed partial class MainForm : Form
     void Calculate()
     {
         if (!AuditPartsBeforeNesting(parts)) return;
+        if (string.Equals(uiSettings.NestMode, "fillSheets", StringComparison.OrdinalIgnoreCase))
+        {
+            RunKitSheetFillFast();
+            return;
+        }
         try
         {
-            var layout = ShelfNesting.PlaceByMaterialAndThickness(parts, new((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value));
+            var layout = ShelfNesting.PlaceByMaterialAndThickness(
+                parts,
+                new((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value),
+                (mat, thk) => ResolveOptionsForGroup(mat, thk));
             session.AdoptLayout(layout, "shelf", AppLoc.T($"Простая раскладка: {layout.Sheets.Count} лист(ов)", $"Simple layout: {layout.Sheets.Count} sheet(s)"));
             currentSheet = 0; preview.ClearHistory(); UpdateView();
             status.Text = AppLoc.T(
@@ -2109,6 +2393,402 @@ internal sealed partial class MainForm : Form
             string err = AppLoc.T("Не удалось разместить: ", "Failed to place parts: ") + ex.Message;
             if (webActive && webReady) SendWebToast(err);
             else MessageBox.Show(this, ex.Message, AppLoc.T("Не удалось разместить", "Placement failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    internal KitFillUiSnapshot BuildKitFillUiSnapshot()
+    {
+        int baseTotal = lastAppliedKitCount > 0 ? parts.Sum(p => kitBaseQuantities.TryGetValue(p, out int bq) ? bq : p.Quantity) : 0;
+        return new KitFillUiSnapshot(
+            uiSettings.NestMode,
+            uiSettings.TargetSheetCount,
+            uiSettings.MaxKitCount,
+            lastAppliedKitCount,
+            lastRequestedMaxKits,
+            baseTotal,
+            kitBaseQuantities);
+    }
+
+    private void ClearKitAppliedState()
+    {
+        kitBaseQuantities.Clear();
+        lastAppliedKitCount = 0;
+        lastRequestedMaxKits = null;
+    }
+
+    private void CarryKitBaseOnReplace(PartDefinition oldPart, PartDefinition newPart)
+    {
+        if (kitBaseQuantities.Remove(oldPart, out int bq))
+            kitBaseQuantities[newPart] = bq;
+        if (defaultMaterialParts.Remove(oldPart))
+            defaultMaterialParts.Add(newPart);
+    }
+
+    internal static bool IsUnspecifiedMaterial(string? material) =>
+        string.IsNullOrWhiteSpace(material) ||
+        material.Equals("Не указан", StringComparison.OrdinalIgnoreCase) ||
+        material.Equals("Not specified", StringComparison.OrdinalIgnoreCase);
+
+    internal void ApplyDefaultMaterialIfUnspecified(ref PartDefinition part)
+    {
+        if (!IsUnspecifiedMaterial(part.Material)) return;
+        string defMat = (uiSettings.DefaultMaterial ?? "").Trim();
+        if (string.IsNullOrEmpty(defMat)) return;
+        part = part with { Material = defMat };
+        defaultMaterialParts.Add(part);
+    }
+
+    internal int SetDefaultMaterial(string newMaterial)
+    {
+        string mat = (newMaterial ?? "").Trim();
+        if (string.IsNullOrEmpty(mat)) return 0;
+
+        string prevDefault = (uiSettings.DefaultMaterial ?? "").Trim();
+        uiSettings.DefaultMaterial = mat;
+        uiSettings.Save();
+
+        var refMap = new Dictionary<PartDefinition, PartDefinition>(ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var p = parts[i];
+            if (!IsUnspecifiedMaterial(p.Material) && !defaultMaterialParts.Contains(p))
+                continue;
+
+            var updated = p with { Material = mat };
+            refMap[p] = updated;
+            parts[i] = updated;
+            if (kitBaseQuantities.Remove(p, out int bq))
+                kitBaseQuantities[updated] = bq;
+            defaultMaterialParts.Remove(p);
+            defaultMaterialParts.Add(updated);
+        }
+
+        if (session.Layout != null && refMap.Count > 0)
+        {
+            foreach (var sh in session.Layout.Sheets)
+            {
+                bool allUpdatedOnSheet = sh.Placements.Count > 0;
+                for (int pi = 0; pi < sh.Placements.Count; pi++)
+                {
+                    var pl = sh.Placements[pi];
+                    if (refMap.TryGetValue(pl.Part, out var nextPart))
+                        sh.Placements[pi] = pl with { Part = nextPart };
+                    else
+                        allUpdatedOnSheet = false;
+                }
+                if (allUpdatedOnSheet || IsUnspecifiedMaterial(sh.Material) ||
+                    (!string.IsNullOrEmpty(prevDefault) && string.Equals(sh.Material, prevDefault, StringComparison.OrdinalIgnoreCase)))
+                {
+                    sh.Material = mat;
+                }
+            }
+        }
+
+        if (refMap.Count > 0)
+        {
+            UpdateList();
+            UpdateView();
+        }
+        return refMap.Count;
+    }
+
+    private (PartDefinition[] BaseParts, int[] BaseQtys) CaptureKitBaseParts()
+    {
+        var baseParts = new PartDefinition[parts.Count];
+        var baseQtys = new int[parts.Count];
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var p = parts[i];
+            int q = lastAppliedKitCount > 0 && kitBaseQuantities.TryGetValue(p, out int bq)
+                ? bq
+                : p.Quantity;
+            baseQtys[i] = Math.Max(1, q);
+            baseParts[i] = p with { Quantity = baseQtys[i] };
+        }
+        return (baseParts, baseQtys);
+    }
+
+    private NestingResult RemapPreviewLayoutToCurrentParts(NestingResult previewLayout, IReadOnlyList<PartDefinition> previewParts)
+    {
+        var map = new Dictionary<PartDefinition, PartDefinition>(ReferenceEqualityComparer.Instance);
+        int n = Math.Min(parts.Count, previewParts.Count);
+        for (int i = 0; i < n; i++)
+            map[previewParts[i]] = parts[i];
+
+        var remapped = new NestingResult { Options = previewLayout.Options };
+        foreach (var sh in previewLayout.Sheets)
+        {
+            var copy = new NestingSheet
+            {
+                Index = sh.Index,
+                ThicknessMm = sh.ThicknessMm,
+                Material = sh.Material
+            };
+            foreach (var pl in sh.Placements)
+            {
+                var targetPart = map.TryGetValue(pl.Part, out var mapped) ? mapped : pl.Part;
+                copy.Placements.Add(pl with { Part = targetPart });
+            }
+            copy.Graphics.AddRange(sh.Graphics);
+            remapped.Sheets.Add(copy);
+        }
+        return remapped;
+    }
+
+    private void AdoptKitFillResult(
+        IReadOnlyList<PartDefinition> scaledParts,
+        int[] baseQtys,
+        NestingResult layout,
+        int kitsPlaced,
+        int? requestedMaxKits,
+        string opKind,
+        string opDesc,
+        string? note)
+    {
+        session.AdoptPartsAndLayout(scaledParts, layout, opKind, opDesc, true, note);
+        kitBaseQuantities.Clear();
+        int n = Math.Min(scaledParts.Count, baseQtys.Length);
+        for (int i = 0; i < n; i++)
+            kitBaseQuantities[scaledParts[i]] = baseQtys[i];
+        lastAppliedKitCount = kitsPlaced;
+        lastRequestedMaxKits = requestedMaxKits;
+        webStateBuilder.ResetSentVariants();
+        currentSheet = 0;
+        preview.ClearHistory();
+        UpdateList();
+        UpdateView();
+    }
+
+    internal void ResetPartsToKitBase()
+    {
+        if (lastAppliedKitCount <= 0 || parts.Count == 0) return;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            var p = parts[i];
+            int bq = kitBaseQuantities.TryGetValue(p, out int saved)
+                ? saved
+                : Math.Max(1, p.Quantity / Math.Max(1, lastAppliedKitCount));
+            parts[i] = p with { Quantity = bq };
+        }
+        ClearKitAppliedState();
+        session.ClearLayout("kit-reset", AppLoc.T("Возврат к 1 комплекту", "Restored 1 kit quantities"));
+        webStateBuilder.ResetSentVariants();
+        preview.ClearHistory();
+        UpdateList();
+        UpdateView();
+        string msg = AppLoc.T("Количества деталей возвращены к 1 комплекту.", "Part quantities restored to 1 kit.");
+        status.Text = msg;
+        if (webActive && webReady) SendWebToast(msg);
+    }
+
+    private async Task RunKitSheetFillAsync(bool skipConfirm)
+    {
+        if (activeOptimization != null) return;
+        if (parts.Count == 0)
+        {
+            string noParts = AppLoc.T("Сначала добавьте DXF-развёртки.", "Add DXF parts first.");
+            if (webActive && webReady) SendWebToast(noParts);
+            else MessageBox.Show(this, noParts, AppLoc.T("Нестинг", "Nesting"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (!skipConfirm && result != null &&
+            MessageBox.Show(this,
+                AppLoc.T(
+                    "Подбор комплектов заменит текущую раскладку и обновит количества деталей. Продолжить?",
+                    "Kit fill will replace the current layout and update part quantities. Continue?"),
+                AppLoc.T("Подбор комплектов на листы", "Fill sheets with kits"), MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        if (!AuditPartsBeforeNesting(parts)) return;
+        var sheetOptions = new NestingOptions((double)width.Value, (double)height.Value,
+            (double)gap.Value, (double)margin.Value);
+        var settings = BuildOptimizeSettings(singleSheet: false);
+        var (baseParts, baseQtys) = CaptureKitBaseParts();
+        int targetSheets = Math.Clamp(uiSettings.TargetSheetCount, 1, 100);
+        int? maxKits = uiSettings.MaxKitCount > 0 ? Math.Clamp(uiSettings.MaxKitCount, 1, 1000) : null;
+        var request = new KitSheetFillRequest(targetSheets, maxKits);
+
+        using var cancel = new CancellationTokenSource();
+        activeOptimization = cancel;
+        activeLiveLayout = result;
+        activeLiveBestKits = 0;
+        activeLiveBestParts = null;
+        webIsSingleSheetBusy = false;
+        NestingResult? latestWorkerPreview = null;
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        SetOptimizationBusy(true);
+        string latestStage = AppLoc.T(
+            $"Подбор комплектов на {targetSheets} лист(ов)...",
+            $"Fitting kits onto {targetSheets} sheet(s)...");
+        string limitText = $"{TimeSpan.FromSeconds(settings.TimeLimitSeconds):mm\\:ss}";
+        webProgressLimit = limitText;
+        void RefreshStatusText()
+        {
+            if (IsDisposed || !ReferenceEquals(activeOptimization, cancel)) return;
+            webProgressElapsed = $"{stopwatch.Elapsed:mm\\:ss}";
+            webProgressStage = latestStage;
+            status.Text = AppLoc.T(
+                $"Подбор [{webProgressElapsed} / {limitText}]: {latestStage} · «Стоп» — прервать.",
+                $"Kit fill [{webProgressElapsed} / {limitText}]: {latestStage} · \"Stop\" to abort.");
+            SendWebProgressTick();
+        }
+        RefreshStatusText();
+        if (webActive && webReady) SendWebState();
+        using var liveClock = new System.Windows.Forms.Timer { Interval = 1000 };
+        liveClock.Tick += (_, _) => RefreshStatusText();
+        liveClock.Start();
+        var lastPreviewPaint = DateTime.MinValue;
+        int lastPreviewSheetCount = result?.Sheets.Count ?? -1;
+        var progress = new Progress<KitSheetFillProgress>(p =>
+        {
+            if (IsDisposed || !ReferenceEquals(activeOptimization, cancel)) return;
+            latestStage = p.Message;
+            RefreshStatusText();
+            if (p.PreviewLayout != null && p.PreviewParts != null)
+            {
+                var remapped = RemapPreviewLayoutToCurrentParts(p.PreviewLayout, p.PreviewParts);
+                activeLiveLayout = remapped;
+                bool sheetCountChanged = remapped.Sheets.Count != lastPreviewSheetCount;
+                if (sheetCountChanged || (DateTime.UtcNow - lastPreviewPaint).TotalMilliseconds >= 1200)
+                {
+                    lastPreviewPaint = DateTime.UtcNow;
+                    lastPreviewSheetCount = remapped.Sheets.Count;
+                    currentSheet = Math.Clamp(currentSheet, 0, Math.Max(0, remapped.Sheets.Count - 1));
+                    preview.Data = remapped;
+                    preview.Sheet = currentSheet;
+                    preview.Invalidate();
+                    RefreshSheetThumbnails(remapped);
+                    if (webActive && webReady) SendWebState();
+                }
+            }
+        });
+        try
+        {
+            var outcome = await Task.Run(() => KitSheetFillOptimizer.FillSheets(
+                baseParts, sheetOptions, request, settings,
+                p =>
+                {
+                    if (p.PreviewLayout != null && p.PreviewParts != null && p.BestKits >= 1)
+                    {
+                        activeLiveBestKits = p.BestKits;
+                        activeLiveBestParts = p.PreviewParts;
+                        Volatile.Write(ref latestWorkerPreview, p.PreviewLayout);
+                    }
+                    ((IProgress<KitSheetFillProgress>)progress).Report(p);
+                },
+                cancel.Token), cancel.Token);
+            if (IsDisposed) return;
+            liveClock.Stop();
+            if (outcome.Succeeded && outcome.Layout != null)
+            {
+                AdoptKitFillResult(
+                    outcome.ScaledParts,
+                    baseQtys,
+                    outcome.Layout,
+                    outcome.KitsPlaced,
+                    outcome.RequestedMaxKits,
+                    "kit-fill",
+                    outcome.SummaryMessage,
+                    AppLoc.T($"попыток {outcome.TotalAttempts}, {stopwatch.Elapsed.TotalSeconds:0.#} с",
+                        $"{outcome.TotalAttempts} attempts, {stopwatch.Elapsed.TotalSeconds:0.#} s"));
+                status.Text = outcome.SummaryMessage;
+                if (webActive && webReady) SendWebToast(outcome.SummaryMessage);
+            }
+            else
+            {
+                session.RecordAttempt("kit-fill", outcome.SummaryMessage, false,
+                    AppLoc.T($"{stopwatch.Elapsed.TotalSeconds:0.#} с", $"{stopwatch.Elapsed.TotalSeconds:0.#} s"));
+                status.Text = outcome.SummaryMessage;
+                if (webActive && webReady) SendWebToast(outcome.SummaryMessage, "warn");
+                else MessageBox.Show(this, outcome.SummaryMessage, AppLoc.T("Подбор комплектов", "Kit fill"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            liveClock.Stop();
+            var cand = Volatile.Read(ref latestWorkerPreview);
+            var candParts = activeLiveBestParts;
+            int candKits = activeLiveBestKits;
+            if (!IsDisposed && cand != null && candParts != null && candKits >= 1 &&
+                cand.Sheets.Count <= targetSheets &&
+                cand.TotalCount == candParts.Sum(x => x.Quantity) &&
+                LayoutSafety.ValidateAll(cand, out _))
+            {
+                double matArea = baseParts.Sum(p => NestingPolygonGeometry.Build(p, 0, false).MaterialAreaMm2 * p.Quantity) * candKits;
+                double util = cand.Sheets.Count > 0
+                    ? matArea / (cand.Sheets.Count * sheetOptions.SheetWidthMm * sheetOptions.SheetHeightMm) * 100.0
+                    : 0;
+                string stopMsg = AppLoc.T(
+                    $"Подбор остановлен — сохранён лучший результат: {candKits} компл. на {cand.Sheets.Count} лист(ов) ({util:0.##}%).",
+                    $"Kit fill stopped — saved best result: {candKits} kit(s) on {cand.Sheets.Count} sheet(s) ({util:0.##}%).");
+                AdoptKitFillResult(candParts, baseQtys, cand, candKits, maxKits, "kit-fill-stop", stopMsg,
+                    AppLoc.T($"{stopwatch.Elapsed.TotalSeconds:0.#} с", $"{stopwatch.Elapsed.TotalSeconds:0.#} s"));
+                status.Text = stopMsg;
+                if (webActive && webReady) SendWebToast(stopMsg);
+            }
+            else if (!IsDisposed)
+            {
+                status.Text = AppLoc.T("Подбор комплектов остановлен.", "Kit fill stopped.");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) MessageBox.Show(this, ex.Message, AppLoc.T("Ошибка подбора комплектов", "Kit fill error"),
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            liveClock.Stop();
+            activeLiveLayout = null;
+            activeLiveBestParts = null;
+            activeLiveBestKits = 0;
+            activeOptimization = null;
+            if (!IsDisposed)
+            {
+                SetOptimizationBusy(false);
+                UpdateView();
+            }
+        }
+    }
+
+    private void RunKitSheetFillFast()
+    {
+        if (parts.Count == 0)
+        {
+            string noParts = AppLoc.T("Сначала добавьте DXF-развёртки.", "Add DXF parts first.");
+            if (webActive && webReady) SendWebToast(noParts);
+            else MessageBox.Show(this, noParts, AppLoc.T("Нестинг", "Nesting"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        try
+        {
+            var sheetOptions = new NestingOptions((double)width.Value, (double)height.Value, (double)gap.Value, (double)margin.Value);
+            var (baseParts, baseQtys) = CaptureKitBaseParts();
+            int targetSheets = Math.Clamp(uiSettings.TargetSheetCount, 1, 100);
+            int? maxKits = uiSettings.MaxKitCount > 0 ? Math.Clamp(uiSettings.MaxKitCount, 1, 1000) : null;
+            var outcome = KitSheetFillOptimizer.FillSheetsFast(baseParts, sheetOptions, new KitSheetFillRequest(targetSheets, maxKits));
+            if (outcome.Succeeded && outcome.Layout != null)
+            {
+                AdoptKitFillResult(outcome.ScaledParts, baseQtys, outcome.Layout, outcome.KitsPlaced, outcome.RequestedMaxKits,
+                    "kit-fill-fast", outcome.SummaryMessage, null);
+                status.Text = outcome.SummaryMessage;
+                if (webActive && webReady) SendWebToast(outcome.SummaryMessage);
+            }
+            else
+            {
+                status.Text = outcome.SummaryMessage;
+                if (webActive && webReady) SendWebToast(outcome.SummaryMessage, "warn");
+                else MessageBox.Show(this, outcome.SummaryMessage, AppLoc.T("Быстрый подбор комплектов", "Fast kit fill"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            string err = AppLoc.T("Не удалось подобрать комплекты: ", "Kit fill failed: ") + ex.Message;
+            if (webActive && webReady) SendWebToast(err, "warn");
+            else MessageBox.Show(this, err, AppLoc.T("Не удалось разместить", "Placement failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -2298,8 +2978,68 @@ internal sealed partial class MainForm : Form
                 SyncPresetSelectionToCurrentSize();
             }
             finally { syncingSheetControls = false; }
+            if (uiSettings.AutoParseFileNames && loaded.Parts.Count > 0 && loaded.Parts.All(p => p.BendCount == 0))
+            {
+                var updatedParts = loaded.Parts.ToList();
+                var refMap = new Dictionary<PartDefinition, PartDefinition>(ReferenceEqualityComparer.Instance);
+                for (int i = 0; i < updatedParts.Count; i++)
+                {
+                    var p = updatedParts[i];
+                    string src = string.IsNullOrWhiteSpace(p.SourcePath) || p.SourcePath.StartsWith("embedded://", StringComparison.OrdinalIgnoreCase)
+                        ? p.Name
+                        : p.SourcePath;
+                    var parsed = FileNameMetadataParser.Parse(src, uiSettings.FileNameTemplates);
+                    if (parsed.BendCount is int bc && bc > 0)
+                    {
+                        var next = p with { BendCount = bc };
+                        updatedParts[i] = next;
+                        refMap[p] = next;
+                    }
+                }
+                if (refMap.Count > 0)
+                {
+                    foreach (var sh in loaded.Layout.Sheets)
+                    {
+                        for (int k = 0; k < sh.Placements.Count; k++)
+                        {
+                            var pl = sh.Placements[k];
+                            if (refMap.TryGetValue(pl.Part, out var nextPart))
+                                sh.Placements[k] = pl with { Part = nextPart };
+                        }
+                    }
+                    loaded = loaded with { Parts = updatedParts };
+                }
+            }
             session.LoadProject(loaded.Parts, loaded.LayerMaps, loaded.Layout, openedSummary);
+            ClearKitAppliedState();
+            stockGroupConfigs.Clear();
+            SyncStockConfigsFromParts();
+            if (result != null)
+            {
+                foreach (var sh in result.Sheets)
+                {
+                    if (IsUnspecifiedMaterial(sh.Material) || sh.ThicknessMm <= 0) continue;
+                    var cfg = GetOrCreateStockConfig(sh.Material, sh.ThicknessMm);
+                    var so = result.OptionsFor(sh);
+                    cfg.WidthMm = so.SheetWidthMm;
+                    cfg.HeightMm = so.SheetHeightMm;
+                    cfg.GapMm = so.GapMm;
+                    cfg.MarginMm = so.MarginMm;
+                    var (recG, recM) = LaserGapMarginRecommendations.Recommend(sh.ThicknessMm);
+                    cfg.AutoGapMargin = Math.Abs(so.GapMm - recG) <= 1e-4 && Math.Abs(so.MarginMm - recM) <= 1e-4;
+                }
+            }
             currentSheet = 0;
+            double loadedThk = LaserGapMarginRecommendations.ResolveDominantThicknessMm(parts, result, currentSheet);
+            if (loadedThk > 0)
+            {
+                var (recG, recM) = LaserGapMarginRecommendations.Recommend(loadedThk);
+                manualGapMarginOverride = Math.Abs((double)gap.Value - recG) > 1e-4 || Math.Abs((double)margin.Value - recM) > 1e-4;
+            }
+            else
+            {
+                manualGapMarginOverride = false;
+            }
             pendingFitSheet = true;
             UpdateList(); UpdateView();
             MarkProjectClean();
@@ -2455,7 +3195,7 @@ internal sealed partial class MainForm : Form
         try
         {
             var report = ProductionAnalysis.BuildReport(parts, result, uiSettings.ToProductionSettings());
-            ProductionReportExporter.ExportXlsx(dlg.FileName, report);
+            ProductionReportExporter.ExportXlsx(dlg.FileName, report, BuildCurrentReportHeader(), BuildPartThumbnailsPng());
             status.Text = AppLoc.T($"Производственный отчёт сохранён: {dlg.FileName}", $"Production report saved: {dlg.FileName}");
             if (report.Warnings.Count > 0)
             {
@@ -2507,11 +3247,42 @@ internal sealed partial class MainForm : Form
     private static string VersionText =>
         typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "0.1.57";
 
+    internal bool IsIpcRunning => ipc?.IsRunning == true;
+    internal string IpcPipeName => ipc?.PipeName ?? NestingProtocol.PipeName;
+
+    internal string ResolveMcpExePath()
+    {
+        string baseExe = Path.Combine(AppContext.BaseDirectory, "Consysto.Nesting.Mcp.exe");
+        if (File.Exists(baseExe)) return baseExe;
+        string subExe = Path.Combine(AppContext.BaseDirectory, "mcp", "Consysto.Nesting.Mcp.exe");
+        if (File.Exists(subExe)) return subExe;
+        string installedExe = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs", "Consysto Nesting", "Consysto.Nesting.Mcp.exe");
+        if (File.Exists(installedExe)) return installedExe;
+        return baseExe;
+    }
+
+    private async Task SyncIpcStateAsync()
+    {
+        if (uiSettings.McpEnabled && ipc == null)
+        {
+            StartIpc();
+        }
+        else if (!uiSettings.McpEnabled && ipc != null)
+        {
+            var old = ipc;
+            ipc = null;
+            try { await old.DisposeAsync(); } catch { }
+        }
+        if (!IsDisposed && !Disposing && webActive && webReady)
+            SendWebState();
+    }
+
     private void StartIpc()
     {
-        if (ipc != null || router == null) return;
-        ipc = new NestingIpcServer((operation, arguments) =>
-            Task.FromResult(router.Execute(operation, arguments)));
+        if (!uiSettings.McpEnabled || ipc != null || router == null) return;
+        ipc = new NestingIpcServer((operation, arguments) => router.ExecuteAsync(operation, arguments));
         if (ipc.TryStart(out var error)) return;
         ipc = null;
         try
@@ -2525,31 +3296,249 @@ internal sealed partial class MainForm : Form
         catch { /* The application works without the local MCP bridge. */ }
     }
 
+    private sealed class DesktopHostBridge(MainForm form) : INestingHostBridge
+    {
+        public string HostKind => "desktop";
+        public bool AllowDirectControl => form.uiSettings.McpAllowDirectControl;
+        public bool IsBusy
+        {
+            get
+            {
+                lock (form.mcpCtsGate)
+                    return form.activeOptimization != null || form.activeMcpNestingCts != null;
+            }
+        }
+        public string? LicenseError() => LicenseManager.Unlocked ? null : LicenseManager.Describe();
+        public string LicenseStatus => LicenseManager.Status.ToString();
+
+        public Task<T> RunOnHostThreadAsync<T>(Func<T> action)
+        {
+            if (form.IsDisposed || form.Disposing || !form.IsHandleCreated)
+                return Task.FromException<T>(new NestingIpcException("Окно Consysto Nesting недоступно."));
+            if (!form.InvokeRequired)
+                return Task.FromResult(action());
+
+            var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                form.BeginInvoke(() =>
+                {
+                    if (form.IsDisposed || form.Disposing)
+                    {
+                        tcs.TrySetException(new NestingIpcException("Окно Consysto Nesting закрыто."));
+                        return;
+                    }
+                    try { tcs.TrySetResult(action()); }
+                    catch (Exception ex) { tcs.TrySetException(ex); }
+                });
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(new NestingIpcException("Не удалось выполнить запрос в UI: " + ex.Message));
+            }
+            return tcs.Task;
+        }
+
+        public NestingSessionOptions GetSessionOptions()
+        {
+            int rotStep = form.angleSelector.SelectedIndex switch { 1 => 45, 2 => 30, 3 => 15, 4 => 1, _ => 90 };
+            return new NestingSessionOptions
+            {
+                SheetWidthMm = (double)form.width.Value,
+                SheetHeightMm = (double)form.height.Value,
+                GapMm = (double)form.gap.Value,
+                MarginMm = (double)form.margin.Value,
+                ReserveRightMm = form.mcpReserveRightMm,
+                RotationStepDegrees = rotStep,
+                MinimumRemnantDimensionMm = form.uiSettings.MinimumRemnantDimensionMm,
+                MergeAllDxfLayersToCut = form.uiSettings.MergeAllDxfLayersToCut,
+                SoftDxfImport = form.uiSettings.SoftDxfImport,
+                MergeIdenticalPartsOnImport = form.uiSettings.MergeIdenticalPartsOnImport,
+                AutoParseFileNames = form.uiSettings.AutoParseFileNames,
+                ContourStitchToleranceMm = form.uiSettings.ContourStitchToleranceMm,
+                FileNameTemplates = form.uiSettings.FileNameTemplates.ToList(),
+                CurrentProjectPath = form.mcpProjectPath
+            };
+        }
+
+        public void ApplySessionOptions(NestingSessionOptions updated)
+        {
+            form.syncingSheetControls = true;
+            try
+            {
+                form.width.Value = (decimal)Math.Clamp(updated.SheetWidthMm, (double)form.width.Minimum, (double)form.width.Maximum);
+                form.height.Value = (decimal)Math.Clamp(updated.SheetHeightMm, (double)form.height.Minimum, (double)form.height.Maximum);
+                form.gap.Value = (decimal)Math.Clamp(updated.GapMm, (double)form.gap.Minimum, (double)form.gap.Maximum);
+                form.margin.Value = (decimal)Math.Clamp(updated.MarginMm, (double)form.margin.Minimum, (double)form.margin.Maximum);
+                form.angleSelector.SelectedIndex = updated.RotationStepDegrees switch { 45 => 1, 30 => 2, 15 => 3, 1 => 4, _ => 0 };
+                form.SyncPresetSelectionToCurrentSize();
+                form.mcpReserveRightMm = updated.ReserveRightMm;
+                form.uiSettings.MinimumRemnantDimensionMm = updated.MinimumRemnantDimensionMm;
+                form.mcpProjectPath = updated.CurrentProjectPath;
+            }
+            finally
+            {
+                form.syncingSheetControls = false;
+            }
+        }
+
+        public ProductionSettings GetProductionSettings() => form.uiSettings.ToProductionSettings();
+        public CostCalculatorSettings GetCostCalculatorSettings() => form.uiSettings.ToCostCalculatorSettings();
+        public LxdsExportOptions GetLxdsExportOptions() => form.uiSettings.ToLxdsOptions();
+        public PartNumberingOptions GetPartNumberingOptions() => form.uiSettings.ToNumberingOptions();
+
+        public byte[]? RenderSheetPng(NestingResult layout, int sheetIndex, IReadOnlyList<PartDefinition> parts,
+            SheetRenderOptions options, out int widthPx, out int heightPx)
+        {
+            var res = SheetPngRenderer.RenderPng(layout, sheetIndex, parts, options);
+            widthPx = res.WidthPx;
+            heightPx = res.HeightPx;
+            return res.PngBytes;
+        }
+
+        public void OnSessionMutated(string operation)
+        {
+            if (operation is NestingOperations.OpenProject or NestingOperations.ImportParts or NestingOperations.RunNesting)
+            {
+                form.pendingFitSheet = true;
+                form.currentSheet = 0;
+            }
+            form.UpdateList();
+            form.UpdateView();
+            if (form.webActive && form.webReady) form.SendWebState();
+        }
+
+        public async Task<InventorIptExport?> TryExportInventorIptAsync(string iptPath, CancellationToken cancellationToken)
+        {
+            var res = await InventorImportService.ExportFlatPatternAsync(iptPath, cancellationToken).ConfigureAwait(false);
+            return new InventorIptExport(res.DxfPath, res.Material, res.ThicknessMm);
+        }
+
+        public int AppliedKitCount => form.lastAppliedKitCount;
+
+        public IReadOnlyDictionary<PartDefinition, int> GetKitBaseQuantities() =>
+            new Dictionary<PartDefinition, int>(form.kitBaseQuantities, ReferenceEqualityComparer.Instance);
+
+        public void RecordKitFill(IReadOnlyDictionary<PartDefinition, int> baseQuantities, int kitsApplied, int? maxKits)
+        {
+            form.kitBaseQuantities.Clear();
+            foreach (var kv in baseQuantities)
+                form.kitBaseQuantities[kv.Key] = kv.Value;
+            form.lastAppliedKitCount = kitsApplied;
+            form.lastRequestedMaxKits = maxKits;
+        }
+
+        public bool ResetKitQuantities()
+        {
+            if (form.lastAppliedKitCount <= 0 || form.parts.Count == 0) return false;
+            form.ResetPartsToKitBase();
+            return true;
+        }
+
+        public CancellationToken BeginNestingOperation()
+        {
+            lock (form.mcpCtsGate)
+            {
+                if (form.activeOptimization != null || form.activeMcpNestingCts != null)
+                    throw new NestingIpcException("Уже выполняется расчёт раскладки.");
+                form.activeMcpNestingCts = new CancellationTokenSource();
+                return form.activeMcpNestingCts.Token;
+            }
+        }
+
+        public void EndNestingOperation()
+        {
+            lock (form.mcpCtsGate)
+            {
+                form.activeMcpNestingCts?.Dispose();
+                form.activeMcpNestingCts = null;
+            }
+        }
+
+        public bool CancelNestingOperation()
+        {
+            bool cancelled = false;
+            lock (form.mcpCtsGate)
+            {
+                if (form.activeMcpNestingCts != null)
+                {
+                    try { form.activeMcpNestingCts.Cancel(); } catch { }
+                    cancelled = true;
+                }
+            }
+            if (form.activeOptimization != null)
+            {
+                try { form.activeOptimization.Cancel(); cancelled = true; } catch { }
+            }
+            return cancelled;
+        }
+    }
+
     private void ShowProposalState()
     {
         var pending = workspace.Pending;
         if (proposalBar == null || proposalLabel == null || proposalRow == null) return;
         if (pending == null)
         {
+            showingProposalPreview = false;
+            lastProposalId = Guid.Empty;
             proposalBar.Visible = false;
             proposalRow.Height = 0;
             preview.ReviewMode = false;
+            if (result != null)
+            {
+                currentSheet = Math.Clamp(currentSheet, 0, Math.Max(0, result.Sheets.Count - 1));
+                preview.Data = result;
+                preview.Sheet = currentSheet;
+                preview.Invalidate();
+            }
             if (webActive && webReady) SendWebState();
             return;
         }
+        if (pending.Id != lastProposalId)
+        {
+            lastProposalId = pending.Id;
+            showingProposalPreview = true;
+            pendingFitSheet = true;
+        }
+        var shownLayout = ResolveShownLayout();
+        if (shownLayout != null)
+        {
+            currentSheet = Math.Clamp(currentSheet, 0, Math.Max(0, shownLayout.Sheets.Count - 1));
+            preview.Data = shownLayout;
+            preview.Sheet = currentSheet;
+            preview.Invalidate();
+        }
         var shown = LayoutSnapshot.Proposal(pending);
         var current = LayoutSnapshot.Evaluate(session)?.UtilizationPercent ?? 0;
+        string notePart = string.IsNullOrWhiteSpace(pending.Note) ? "" : $" [{pending.Note.Trim()}]";
         proposalLabel.Text = AppLoc.T(
-            $"Предложение ИИ: листов {pending.Layout.Sheets.Count}, деталей {pending.Layout.TotalCount}" +
+            $"Предложение ИИ{notePart}: листов {pending.Layout.Sheets.Count}, деталей {pending.Layout.TotalCount}" +
             (shown.Evaluation == null ? "" : $", использование {shown.Evaluation.UtilizationPercent:0.##}% (сейчас {current:0.##}%)") +
             " — применить? Текущая раскладка защищена до вашего решения.",
-            $"AI proposal: {pending.Layout.Sheets.Count} sheet(s), {pending.Layout.TotalCount} part(s)" +
+            $"AI proposal{notePart}: {pending.Layout.Sheets.Count} sheet(s), {pending.Layout.TotalCount} part(s)" +
             (shown.Evaluation == null ? "" : $", utilization {shown.Evaluation.UtilizationPercent:0.##}% (currently {current:0.##}%)") +
             " — apply? Your current layout is preserved until you decide.");
         proposalBar.Visible = true;
         proposalRow.Height = 40;
         preview.ReviewMode = true;
         status.Text = AppLoc.T("ИИ предложил вариант раскладки. Применить или отклонить.", "AI proposed a layout option. Apply or reject.");
+        if (webActive && webReady) SendWebState();
+    }
+
+    private void ToggleProposalPreview()
+    {
+        if (workspace.Pending == null) return;
+        showingProposalPreview = !showingProposalPreview;
+        var shownLayout = ResolveShownLayout();
+        if (shownLayout != null)
+        {
+            currentSheet = Math.Clamp(currentSheet, 0, Math.Max(0, shownLayout.Sheets.Count - 1));
+            preview.Data = shownLayout;
+            preview.Sheet = currentSheet;
+            preview.Invalidate();
+        }
+        pendingFitSheet = true;
         if (webActive && webReady) SendWebState();
     }
 

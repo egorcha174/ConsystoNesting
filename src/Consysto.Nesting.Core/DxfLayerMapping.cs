@@ -329,6 +329,9 @@ public static class DxfLayerMapping
                 allBounds.MaxX>bounds.MaxX+tol||allBounds.MaxY>bounds.MaxY+tol)
                 throw new InvalidDataException("Гравировка или линии гиба выходят за габарит режущего контура. Измените назначение слоя или исправьте файл.");
         }
+        int bendLines = mapped.Elements.Count(e => e.Layer == "BEND" && e.Kind == ElementKind.Line);
+        if (bendLines > 0 && part.BendCount == 0)
+            part = part with { BendCount = bendLines };
         return part;
     }
 

@@ -13,6 +13,12 @@ public enum MetalCostMode
     None = 3
 }
 
+public enum CuttingPricingMode
+{
+    PriceList = 0,
+    MachineHour = 1
+}
+
 public sealed record CuttingPriceRate(
     string Material,
     double ThicknessMm,
@@ -33,7 +39,13 @@ public sealed record CostCalculatorSettings(
     double SheetPrepPrice = 0,
     double MetalMarkupPercent = 0,
     double MinimumOrderCost = 0,
-    double VatPercent = 0)
+    double VatPercent = 0,
+    CuttingPricingMode PricingMode = CuttingPricingMode.PriceList,
+    double MachineHourRate = 3500,
+    double DynamicsFactor = 1.20,
+    double LaserPowerKw = 3.0,
+    LaserAssistGas AssistGas = LaserAssistGas.Auto,
+    double GasCostPerHour = 0)
 {
     public static CostCalculatorSettings Default { get; } = new(
         "₽",
@@ -150,7 +162,12 @@ public sealed record CostEstimatePartRow(
     double BendCost,
     double TotalCost,
     string MatchedRateInfo,
-    double EngraveCost = 0);
+    double EngraveCost = 0,
+    double EstimatedCutMinutes = 0,
+    double EstimatedPierceMinutes = 0,
+    double CutSpeedMmPerMin = 0,
+    string AssistGas = "",
+    string SvgThumbnail = "");
 
 public sealed record CostEstimateReport(
     string CurrencySymbol,
@@ -186,7 +203,15 @@ public sealed record CostEstimateReport(
     double SheetPrepCost = 0,
     double MinimumOrderAdjustment = 0,
     double TotalBeforeVat = 0,
-    double VatCost = 0);
+    double VatCost = 0,
+    CuttingPricingMode PricingMode = CuttingPricingMode.PriceList,
+    double LaserPowerKw = 3.0,
+    LaserAssistGas AssistGas = LaserAssistGas.Auto,
+    double MachineHourRate = 3500,
+    double DynamicsFactor = 1.20,
+    double EstimatedCutMinutes = 0,
+    double EstimatedPierceMinutes = 0,
+    double EstimatedTotalMinutes = 0);
 
 /// <summary>Calculates laser cutting cost estimate from nested layout or part list using configurable price rates.</summary>
 public static class CostCalculator
@@ -244,6 +269,15 @@ public static class CostCalculator
         double metalFactor = 1.0 + metalMarkupPct / 100.0;
         double minOrderCost = Math.Max(0, double.IsFinite(costSettings.MinimumOrderCost) ? costSettings.MinimumOrderCost : 0);
         double vatPct = Math.Clamp(double.IsFinite(costSettings.VatPercent) ? costSettings.VatPercent : 0, 0, 100);
+        double dyn = double.IsFinite(costSettings.DynamicsFactor) && costSettings.DynamicsFactor >= 1.0
+            ? Math.Clamp(costSettings.DynamicsFactor, 1.0, 3.0) : 1.20;
+        double laserKw = double.IsFinite(costSettings.LaserPowerKw) && costSettings.LaserPowerKw > 0
+            ? Math.Clamp(costSettings.LaserPowerKw, 0.5, 30.0) : 3.0;
+        double hourlyRate = Math.Max(0, double.IsFinite(costSettings.MachineHourRate) ? costSettings.MachineHourRate : 0)
+            + Math.Max(0, double.IsFinite(costSettings.GasCostPerHour) ? costSettings.GasCostPerHour : 0);
+        double totalCutMin = 0;
+        double totalPierceMin = 0;
+        double totalEngMin = 0;
 
         foreach (var kv in partQuantities.OrderBy(x => x.Key.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -279,8 +313,23 @@ public static class CostCalculator
             if (!string.IsNullOrEmpty(rateNote))
                 warnings.Add($"{part.Name}: {rateNote}");
 
-            double cutCost = rate != null ? (cutLenMm / 1000.0) * rate.CutPricePerMeter * qty : 0;
-            double pierceCost = rate != null ? pierces * rate.PiercePrice * qty : 0;
+            var regime = LaserCuttingModes.Resolve(part.Material, part.ThicknessMm, laserKw, costSettings.AssistGas);
+            if (!string.IsNullOrEmpty(regime.SourceNote))
+                warnings.Add(regime.SourceNote);
+
+            double partCutMin = (cutLenMm * qty / Math.Max(1.0, regime.CutSpeedMmPerMin)) * dyn;
+            double partPierceMin = (pierces * qty * regime.PierceSeconds) / 60.0;
+            double partEngMin = engLenMm * qty / Math.Max(1.0, prodSettings.EngraveSpeedMmPerMin);
+            totalCutMin += partCutMin;
+            totalPierceMin += partPierceMin;
+            totalEngMin += partEngMin;
+
+            double cutCost = costSettings.PricingMode == CuttingPricingMode.MachineHour
+                ? (partCutMin / 60.0) * hourlyRate
+                : (rate != null ? (cutLenMm / 1000.0) * rate.CutPricePerMeter * qty : 0);
+            double pierceCost = costSettings.PricingMode == CuttingPricingMode.MachineHour
+                ? (partPierceMin / 60.0) * hourlyRate
+                : (rate != null ? pierces * rate.PiercePrice * qty : 0);
             double engraveCost = engraveRatePerM > 0 ? (engLenMm / 1000.0) * engraveRatePerM * qty : 0;
 
             int bendsTotal = Math.Max(0, part.BendCount) * qty;
@@ -305,11 +354,15 @@ public static class CostCalculator
                 }
             }
 
-            string rateInfo = rate == null
-                ? CoreLoc.T("Тариф не найден", "No rate found")
-                : $"{rate.Material} {rate.ThicknessMm:0.##} {CoreLoc.T("мм", "mm")}";
+            string gasText = LaserCuttingModes.FormatGas(regime.AssistGas);
+            string rateInfo = costSettings.PricingMode == CuttingPricingMode.MachineHour
+                ? $"{regime.PowerKw:0.#} {CoreLoc.T("кВт", "kW")} {gasText} · {regime.CutSpeedMmPerMin / 1000.0:0.##} {CoreLoc.T("м/мин", "m/min")} · {regime.PierceSeconds:0.##} {CoreLoc.T("с", "s")}"
+                : (rate == null
+                    ? CoreLoc.T("Тариф не найден", "No rate found")
+                    : $"{rate.Material} {rate.ThicknessMm:0.##} {CoreLoc.T("мм", "mm")}");
 
             double rowTotal = RoundMoney(metalCost + cutCost + pierceCost + engraveCost + bendCost);
+            string svgThumb = SheetSvgRenderer.RenderPartThumbnailSvg(part, 64, 48);
 
             totalCutMm += cutLenMm * qty;
             totalEngMm += engLenMm * qty;
@@ -343,7 +396,12 @@ public static class CostCalculator
                 RoundMoney(bendCost),
                 rowTotal,
                 rateInfo,
-                RoundMoney(engraveCost)));
+                RoundMoney(engraveCost),
+                Math.Round(partCutMin, 3),
+                Math.Round(partPierceMin, 3),
+                regime.CutSpeedMmPerMin,
+                gasText,
+                svgThumb));
         }
 
         double totalStockMassKg = 0;
@@ -370,20 +428,37 @@ public static class CostCalculator
             if (sheetGraphicsCutMm > 0 || sheetGraphicsPierces > 0)
             {
                 var firstPl = layout.Sheets.SelectMany(s => s.Placements).FirstOrDefault();
-                var (gRate, _) = FindBestRate(costSettings.PriceList, firstPl?.Part.Material ?? "Сталь", firstPl?.Part.ThicknessMm ?? 0);
-                if (gRate != null)
+                string gMat = firstPl?.Part.Material ?? "Сталь";
+                double gThk = firstPl?.Part.ThicknessMm ?? 0;
+                var gRegime = LaserCuttingModes.Resolve(gMat, gThk, laserKw, costSettings.AssistGas);
+                double gCutMin = (sheetGraphicsCutMm / Math.Max(1.0, gRegime.CutSpeedMmPerMin)) * dyn;
+                double gPierceMin = (sheetGraphicsPierces * gRegime.PierceSeconds) / 60.0;
+                totalCutMin += gCutMin;
+                totalPierceMin += gPierceMin;
+                totalCutMm += sheetGraphicsCutMm;
+                totalPierces += sheetGraphicsPierces;
+
+                if (costSettings.PricingMode == CuttingPricingMode.MachineHour)
                 {
-                    totalCutMm += sheetGraphicsCutMm;
-                    totalPierces += sheetGraphicsPierces;
-                    totalCutCost += (sheetGraphicsCutMm / 1000.0) * gRate.CutPricePerMeter;
-                    totalPierceCost += sheetGraphicsPierces * gRate.PiercePrice;
+                    totalCutCost += (gCutMin / 60.0) * hourlyRate;
+                    totalPierceCost += (gPierceMin / 60.0) * hourlyRate;
+                }
+                else
+                {
+                    var (gRate, _) = FindBestRate(costSettings.PriceList, gMat, gThk);
+                    if (gRate != null)
+                    {
+                        totalCutCost += (sheetGraphicsCutMm / 1000.0) * gRate.CutPricePerMeter;
+                        totalPierceCost += sheetGraphicsPierces * gRate.PiercePrice;
+                    }
                 }
             }
 
             // Compute sheet-level metal cost if MetalMode == SheetArea, and remnant value estimate
-            double sheetAreaM2 = layout.Options.SheetWidthMm * layout.Options.SheetHeightMm / 1e6;
             foreach (var sh in layout.Sheets)
             {
+                var so = layout.OptionsFor(sh);
+                double sheetAreaM2 = so.SheetWidthMm * so.SheetHeightMm / 1e6;
                 var repPart = sh.Placements.Select(p => p.Part).FirstOrDefault() ?? parts.FirstOrDefault();
                 if (repPart == null) continue;
                 var (sRate, _) = FindBestRate(costSettings.PriceList, repPart.Material, repPart.ThicknessMm);
@@ -459,7 +534,47 @@ public static class CostCalculator
             sheetPrepCost,
             minOrderAdj,
             totalBeforeVat,
-            vatCost);
+            vatCost,
+            costSettings.PricingMode,
+            laserKw,
+            costSettings.AssistGas,
+            costSettings.MachineHourRate,
+            dyn,
+            Math.Round(totalCutMin, 2),
+            Math.Round(totalPierceMin, 2),
+            Math.Round(totalCutMin + totalPierceMin + totalEngMin, 2));
+    }
+
+    public static IReadOnlyList<CuttingPriceRate> GeneratePriceListFromMachineHour(
+        IReadOnlyList<CuttingPriceRate> existingRates,
+        double laserPowerKw,
+        LaserAssistGas assistGas,
+        double machineHourRate,
+        double dynamicsFactor = 1.20,
+        double gasCostPerHour = 0)
+    {
+        var source = (existingRates != null && existingRates.Count > 0)
+            ? existingRates
+            : CostCalculatorSettings.Default.PriceList;
+        double dyn = double.IsFinite(dynamicsFactor) && dynamicsFactor >= 1.0
+            ? Math.Clamp(dynamicsFactor, 1.0, 3.0) : 1.20;
+        double hourly = Math.Max(0, double.IsFinite(machineHourRate) ? machineHourRate : 0)
+            + Math.Max(0, double.IsFinite(gasCostPerHour) ? gasCostPerHour : 0);
+
+        var updated = new List<CuttingPriceRate>(source.Count);
+        foreach (var r in source)
+        {
+            var regime = LaserCuttingModes.Resolve(r.Material, r.ThicknessMm, laserPowerKw, assistGas);
+            double minPerMeter = (1000.0 / Math.Max(1.0, regime.CutSpeedMmPerMin)) * dyn;
+            double cutPerM = Math.Round((minPerMeter / 60.0) * hourly, 1, MidpointRounding.AwayFromZero);
+            double piercePrice = Math.Round((regime.PierceSeconds / 3600.0) * hourly, 2, MidpointRounding.AwayFromZero);
+            updated.Add(r with
+            {
+                CutPricePerMeter = Math.Max(0, cutPerM),
+                PiercePrice = Math.Max(0, piercePrice)
+            });
+        }
+        return updated;
     }
 
     private static double ComputeMetalCost(double massKg, double areaM2, CuttingPriceRate rate)

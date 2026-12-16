@@ -59,16 +59,34 @@ public sealed record NestingResponse(int V,string RequestId,bool Ok,
 
 public static class NestingOperations
 {
+    public const string Status="status";
     public const string Session="session";
     public const string Geometry="geometry";
     public const string Conflicts="conflicts";
     public const string History="history";
     public const string Evaluate="evaluate";
+    public const string RenderSheet="render-sheet";
+    public const string ProductionReport="production-report";
+    public const string CalculateCost="calculate-cost";
+    public const string ExportFiles="export-files";
+    public const string EstimateFolderQuote="estimate-folder-quote";
+    public const string OpenProject="open-project";
+    public const string SaveProject="save-project";
+    public const string ImportParts="import-parts";
+    public const string UpdatePart="update-part";
+    public const string RemoveParts="remove-parts";
+    public const string SetSheetOptions="set-sheet-options";
+    public const string RunNesting="run-nesting";
+    public const string CancelNesting="cancel-nesting";
+    public const string ResetKitQuantities="reset-kit-quantities";
     public const string ExperimentCreate="experiment-create";
     public const string ExperimentMove="experiment-move";
     public const string ExperimentRotate="experiment-rotate";
     public const string ExperimentMirror="experiment-mirror";
     public const string ExperimentSet="experiment-set";
+    public const string ExperimentBatchSet="experiment-batch-set";
+    public const string ExperimentAddSheet="experiment-add-sheet";
+    public const string ExperimentRemoveEmptySheets="experiment-remove-empty-sheets";
     public const string ExperimentEvaluate="experiment-evaluate";
     public const string ExperimentDiscard="experiment-discard";
     public const string ExperimentPropose="experiment-propose";

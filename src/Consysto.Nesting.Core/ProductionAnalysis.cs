@@ -6,7 +6,9 @@ namespace Consysto.Nesting.Core;
 
 public sealed record ProductionSettings(IReadOnlyDictionary<string,double> MaterialDensitiesKgM3,
  double CutSpeedMmPerMin=3000,double EngraveSpeedMmPerMin=6000,double PierceSeconds=0.5,
- double KerfAllowanceMm=1,double MinimumRemnantDimensionMm=100)
+ double KerfAllowanceMm=1,double MinimumRemnantDimensionMm=100,
+ bool UseMaterialCuttingModes=true,double LaserPowerKw=3.0,LaserAssistGas AssistGas=LaserAssistGas.Auto,
+ double DynamicsFactor=1.20)
 {
  public static ProductionSettings Default {get;}=new(new Dictionary<string,double>(StringComparer.OrdinalIgnoreCase){["Сталь"]=7850,["Черная сталь"]=7850,["Оцинкованная сталь"]=7850,["Оцинковка"]=7850,["Нержавеющая сталь"]=8000,["Алюминий"]=2700,["Латунь"]=8500,["Медь"]=8960});
  public bool TryGetDensity(string material,out double density)
@@ -21,9 +23,9 @@ public sealed record ProductionSettings(IReadOnlyDictionary<string,double> Mater
 
 public sealed record RemnantRectangle(int SheetIndex,double X,double Y,double WidthMm,double HeightMm,int Number=0){public double AreaMm2=>WidthMm*HeightMm;}
 public sealed record RemnantCutOptions(bool Enabled=true,double KerfAllowanceMm=1,double MinimumRemnantDimensionMm=100,double TextHeightMm=12);
-public sealed record PartProductionRow(string Name,string Material,double ThicknessMm,int Quantity,double AreaMm2,double CutLengthMm,double EngraveLengthMm,int PierceCount,double DensityKgM3,double MassKg);
+public sealed record PartProductionRow(string Name,string Material,double ThicknessMm,int Quantity,double AreaMm2,double CutLengthMm,double EngraveLengthMm,int PierceCount,double DensityKgM3,double MassKg,double CutSpeedMmPerMin=0,double PierceSeconds=0,string AssistGas="",double EstimatedCutMinutes=0,double EstimatedPierceMinutes=0);
 public sealed record SheetProductionRow(int SheetIndex,int PartCount,double MaterialAreaMm2,double CutLengthMm,double EngraveLengthMm,int PierceCount,double RemnantAreaMm2,double RemnantMassKg,IReadOnlyList<RemnantRectangle> Remnants);
-public sealed record ProductionReport(int SheetCount,int PartCount,double StockAreaMm2,double PartAreaMm2,double RemnantAreaMm2,double WasteAreaMm2,double StockMassKg,double PartMassKg,double RemnantMassKg,double WasteMassKg,double CutLengthMm,double EngraveLengthMm,int PierceCount,double EstimatedCutMinutes,double EstimatedEngraveMinutes,double EstimatedPierceMinutes,double EstimatedTotalMinutes,IReadOnlyList<PartProductionRow> Parts,IReadOnlyList<SheetProductionRow> Sheets,IReadOnlyList<string> Warnings);
+public sealed record ProductionReport(int SheetCount,int PartCount,double StockAreaMm2,double PartAreaMm2,double RemnantAreaMm2,double WasteAreaMm2,double StockMassKg,double PartMassKg,double RemnantMassKg,double WasteMassKg,double CutLengthMm,double EngraveLengthMm,int PierceCount,double EstimatedCutMinutes,double EstimatedEngraveMinutes,double EstimatedPierceMinutes,double EstimatedTotalMinutes,IReadOnlyList<PartProductionRow> Parts,IReadOnlyList<SheetProductionRow> Sheets,IReadOnlyList<string> Warnings,double LaserPowerKw=3.0,string AssistGas="Auto",double DynamicsFactor=1.20,bool UsedMaterialCuttingModes=false);
 
 /// <summary>Exact contour-aware disjoint rectangular remnants (exterior, open pockets, and interior frame windows) and production estimates. Geometry is in mm.</summary>
 public static class ProductionAnalysis
@@ -569,29 +571,52 @@ public static class ProductionAnalysis
    double area=NestingPolygonGeometry.Build(p,0,false).MaterialAreaMm2;
    var cut=Measure(p.Geometry.Elements.Where(e=>e.Layer=="CUT"));var eng=Measure(p.Geometry.Elements.Where(e=>e.Layer=="ENGRAVE"));metrics[p]=(area,cut.Length,eng.Length,cut.Pierces);
   }
-  double stockArea=layout.Sheets.Count*layout.Options.SheetWidthMm*layout.Options.SheetHeightMm,partArea=0,partMass=0,stockMass=0,remArea=0,remMass=0,cutTotal=0,engTotal=0;int pierceTotal=0;
-  var partRows=new List<PartProductionRow>();var warnings=new List<string>{CoreLoc.T("Деловые остатки рассчитаны по точным контурам деталей, внутренним окнам и открытым карманам с соблюдением стандартного зазора.","Usable remnants are calculated using exact part contours, internal cutouts, and open pockets while preserving the standard clearance."),CoreLoc.T("Время является оценкой по длине траекторий и заданным скоростям/проколам; ускорения, перемещения холостого хода, lead-in/out и технологические паузы не моделируются.","Machine time is estimated from path lengths and configured speeds/pierces; acceleration, rapid moves, lead-in/out, and machine pauses are not modeled.")};
+  double stockArea=layout.Sheets.Sum(s=>{var so=layout.OptionsFor(s);return so.SheetWidthMm*so.SheetHeightMm;}),partArea=0,partMass=0,stockMass=0,remArea=0,remMass=0,cutTotal=0,engTotal=0;int pierceTotal=0;
+  double dyn=double.IsFinite(settings.DynamicsFactor)&&settings.DynamicsFactor>=1.0?Math.Clamp(settings.DynamicsFactor,1.0,3.0):1.20;
+  double cm=0,pm=0;
+  var partRows=new List<PartProductionRow>();var warnings=new List<string>{CoreLoc.T("Деловые остатки рассчитаны по точным контурам деталей, внутренним окнам и открытым карманам с соблюдением стандартного зазора.","Usable remnants are calculated using exact part contours, internal cutouts, and open pockets while preserving the standard clearance."),CoreLoc.T("Время является оценкой по длине траекторий и режимам резки с учётом коэффициента динамики; холостые переезды и lead-in/out моделируются приближённо.","Machine time is estimated from path lengths, cutting modes, and dynamics factor; rapid moves and lead-in/out are approximated.")};
+  var partRegimes=new Dictionary<PartDefinition,(double Speed,double Pierce,string Gas)>();
   foreach(var g in layout.Sheets.SelectMany(s=>s.Placements).GroupBy(x=>x.Part))
   {
    var p=g.Key;var m=metrics[p];int q=g.Count();double density=settings.DensityFor(p.Material);double mass=m.Area*p.ThicknessMm*density/1e9*q;
    if(!settings.HasDensityFor(p.Material))warnings.Add(CoreLoc.T($"Для материала «{p.Material}» использована плотность по умолчанию 7850 кг/м³.",$"Default density 7850 kg/m³ used for material \"{p.Material}\"."));
    if(p.ThicknessMm<=0)warnings.Add(CoreLoc.T($"Для детали «{p.Name}» не задана толщина — масса рассчитана как 0.",$"No thickness specified for part \"{p.Name}\" — mass calculated as 0."));
-   partArea+=m.Area*q;partMass+=mass;partRows.Add(new(p.Name,p.Material,p.ThicknessMm,q,m.Area,m.Cut,m.Eng,m.Pierce,density,mass));
+   double spd=settings.CutSpeedMmPerMin,prc=settings.PierceSeconds;string gasStr="";
+   if(settings.UseMaterialCuttingModes&&p.ThicknessMm>0)
+   {
+    var reg=LaserCuttingModes.Resolve(p.Material,p.ThicknessMm,settings.LaserPowerKw,settings.AssistGas);
+    spd=reg.CutSpeedMmPerMin;prc=reg.PierceSeconds;gasStr=LaserCuttingModes.FormatGas(reg.AssistGas);
+    if(!string.IsNullOrEmpty(reg.SourceNote))warnings.Add(reg.SourceNote);
+   }
+   partRegimes[p]=(spd,prc,gasStr);
+   double pCutMin=(m.Cut*q/Math.Max(1.0,spd))*(settings.UseMaterialCuttingModes?dyn:1.0);
+   double pPierceMin=(m.Pierce*q*prc)/60.0;
+   cm+=pCutMin;pm+=pPierceMin;
+   partArea+=m.Area*q;partMass+=mass;partRows.Add(new(p.Name,p.Material,p.ThicknessMm,q,m.Area,m.Cut,m.Eng,m.Pierce,density,mass,spd,prc,gasStr,Math.Round(pCutMin,3),Math.Round(pPierceMin,3)));
   }
   var sheetRows=new List<SheetProductionRow>();
   foreach(var s in layout.Sheets)
   {
    double a=0,c=0,e=0;int pc=0;foreach(var p in s.Placements){var m=metrics[p.Part];a+=m.Area;c+=m.Cut;e+=m.Eng;pc+=m.Pierce;}
    var gc=Measure(s.Graphics.Where(g=>g.Layer=="CUT").SelectMany(SheetGraphicGeometry.ToDxfElements));var ge=Measure(s.Graphics.Where(g=>g.Layer=="ENGRAVE").SelectMany(SheetGraphicGeometry.ToDxfElements));c+=gc.Length;e+=ge.Length;pc+=gc.Pierces;
-   var remnants=FindRectangularRemnants(s,layout.Options,settings.KerfAllowanceMm,settings.MinimumRemnantDimensionMm);double ra=remnants.Sum(x=>x.AreaMm2);
-   double th=s.Placements.Select(p=>p.Part.ThicknessMm).DefaultIfEmpty(0).First();double density=s.Placements.Select(p=>settings.DensityFor(p.Part.Material)).DefaultIfEmpty(7850).First();double rm=ra*th*density/1e9;
+   if(gc.Length>0||gc.Pierces>0)
+   {
+    var rep=s.Placements.Select(p=>p.Part).FirstOrDefault();
+    double gSpd=rep!=null&&partRegimes.TryGetValue(rep,out var rr)?rr.Speed:settings.CutSpeedMmPerMin;
+    double gPrc=rep!=null&&partRegimes.TryGetValue(rep,out var rr2)?rr2.Pierce:settings.PierceSeconds;
+    cm+=(gc.Length/Math.Max(1.0,gSpd))*(settings.UseMaterialCuttingModes?dyn:1.0);
+    pm+=(gc.Pierces*gPrc)/60.0;
+   }
+   var sheetOpts=layout.OptionsFor(s);
+   var remnants=FindRectangularRemnants(s,sheetOpts,settings.KerfAllowanceMm,settings.MinimumRemnantDimensionMm);double ra=remnants.Sum(x=>x.AreaMm2);
+   double th=s.ThicknessMm>0?s.ThicknessMm:s.Placements.Select(p=>p.Part.ThicknessMm).DefaultIfEmpty(0).First();double density=s.Placements.Select(p=>settings.DensityFor(p.Part.Material)).DefaultIfEmpty(7850).First();double rm=ra*th*density/1e9;
    remArea+=ra;remMass+=rm;cutTotal+=c;engTotal+=e;pierceTotal+=pc;
-   stockMass+=layout.Options.SheetWidthMm*layout.Options.SheetHeightMm*th*density/1e9;
+   stockMass+=sheetOpts.SheetWidthMm*sheetOpts.SheetHeightMm*th*density/1e9;
    sheetRows.Add(new(s.Index,s.Placements.Count,a,c,e,pc,ra,rm,remnants));
   }
   double wasteArea=Math.Max(0,stockArea-partArea-remArea),wasteMass=Math.Max(0,stockMass-partMass-remMass);
-  double cm=cutTotal/settings.CutSpeedMmPerMin,em=engTotal/settings.EngraveSpeedMmPerMin,pm=pierceTotal*settings.PierceSeconds/60;
-  return new(layout.Sheets.Count,layout.TotalCount,stockArea,partArea,remArea,wasteArea,stockMass,partMass,remMass,wasteMass,cutTotal,engTotal,pierceTotal,cm,em,pm,cm+em+pm,partRows.OrderBy(x=>x.Name).ToArray(),sheetRows,warnings.Distinct().ToArray());
+  double em=engTotal/settings.EngraveSpeedMmPerMin;
+  return new(layout.Sheets.Count,layout.TotalCount,stockArea,partArea,remArea,wasteArea,stockMass,partMass,remMass,wasteMass,cutTotal,engTotal,pierceTotal,cm,em,pm,cm+em+pm,partRows.OrderBy(x=>x.Name).ToArray(),sheetRows,warnings.Distinct().ToArray(),settings.LaserPowerKw,LaserCuttingModes.FormatGas(settings.AssistGas),dyn,settings.UseMaterialCuttingModes);
  }
 
  private static void Validate(ProductionSettings s)

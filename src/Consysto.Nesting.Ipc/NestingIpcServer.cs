@@ -38,7 +38,7 @@ public sealed class NestingIpcServer:IAsyncDisposable
         return true;
     }
 
-    private NamedPipeServerStream Create()=>new(PipeName,PipeDirection.InOut,1,
+    private NamedPipeServerStream Create()=>new(PipeName,PipeDirection.InOut,8,
         PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
 
     private async Task AcceptLoopAsync(NamedPipeServerStream? current,
@@ -54,8 +54,9 @@ public sealed class NestingIpcServer:IAsyncDisposable
             try
             {
                 await current.WaitForConnectionAsync(token).ConfigureAwait(false);
-                using(current){await ServeAsync(current,token).ConfigureAwait(false);}
+                var connected=current;
                 current=null;
+                _ = Task.Run(()=>ServeAndDisposeAsync(connected,token),CancellationToken.None);
             }
             catch(OperationCanceledException)
             {
@@ -69,6 +70,16 @@ public sealed class NestingIpcServer:IAsyncDisposable
             }
         }
         IsRunning=false;
+    }
+
+    private async Task ServeAndDisposeAsync(NamedPipeServerStream pipe,CancellationToken token)
+    {
+        using(pipe)
+        {
+            try{await ServeAsync(pipe,token).ConfigureAwait(false);}
+            catch(OperationCanceledException){}
+            catch(Exception){}
+        }
     }
 
     private async Task ServeAsync(NamedPipeServerStream pipe,CancellationToken token)

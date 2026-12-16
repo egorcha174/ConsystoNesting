@@ -455,6 +455,7 @@
           <li><b>Optimize:</b> multi-stage contour nesting (hole/pocket filling, interlocking irregular shapes, local compaction, and multi-sheet rebalancing). Uses the chosen <b>Angle step</b> (<code>90°</code>, <code>45°</code>, <code>30°</code>, <code>15°</code>) and <b>Time</b> budget (from <code>15 sec</code> to <code>10 min</code>).</li>
           <li><b>Stop:</b> halts optimization early, refines usable remnants, and preserves the best valid layout found so far.</li>
           <li><b>Simple:</b> instant bounding-box shelf placement without rotation — ideal for quick material estimates or rectangular blanks.</li>
+          <li><b>“Fill sheets” mode (Kit Fill):</b> switch <b>Mode → Fill sheets</b>, specify the number of sheets (e.g. <code>1</code>) and optionally a kit limit (<code>0</code> finds the maximum). The project part list and quantities define 1 kit (when all parts have quantity <code>1</code>, equal quantities of each part are nested). The solver finds the maximum number of complete kits that fit onto the specified sheets and updates part quantities. Click <b>Restore 1 kit</b> to revert quantities back to 1 kit.</li>
           <li><b>Packing Corner:</b> next to the time limit, choose <b>Auto</b> (maximizes a clean rectangular remnant) or bias compaction toward a specific corner (<code>↖ ↗ ↙ ↘</code>).</li>
         </ul>
 

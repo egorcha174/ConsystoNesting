@@ -50,7 +50,8 @@ public static class NspSheetWriter
 
         double prevX = blocks.Count > 0 ? blocks[^1].ExitX : 0;
         double prevY = blocks.Count > 0 ? blocks[^1].ExitY : 0;
-        double sheetMaxDim = Math.Max(result.Options.SheetWidthMm, result.Options.SheetHeightMm);
+        double sheetMaxDim = Math.Max(result.OptionsFor(sheet).SheetWidthMm, result.OptionsFor(sheet).SheetHeightMm);
+        var sheetOpts = result.OptionsFor(sheet);
 
         if (sheet.Graphics.Count > 0)
         {
@@ -65,7 +66,7 @@ public static class NspSheetWriter
         if (remnantCut?.Enabled == true)
         {
             var remnants = ProductionAnalysis.FindRectangularRemnants(
-                sheet, result.Options, remnantCut.KerfAllowanceMm, remnantCut.MinimumRemnantDimensionMm);
+                sheet, sheetOpts, remnantCut.KerfAllowanceMm, remnantCut.MinimumRemnantDimensionMm);
             var remEls = ProductionAnalysis.BuildRemnantCutElements(remnants, remnantCut.TextHeightMm);
             if (remEls.Count > 0)
                 contours.AddRange(LaserCamEngine.PrepareElementSetContours(
@@ -94,7 +95,7 @@ public static class NspSheetWriter
             {
                 created = true;
                 using var xw = XmlWriter.Create(fs, settings);
-                WriteNspDocument(xw, result.Options.SheetWidthMm, result.Options.SheetHeightMm, thicknessMm, material, contours);
+                WriteNspDocument(xw, sheetOpts.SheetWidthMm, sheetOpts.SheetHeightMm, thicknessMm, material, contours);
                 xw.Flush();
             }
 

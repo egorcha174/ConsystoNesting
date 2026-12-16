@@ -30,7 +30,7 @@ internal static class AppUpdateService
 {
     private const string SiteAddress = "https://consysto.pro";
     private const string CatalogPath = "/downloads/releases/catalog.json";
-    private const string SiteFilesPrefix = "/downloads/releases/files/";
+    private const string SiteFilesPrefix = "/downloads/releases/nesting/";
     private const string Repository = "egorcha174/ConsystoNesting";
     private const string GitHubLatestAddress = "https://api.github.com/repos/" + Repository + "/releases/latest";
     private const string GitHubReleasesAddress = "https://api.github.com/repos/" + Repository + "/releases?per_page=20";

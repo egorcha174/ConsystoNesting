@@ -8,12 +8,39 @@ using Consysto.Shared;
 
 namespace Consysto.Nesting.Desktop;
 
+internal sealed record KitFillUiSnapshot(
+    string Mode,
+    int TargetSheets,
+    int MaxKits,
+    int AppliedKits,
+    int? RequestedMaxKits,
+    int AppliedBaseTotalQty,
+    IReadOnlyDictionary<PartDefinition, int> BaseQuantities)
+{
+    public static KitFillUiSnapshot Default { get; } = new(
+        "standard", 1, 0, 0, null, 0,
+        new Dictionary<PartDefinition, int>(ReferenceEqualityComparer.Instance));
+}
+
+internal sealed record McpUiSnapshot(
+    bool Enabled,
+    bool AllowDirectControl,
+    bool Running,
+    string PipeName,
+    string ServerPath,
+    bool ServerFound);
+
 /// <summary>
 /// Builds cached vector SVG paths and JSON snapshots for the Caramel WebView2 workspace.
 /// Geometry math stays strictly anchored to PlacementGeometry so canvas coordinates match C# validation 1:1.
 /// </summary>
 internal sealed class NestingWebState
 {
+    public KitFillUiSnapshot KitFillState { get; set; } = KitFillUiSnapshot.Default;
+    public McpUiSnapshot McpState { get; set; } = new(true, false, false, "", "", false);
+    public bool ViewingProposal { get; set; }
+    public bool AutoGapMarginManual { get; set; }
+    public IReadOnlyDictionary<string, StockGroupConfig>? StockConfigs { get; set; }
     public sealed record VariantPaths(string Key, string CutPath, string CutFillPath, string EngPath, string NumPath, double WidthMm, double HeightMm);
     private sealed record PartSvgCache(string ViewBox, string CutSvgPath, string EngSvgPath, double MaterialAreaMm2);
 
@@ -108,9 +135,11 @@ internal sealed class NestingWebState
                 width = Math.Round(p.Bounds.Width, 2),
                 height = Math.Round(p.Bounds.Height, 2),
                 qty = p.Quantity,
+                kitBaseQty = KitFillState.AppliedKits > 0 && KitFillState.BaseQuantities.TryGetValue(p, out int bq) ? bq : p.Quantity,
                 allowMirror = p.AllowAutoMirror,
                 material = p.Material,
                 thickness = Math.Round(p.ThicknessMm, 3),
+                bendCount = p.BendCount,
                 hasEngrave = !string.IsNullOrEmpty(svg.EngSvgPath),
                 hasMultiLayer,
                 svgViewBox = svg.ViewBox,
@@ -133,21 +162,29 @@ internal sealed class NestingWebState
         double longestEdgeMm = 0;
         string occupiedFootprint = "";
 
-        var problemSet = editor.ProblemIndices.ToHashSet();
-        var conflictSet = editor.ConflictIndices.ToHashSet();
-        var selectedSet = editor.SelectedIndices.ToHashSet();
+        var pending = workspace.Pending;
+        var changedSet = pending != null
+            ? LayoutWorkspace.ChangedIds(session.Layout, pending.Layout).ToHashSet()
+            : new HashSet<Guid>();
+        bool viewingProposal = ViewingProposal && pending != null;
+
+        var problemSet = viewingProposal ? new HashSet<int>() : editor.ProblemIndices.ToHashSet();
+        var conflictSet = viewingProposal ? new HashSet<int>() : editor.ConflictIndices.ToHashSet();
+        var selectedSet = viewingProposal ? new HashSet<int>() : editor.SelectedIndices.ToHashSet();
         bool allSheetsValid = true;
 
         if (shownLayout != null)
         {
             largestRemnantMm2 = 0;
             longestEdgeMm = 0;
-            double sheetArea = Math.Max(1.0, shownLayout.Options.SheetWidthMm * shownLayout.Options.SheetHeightMm);
+            double sheetArea = Math.Max(1.0, shownLayout.OptionsFor(0).SheetWidthMm * shownLayout.OptionsFor(0).SheetHeightMm);
 
             var footprints = new List<string>();
             for (int si = 0; si < shownLayout.Sheets.Count; si++)
             {
                 var sh = shownLayout.Sheets[si];
+                var shOpts = shownLayout.OptionsFor(sh);
+                double shArea = Math.Max(1.0, shOpts.SheetWidthMm * shOpts.SheetHeightMm);
                 double shMat = 0;
                 double highX = 0, highY = 0;
                 var plDtos = new List<object>(sh.Placements.Count);
@@ -196,13 +233,14 @@ internal sealed class NestingWebState
                         maxY = Math.Round(b.MaxY, 3),
                         selected = isActiveSheet && selectedSet.Contains(pi),
                         problem = isActiveSheet && problemSet.Contains(pi),
-                        conflict = isActiveSheet && conflictSet.Contains(pi)
+                        conflict = isActiveSheet && conflictSet.Contains(pi),
+                        proposalChanged = viewingProposal && changedSet.Contains(pl.Id)
                     });
                 }
 
                 if (sh.Placements.Count > 0)
                     footprints.Add($"{highX:0.#}×{highY:0.#}");
-                var remnantRects = ProductionAnalysis.FindRectangularRemnants(sh, shownLayout.Options, uiSettings.KerfAllowanceMm, uiSettings.MinimumRemnantDimensionMm);
+                var remnantRects = ProductionAnalysis.FindRectangularRemnants(sh, shOpts, uiSettings.KerfAllowanceMm, uiSettings.MinimumRemnantDimensionMm);
                 double shCleanMm2 = remnantRects.Sum(x => x.AreaMm2);
                 if (remnantRects.Count > 0)
                 {
@@ -210,7 +248,7 @@ internal sealed class NestingWebState
                     longestEdgeMm = Math.Max(longestEdgeMm, remnantRects.Max(x => Math.Max(x.WidthMm, x.HeightMm)));
                 }
 
-                double sheetH = shownLayout.Options.SheetHeightMm;
+                double sheetH = shOpts.SheetHeightMm;
                 var graphicsDto = sh.Graphics.Select(g =>
                 {
                     var b = SheetGraphicGeometry.GetBounds(g);
@@ -248,7 +286,11 @@ internal sealed class NestingWebState
                     graphicsCount = sh.Graphics.Count,
                     thicknessMm = Math.Round(sh.ThicknessMm, 3),
                     material = sh.Material ?? "",
-                    utilization = Math.Round(shMat / sheetArea * 100.0, 1),
+                    sheetWidth = shOpts.SheetWidthMm,
+                    sheetHeight = shOpts.SheetHeightMm,
+                    sheetGap = shOpts.GapMm,
+                    sheetMargin = shOpts.MarginMm,
+                    utilization = Math.Round(shMat / shArea * 100.0, 1),
                     valid = shValid,
                     error = shValid ? "" : (shErr ?? AppLoc.T("Наложение или выход за край", "Overlap or out of sheet bounds")),
                     occupiedW = Math.Round(highX, 0),
@@ -266,8 +308,14 @@ internal sealed class NestingWebState
 
         int totalQty = parts.Sum(p => p.Quantity);
         int nonEmptySheets = shownLayout?.Sheets.Count(s => s.Placements.Count > 0) ?? 0;
-        double denomArea = Math.Max(1.0, Math.Max(1, nonEmptySheets) * currentOptions.SheetWidthMm * currentOptions.SheetHeightMm);
-        double totalUtil = shownLayout != null ? Math.Round(totalMatArea / denomArea * 100.0, 1) : 0.0;
+        double denomArea = shownLayout != null && nonEmptySheets > 0
+            ? shownLayout.Sheets.Where(s => s.Placements.Count > 0).Sum(s =>
+            {
+                var so = shownLayout.OptionsFor(s);
+                return so.SheetWidthMm * so.SheetHeightMm;
+            })
+            : Math.Max(1.0, currentOptions.SheetWidthMm * currentOptions.SheetHeightMm);
+        double totalUtil = shownLayout != null ? Math.Round(totalMatArea / Math.Max(1.0, denomArea) * 100.0, 1) : 0.0;
 
         bool canExport = !busy && shownLayout != null && !editor.HasPendingCut &&
             shownLayout.TotalCount == totalQty &&
@@ -303,18 +351,23 @@ internal sealed class NestingWebState
                 .ToArray()
             : Array.Empty<object>();
 
-        var pending = workspace.Pending;
         object? proposalDto = null;
         if (pending != null)
         {
             var shownProp = LayoutSnapshot.Proposal(pending);
-            var curEval = LayoutSnapshot.Evaluate(session)?.UtilizationPercent ?? 0;
+            var curEval = LayoutSnapshot.Evaluate(session);
             proposalDto = new
             {
                 sheets = pending.Layout.Sheets.Count,
+                currentSheets = session.Layout?.Sheets.Count ?? 0,
                 parts = pending.Layout.TotalCount,
                 utilization = Math.Round(shownProp.Evaluation?.UtilizationPercent ?? 0, 2),
-                currentUtilization = Math.Round(curEval, 2)
+                currentUtilization = Math.Round(curEval?.UtilizationPercent ?? 0, 2),
+                remnantMm2 = Math.Round(shownProp.Evaluation?.LargestCleanEdgeRemnantMm2 ?? 0, 0),
+                currentRemnantMm2 = Math.Round(curEval?.LargestCleanEdgeRemnantMm2 ?? 0, 0),
+                changedCount = changedSet.Count,
+                note = pending.Note ?? "",
+                viewingProposal = viewingProposal
             };
         }
 
@@ -343,6 +396,62 @@ internal sealed class NestingWebState
             });
         }
 
+        var activeSheetOpts = shownLayout != null
+            ? shownLayout.OptionsFor(safeActiveSheet)
+            : currentOptions;
+
+        var unresolvedDto = parts
+            .Select((p, idx) => (Part: p, Index: idx))
+            .Where(x => MainForm.IsUnspecifiedMaterial(x.Part.Material) || x.Part.ThicknessMm <= 0)
+            .Select(x =>
+            {
+                var svg = GetOrBuildPartSvg(x.Part);
+                return new
+                {
+                    index = x.Index,
+                    name = x.Part.Name,
+                    width = Math.Round(x.Part.Bounds.Width, 2),
+                    height = Math.Round(x.Part.Bounds.Height, 2),
+                    qty = x.Part.Quantity,
+                    material = MainForm.IsUnspecifiedMaterial(x.Part.Material) ? "" : x.Part.Material,
+                    thickness = Math.Round(x.Part.ThicknessMm, 3),
+                    missingMaterial = MainForm.IsUnspecifiedMaterial(x.Part.Material),
+                    missingThickness = x.Part.ThicknessMm <= 0,
+                    svgViewBox = svg.ViewBox,
+                    cutSvgPath = svg.CutSvgPath
+                };
+            })
+            .ToArray();
+
+        var stockGroupsDto = parts
+            .Where(p => !MainForm.IsUnspecifiedMaterial(p.Material) && p.ThicknessMm > 0)
+            .GroupBy(p => StockGroupConfig.MakeKey(p.Material, p.ThicknessMm), StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var first = g.First();
+                StockGroupConfig? cfg = null;
+                StockConfigs?.TryGetValue(g.Key, out cfg);
+                var (recGap, recMargin) = LaserGapMarginRecommendations.Recommend(first.ThicknessMm);
+                return new
+                {
+                    key = g.Key,
+                    material = cfg?.Material ?? first.Material,
+                    thicknessMm = Math.Round(first.ThicknessMm, 3),
+                    partCount = g.Count(),
+                    totalQty = g.Sum(x => x.Quantity),
+                    width = cfg?.WidthMm ?? currentOptions.SheetWidthMm,
+                    height = cfg?.HeightMm ?? currentOptions.SheetHeightMm,
+                    gap = cfg?.GapMm ?? (uiSettings.AutoGapMarginByThickness ? recGap : currentOptions.GapMm),
+                    margin = cfg?.MarginMm ?? (uiSettings.AutoGapMarginByThickness ? recMargin : currentOptions.MarginMm),
+                    autoGapMargin = cfg?.AutoGapMargin ?? uiSettings.AutoGapMarginByThickness,
+                    rotationStep = cfg?.RotationStepDeg ?? rotationStepDeg,
+                    corner = (cfg?.Corner ?? uiSettings.DefaultPackingCorner).ToString()
+                };
+            })
+            .OrderBy(x => x.thicknessMm)
+            .ThenBy(x => x.material, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
         return new
         {
             type = "state",
@@ -354,6 +463,8 @@ internal sealed class NestingWebState
             fitRequest,
             fitSelectionRequest,
             parts = partsDto,
+            unresolvedParts = unresolvedDto,
+            stockGroups = stockGroupsDto,
             totalPartsCount = parts.Count,
             totalQty,
             options = new
@@ -385,6 +496,20 @@ internal sealed class NestingWebState
                 stitchTol = uiSettings.ContourStitchToleranceMm,
                 dupTol = uiSettings.DuplicateGeometryToleranceMm,
                 leftPanelWidthPx = uiSettings.LeftPanelWidthPx,
+                rightPanelWidthPx = uiSettings.RightPanelWidthPx,
+                defaultMaterial = uiSettings.DefaultMaterial,
+                materialOptions = BuildMaterialOptions(uiSettings),
+                autoGapMargin = uiSettings.AutoGapMarginByThickness,
+                autoGapMarginManual = AutoGapMarginManual,
+                detectedThicknessMm = Math.Round(LaserGapMarginRecommendations.ResolveDominantThicknessMm(parts, shownLayout, safeActiveSheet), 3),
+                autoGapMarginRules = LaserGapMarginRecommendations.Rules.Select(r => new
+                {
+                    maxThickness = double.IsInfinity(r.MaxThicknessMm) ? 9999.0 : r.MaxThicknessMm,
+                    gap = r.GapMm,
+                    margin = r.MarginMm,
+                    rangeRu = r.RangeLabelRu,
+                    rangeEn = r.RangeLabelEn
+                }).ToArray(),
                 engraveEnabled = uiSettings.EngravePartNumbers,
                 engraveMinSideMm = uiSettings.EngraveMinSideMm,
                 engraveTextHeightMm = uiSettings.EngraveTextHeightMm,
@@ -396,6 +521,18 @@ internal sealed class NestingWebState
                 showGrid = uiSettings.ShowGrid,
                 gridMultiple = uiSettings.GridMultiple,
                 snapToGrid = uiSettings.SnapToGrid,
+                laserPowerKw = uiSettings.LaserPowerKw,
+                assistGas = (int)uiSettings.LaserAssistGas,
+                dynamicsFactor = uiSettings.CuttingDynamicsFactor,
+                kitFill = new
+                {
+                    mode = KitFillState.Mode,
+                    targetSheets = KitFillState.TargetSheets,
+                    maxKits = KitFillState.MaxKits,
+                    appliedKits = KitFillState.AppliedKits,
+                    requestedMaxKits = KitFillState.RequestedMaxKits ?? 0,
+                    appliedBaseTotalQty = KitFillState.AppliedBaseTotalQty
+                },
                 cam = new
                 {
                     showOverlay = uiSettings.CamShowOverlay,
@@ -437,10 +574,10 @@ internal sealed class NestingWebState
                 canUndo = editor.CanUndo,
                 hasClipboard = editor.HasClipboard,
                 selectedCount = editor.SelectionCount,
-                sheetWidth = shownLayout?.Options.SheetWidthMm ?? currentOptions.SheetWidthMm,
-                sheetHeight = shownLayout?.Options.SheetHeightMm ?? currentOptions.SheetHeightMm,
-                sheetGap = shownLayout?.Options.GapMm ?? currentOptions.GapMm,
-                sheetMargin = shownLayout?.Options.MarginMm ?? currentOptions.MarginMm
+                sheetWidth = activeSheetOpts.SheetWidthMm,
+                sheetHeight = activeSheetOpts.SheetHeightMm,
+                sheetGap = activeSheetOpts.GapMm,
+                sheetMargin = activeSheetOpts.MarginMm
             },
             sheets = sheetsDto,
             activeEdges = activeEdgesDto,
@@ -448,6 +585,15 @@ internal sealed class NestingWebState
             clearVariants = clearVariantsFlag,
             variants = deltaVariants.ToArray(),
             proposal = proposalDto,
+            mcp = new
+            {
+                enabled = McpState.Enabled,
+                allowDirectControl = McpState.AllowDirectControl,
+                running = McpState.Running,
+                pipeName = McpState.PipeName,
+                serverPath = McpState.ServerPath,
+                serverFound = McpState.ServerFound
+            },
             cad = cadList,
             license = new
             {
@@ -1233,6 +1379,26 @@ internal sealed class NestingWebState
         int sweepFlag = sweep > 0 ? 0 : 1;
         sb.AppendFormat(Inv, "A{0:0.###} {0:0.###} 0 {1} {2} {3:0.###} {4:0.###}",
             el.Radius, large, sweepFlag, mapX(bx), mapY(by));
+    }
+
+    private static string[] BuildMaterialOptions(UiSettings uiSettings)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+        void Add(string? m)
+        {
+            string s = (m ?? "").Trim();
+            if (!string.IsNullOrEmpty(s) && seen.Add(s))
+                list.Add(s);
+        }
+        foreach (string core in new[] { "Сталь", "Оцинкованная сталь", "Нержавеющая сталь", "Алюминий", "Латунь", "Медь", "Титан" })
+            Add(core);
+        if (uiSettings.CostPriceList != null)
+            foreach (var r in uiSettings.CostPriceList) Add(r.Material);
+        if (uiSettings.MaterialDensitiesKgM3 != null)
+            foreach (var k in uiSettings.MaterialDensitiesKgM3.Keys) Add(k);
+        Add(uiSettings.DefaultMaterial);
+        return list.ToArray();
     }
 }
 

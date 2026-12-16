@@ -29,6 +29,7 @@ public sealed class NestingSheet
     public int Index { get; init; }
     public double ThicknessMm { get; set; }
     public string Material { get; set; } = "";
+    public NestingOptions? Options { get; set; }
     public List<NestingPlacement> Placements { get; } = new();
     public List<SheetGraphicItem> Graphics { get; } = new();
 }
@@ -37,6 +38,10 @@ public sealed class NestingResult
     public required NestingOptions Options { get; set; }
     public List<NestingSheet> Sheets { get; } = new();
     public int TotalCount => Sheets.Sum(s => s.Placements.Count);
+
+    public NestingOptions OptionsFor(NestingSheet? sheet) => sheet?.Options ?? Options;
+    public NestingOptions OptionsFor(int sheetIndex) =>
+        (sheetIndex >= 0 && sheetIndex < Sheets.Count) ? (Sheets[sheetIndex].Options ?? Options) : Options;
 }
 
 public interface ICadAdapter

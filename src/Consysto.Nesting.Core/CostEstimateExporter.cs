@@ -9,7 +9,12 @@ namespace Consysto.Nesting.Core;
 /// <summary>Exports cutting cost estimates to OpenXML (.xlsx) and print-ready A4 HTML for PDF generation.</summary>
 public static class CostEstimateExporter
 {
-    public static void ExportXlsx(string path, CostEstimateReport report, IReadOnlyList<CuttingPriceRate>? priceList = null)
+    public static void ExportXlsx(
+        string path,
+        CostEstimateReport report,
+        IReadOnlyList<CuttingPriceRate>? priceList = null,
+        ReportHeaderInfo? header = null,
+        IReadOnlyDictionary<string, byte[]>? partThumbnailsPng = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(report);
@@ -21,14 +26,34 @@ public static class CostEstimateExporter
         using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
 
         bool hasRates = priceList != null && priceList.Count > 0;
+        var anchors = new List<OpenXmlDrawingHelper.RowImageAnchor>();
+        var imgRowIndices = new HashSet<int>();
+        if (partThumbnailsPng != null && partThumbnailsPng.Count > 0)
+        {
+            for (int i = 0; i < report.Parts.Count; i++)
+            {
+                var p = report.Parts[i];
+                if (TryGetPartPng(partThumbnailsPng, p.Name, p.Material, p.ThicknessMm, out var pngBytes) && pngBytes.Length > 0)
+                {
+                    int rowIdx0 = i + 1;
+                    anchors.Add(new OpenXmlDrawingHelper.RowImageAnchor(rowIdx0, pngBytes, p.Name));
+                    imgRowIndices.Add(rowIdx0);
+                }
+            }
+        }
+        bool hasDrawings = anchors.Count > 0;
+
         var sheetOverrides = new StringBuilder();
         sheetOverrides.Append("<Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
         sheetOverrides.Append("<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
         if (hasRates)
             sheetOverrides.Append("<Override PartName=\"/xl/worksheets/sheet3.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>");
+        if (hasDrawings)
+            sheetOverrides.Append("<Override PartName=\"/xl/drawings/drawing1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>");
 
+        string pngDefault = hasDrawings ? "<Default Extension=\"png\" ContentType=\"image/png\"/>" : "";
         Put(zip, "[Content_Types].xml",
-            $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>{sheetOverrides}</Types>");
+            $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>{pngDefault}<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>{sheetOverrides}</Types>");
         Put(zip, "_rels/.rels",
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
 
@@ -54,67 +79,74 @@ public static class CostEstimateExporter
         string pcs = CoreLoc.T("шт.", "pcs");
         string kg = CoreLoc.T("кг", "kg");
         string mUnit = CoreLoc.T("м", "m");
+        string minUnit = CoreLoc.T("мин", "min");
 
-        var summary = new List<object[]>
-        {
-            new object[] { CoreLoc.T("Показатель", "Metric"), CoreLoc.T("Значение", "Value"), CoreLoc.T("Единица", "Unit") },
-            new object[] { CoreLoc.T("Режим учёта металла", "Metal calculation mode"), FormatMetalMode(report.MetalMode), "" },
-            new object[] { CoreLoc.T("Листов в раскладке", "Nested sheets"), report.SheetCount, pcs },
-            new object[] { CoreLoc.T("Деталей всего", "Total parts"), report.PartCount, pcs },
-            new object[] { CoreLoc.T("Длина реза CUT", "CUT length"), Math.Round(report.TotalCutLengthMm / 1000.0, 3), mUnit },
-            new object[] { CoreLoc.T("Длина гравировки ENGRAVE", "ENGRAVE length"), Math.Round(report.TotalEngraveLengthMm / 1000.0, 3), mUnit },
-            new object[] { CoreLoc.T("Количество врезок", "Pierces"), report.TotalPierces, pcs },
-            new object[] { CoreLoc.T("Количество гибов", "Bends"), report.TotalBends, pcs },
-            new object[] { CoreLoc.T("Масса деталей (чистая)", "Parts net mass"), Math.Round(report.TotalPartMassKg, 3), kg },
-            new object[] { CoreLoc.T("Масса заготовок (по габариту)", "Blanks mass (bounding)"), Math.Round(report.TotalBlankMassKg, 3), kg },
-            new object[] { CoreLoc.T("Масса листов раскроя", "Stock sheets mass"), Math.Round(report.TotalStockMassKg, 3), kg },
-            new object[] { CoreLoc.T("Масса деловых остатков", "Usable remnants mass"), Math.Round(report.TotalRemnantMassKg, 3), kg },
-            new object[] { CoreLoc.T("Стоимость металла", "Metal cost") + (Math.Abs(report.MetalMarkupPercent) > 1e-6 ? $" (+{report.MetalMarkupPercent:0.##}%)" : ""), report.MetalCost, cur },
-            new object[] { CoreLoc.T("Стоимость резки", "Cutting cost"), report.CutCost, cur },
-            new object[] { CoreLoc.T("Стоимость врезок", "Piercing cost"), report.PierceCost, cur },
-            new object[] { CoreLoc.T("Стоимость гравировки", "Engraving cost"), report.EngraveCost, cur },
-            new object[] { CoreLoc.T("Стоимость гибки", "Bending cost"), report.BendCost, cur },
-            new object[] { CoreLoc.T("Подготовка листов", "Sheet setup"), report.SheetPrepCost, cur },
-            new object[] { CoreLoc.T("Подытог", "Subtotal"), report.SubtotalCost, cur },
-            new object[] { CoreLoc.T($"Наценка / скидка ({report.MarkupPercent:0.##}%)", $"Markup / discount ({report.MarkupPercent:0.##}%)"), report.MarkupCost, cur },
-            new object[] { CoreLoc.T("Доплата до мин. заказа", "Minimum order adjustment"), report.MinimumOrderAdjustment, cur },
-            new object[] { CoreLoc.T("Итого без НДС", "Total before VAT"), report.TotalBeforeVat, cur },
-            new object[] { CoreLoc.T($"НДС ({report.VatPercent:0.##}%)", $"VAT ({report.VatPercent:0.##}%)"), report.VatCost, cur },
-            new object[] { CoreLoc.T("ИТОГО ПО СМЕТЕ", "TOTAL ESTIMATE"), report.TotalCost, cur },
-            new object[] { CoreLoc.T("Справочно: стоимость деловых остатков", "Reference: usable remnants value"), report.RemnantValueEstimate, cur }
-        };
+        var summary = new List<object[]>();
+        AppendHeaderRows(summary, header);
+        summary.Add(new object[] { CoreLoc.T("Показатель", "Metric"), CoreLoc.T("Значение", "Value"), CoreLoc.T("Единица", "Unit") });
+        summary.Add(new object[] { CoreLoc.T("Режим расчёта резки", "Cutting pricing mode"), report.PricingMode == CuttingPricingMode.MachineHour ? CoreLoc.T($"По машино-часу ({report.MachineHourRate:0.##} {cur}/ч)", $"Machine-hour ({report.MachineHourRate:0.##} {cur}/h)") : CoreLoc.T("По прайсу (₽/м + ₽/врез)", "Price list"), "" });
+        summary.Add(new object[] { CoreLoc.T("Профиль лазера", "Laser profile"), $"{report.LaserPowerKw:0.#} {CoreLoc.T("кВт", "kW")} · {LaserCuttingModes.FormatGas(report.AssistGas)} · ×{report.DynamicsFactor:0.00}", "" });
+        summary.Add(new object[] { CoreLoc.T("Режим учёта металла", "Metal calculation mode"), FormatMetalMode(report.MetalMode), "" });
+        summary.Add(new object[] { CoreLoc.T("Листов в раскладке", "Nested sheets"), report.SheetCount, pcs });
+        summary.Add(new object[] { CoreLoc.T("Деталей всего", "Total parts"), report.PartCount, pcs });
+        summary.Add(new object[] { CoreLoc.T("Длина реза CUT", "CUT length"), Math.Round(report.TotalCutLengthMm / 1000.0, 3), mUnit });
+        summary.Add(new object[] { CoreLoc.T("Длина гравировки ENGRAVE", "ENGRAVE length"), Math.Round(report.TotalEngraveLengthMm / 1000.0, 3), mUnit });
+        summary.Add(new object[] { CoreLoc.T("Количество врезок", "Pierces"), report.TotalPierces, pcs });
+        summary.Add(new object[] { CoreLoc.T("Количество гибов", "Bends"), report.TotalBends, pcs });
+        summary.Add(new object[] { CoreLoc.T("Расчётное время резки", "Estimated cutting time"), Math.Round(report.EstimatedTotalMinutes, 2), minUnit });
+        summary.Add(new object[] { CoreLoc.T("Масса деталей (чистая)", "Parts net mass"), Math.Round(report.TotalPartMassKg, 3), kg });
+        summary.Add(new object[] { CoreLoc.T("Масса заготовок (по габариту)", "Blanks mass (bounding)"), Math.Round(report.TotalBlankMassKg, 3), kg });
+        summary.Add(new object[] { CoreLoc.T("Масса листов раскроя", "Stock sheets mass"), Math.Round(report.TotalStockMassKg, 3), kg });
+        summary.Add(new object[] { CoreLoc.T("Масса деловых остатков", "Usable remnants mass"), Math.Round(report.TotalRemnantMassKg, 3), kg });
+        summary.Add(new object[] { CoreLoc.T("Стоимость металла", "Metal cost") + (Math.Abs(report.MetalMarkupPercent) > 1e-6 ? $" (+{report.MetalMarkupPercent:0.##}%)" : ""), report.MetalCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Стоимость резки", "Cutting cost"), report.CutCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Стоимость врезок", "Piercing cost"), report.PierceCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Стоимость гравировки", "Engraving cost"), report.EngraveCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Стоимость гибки", "Bending cost"), report.BendCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Подготовка листов", "Sheet setup"), report.SheetPrepCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Подытог", "Subtotal"), report.SubtotalCost, cur });
+        summary.Add(new object[] { CoreLoc.T($"Наценка / скидка ({report.MarkupPercent:0.##}%)", $"Markup / discount ({report.MarkupPercent:0.##}%)"), report.MarkupCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Доплата до мин. заказа", "Minimum order adjustment"), report.MinimumOrderAdjustment, cur });
+        summary.Add(new object[] { CoreLoc.T("Итого без НДС", "Total before VAT"), report.TotalBeforeVat, cur });
+        summary.Add(new object[] { CoreLoc.T($"НДС ({report.VatPercent:0.##}%)", $"VAT ({report.VatPercent:0.##}%)"), report.VatCost, cur });
+        summary.Add(new object[] { CoreLoc.T("ИТОГО ПО СМЕТЕ", "TOTAL ESTIMATE"), report.TotalCost, cur });
+        summary.Add(new object[] { CoreLoc.T("Справочно: стоимость деловых остатков", "Reference: usable remnants value"), report.RemnantValueEstimate, cur });
         foreach (var w in report.Warnings)
             summary.Add(new object[] { CoreLoc.T("Примечание", "Note"), w, "" });
 
         WriteSheet(zip, "xl/worksheets/sheet1.xml", summary);
 
-        var parts = new List<object[]>
+        var partHeaders = new List<object>();
+        if (hasDrawings) partHeaders.Add(CoreLoc.T("Эскиз", "Sketch"));
+        partHeaders.AddRange(new object[]
         {
-            new object[]
-            {
-                CoreLoc.T("Деталь", "Part"),
-                CoreLoc.T("Материал", "Material"),
-                CoreLoc.T("Толщина, мм", "Thickness, mm"),
-                CoreLoc.T("Кол-во", "Qty"),
-                CoreLoc.T("Длина реза (1 шт.), м", "Cut length (1 pc), m"),
-                CoreLoc.T("Грав. (1 шт.), м", "Engrave (1 pc), m"),
-                CoreLoc.T("Врезки (1 шт.)", "Pierces (1 pc)"),
-                CoreLoc.T("Гибы (1 шт.)", "Bends (1 pc)"),
-                CoreLoc.T("Масса деталей, кг", "Net mass, kg"),
-                CoreLoc.T("Масса заготовок, кг", "Blank mass, kg"),
-                CoreLoc.T($"Металл, {cur}", $"Metal, {cur}"),
-                CoreLoc.T($"Резка, {cur}", $"Cutting, {cur}"),
-                CoreLoc.T($"Врезки, {cur}", $"Pierces, {cur}"),
-                CoreLoc.T($"Гравировка, {cur}", $"Engraving, {cur}"),
-                CoreLoc.T($"Гибка, {cur}", $"Bending, {cur}"),
-                CoreLoc.T($"Итого, {cur}", $"Total, {cur}"),
-                CoreLoc.T("Применённый тариф", "Matched rate")
-            }
-        };
+            CoreLoc.T("Деталь", "Part"),
+            CoreLoc.T("Материал", "Material"),
+            CoreLoc.T("Толщина, мм", "Thickness, mm"),
+            CoreLoc.T("Кол-во", "Qty"),
+            CoreLoc.T("Длина реза (1 шт.), м", "Cut length (1 pc), m"),
+            CoreLoc.T("Грав. (1 шт.), м", "Engrave (1 pc), m"),
+            CoreLoc.T("Врезки (1 шт.)", "Pierces (1 pc)"),
+            CoreLoc.T("Гибы (1 шт.)", "Bends (1 pc)"),
+            CoreLoc.T("Скорость, м/мин", "Speed, m/min"),
+            CoreLoc.T("Время, мин", "Time, min"),
+            CoreLoc.T("Масса деталей, кг", "Net mass, kg"),
+            CoreLoc.T("Масса заготовок, кг", "Blank mass, kg"),
+            CoreLoc.T($"Металл, {cur}", $"Metal, {cur}"),
+            CoreLoc.T($"Резка, {cur}", $"Cutting, {cur}"),
+            CoreLoc.T($"Врезки, {cur}", $"Pierces, {cur}"),
+            CoreLoc.T($"Гравировка, {cur}", $"Engraving, {cur}"),
+            CoreLoc.T($"Гибка, {cur}", $"Bending, {cur}"),
+            CoreLoc.T($"Итого, {cur}", $"Total, {cur}"),
+            CoreLoc.T("Применённый тариф", "Matched rate")
+        });
+        var parts = new List<object[]> { partHeaders.ToArray() };
 
         foreach (var p in report.Parts)
         {
-            parts.Add(new object[]
+            var row = new List<object>();
+            if (hasDrawings) row.Add("");
+            row.AddRange(new object[]
             {
                 p.Name,
                 p.Material,
@@ -124,6 +156,8 @@ public static class CostEstimateExporter
                 Math.Round(p.EngraveLengthMm / 1000.0, 3),
                 p.PierceCount,
                 p.BendCount,
+                Math.Round(p.CutSpeedMmPerMin / 1000.0, 2),
+                Math.Round(p.EstimatedCutMinutes + p.EstimatedPierceMinutes, 2),
                 Math.Round(p.MassKg, 3),
                 Math.Round(p.BlankMassKg, 3),
                 p.MetalCost,
@@ -134,9 +168,12 @@ public static class CostEstimateExporter
                 p.TotalCost,
                 p.MatchedRateInfo
             });
+            parts.Add(row.ToArray());
         }
 
-        WriteSheet(zip, "xl/worksheets/sheet2.xml", parts);
+        OpenXmlDrawingHelper.WritePartsSheetWithOptionalDrawings(zip, "xl/worksheets/sheet2.xml", parts, hasDrawings, imgRowIndices);
+        if (hasDrawings)
+            OpenXmlDrawingHelper.WriteDrawingForSheet2(zip, anchors);
 
         if (hasRates && priceList != null)
         {
@@ -170,27 +207,40 @@ public static class CostEstimateExporter
         }
     }
 
-    public static string BuildPrintableHtml(CostEstimateReport report, string? projectTitle = null)
+    public static string BuildPrintableHtml(CostEstimateReport report, string? projectTitle = null, ReportHeaderInfo? header = null)
     {
         ArgumentNullException.ThrowIfNull(report);
         string cur = WebUtility.HtmlEncode(report.CurrencySymbol);
-        string title = CoreLoc.T("Смета на лазерную резку", "Laser Cutting Cost Estimate");
-        string sub = string.IsNullOrWhiteSpace(projectTitle)
-            ? DateTime.Now.ToString("dd.MM.yyyy HH:mm")
-            : $"{WebUtility.HtmlEncode(projectTitle)} · {DateTime.Now:dd.MM.yyyy HH:mm}";
+        string title = !string.IsNullOrWhiteSpace(header?.DocumentTitle)
+            ? header.DocumentTitle.Trim()
+            : CoreLoc.T("Смета на лазерную резку", "Laser Cutting Cost Estimate");
+        if (!string.IsNullOrWhiteSpace(header?.DocumentNumber))
+            title += $" № {header.DocumentNumber.Trim()}";
+
+        string dateText = !string.IsNullOrWhiteSpace(header?.DocumentDate)
+            ? header.DocumentDate.Trim()
+            : DateTime.Now.ToString("dd.MM.yyyy HH:mm");
+        string orderText = !string.IsNullOrWhiteSpace(header?.OrderTitle) ? header.OrderTitle.Trim() : (projectTitle ?? "");
+        string sub = string.IsNullOrWhiteSpace(orderText)
+            ? WebUtility.HtmlEncode(dateText)
+            : $"{WebUtility.HtmlEncode(orderText)} · {WebUtility.HtmlEncode(dateText)}";
 
         var rowsHtml = new StringBuilder();
         int idx = 1;
         foreach (var p in report.Parts)
         {
+            string thumbHtml = string.IsNullOrWhiteSpace(p.SvgThumbnail) ? "" : p.SvgThumbnail;
+            double partMin = p.EstimatedCutMinutes + p.EstimatedPierceMinutes;
             rowsHtml.Append("<tr>");
             rowsHtml.Append($"<td class=\"num\">{idx++}</td>");
+            rowsHtml.Append($"<td class=\"thumb\">{thumbHtml}</td>");
             rowsHtml.Append($"<td>{WebUtility.HtmlEncode(p.Name)}</td>");
             rowsHtml.Append($"<td>{WebUtility.HtmlEncode(p.Material)}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.ThicknessMm:0.##}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.Quantity}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.CutLengthMm / 1000.0:F2}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.PierceCount}</td>");
+            rowsHtml.Append($"<td class=\"num\">{partMin:F2}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.BendCount}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.MassKg:F2}</td>");
             rowsHtml.Append($"<td class=\"num\">{p.MetalCost:N2}</td>");
@@ -201,6 +251,35 @@ public static class CostEstimateExporter
             rowsHtml.Append($"<td class=\"num bold\">{p.TotalCost:N2} {cur}</td>");
             rowsHtml.Append("</tr>");
         }
+
+        static string BuildPartyBox(string label, CompanyProfile? c)
+        {
+            if (c == null || string.IsNullOrWhiteSpace(c.Name)) return "";
+            var sb = new StringBuilder();
+            sb.Append($"<div class=\"box\"><h2>{WebUtility.HtmlEncode(label)}</h2><div class=\"party-name\">{WebUtility.HtmlEncode(c.Name)}</div>");
+            void Line(string k, string v)
+            {
+                if (!string.IsNullOrWhiteSpace(v))
+                    sb.Append($"<div class=\"party-line\"><span>{WebUtility.HtmlEncode(k)}:</span> {WebUtility.HtmlEncode(v)}</div>");
+            }
+            Line(CoreLoc.T("ИНН / КПП", "Tax ID"), c.InnKpp);
+            Line(CoreLoc.T("Адрес", "Address"), c.Address);
+            Line(CoreLoc.T("Тел.", "Phone"), c.Phone);
+            Line("Email", c.Email);
+            Line(CoreLoc.T("Контакт", "Contact"), c.ContactPerson);
+            Line(CoreLoc.T("Реквизиты", "Bank"), c.BankDetails);
+            sb.Append("</div>");
+            return sb.ToString();
+        }
+
+        string partiesHtml = "";
+        string cBox = BuildPartyBox(CoreLoc.T("Исполнитель", "Contractor"), header?.Contractor);
+        string zBox = BuildPartyBox(CoreLoc.T("Заказчик", "Customer"), header?.Customer);
+        if (!string.IsNullOrEmpty(cBox) || !string.IsNullOrEmpty(zBox))
+            partiesHtml = $"<div class=\"summary-grid\">{cBox}{zBox}</div>";
+        string headerNoteHtml = !string.IsNullOrWhiteSpace(header?.Notes)
+            ? $"<div class=\"header-note\">{WebUtility.HtmlEncode(header.Notes.Trim())}</div>"
+            : "";
 
         var warnHtml = new StringBuilder();
         if (report.Warnings.Count > 0)
@@ -259,7 +338,13 @@ body {{ font-family: 'Segoe UI', Arial, sans-serif; color: #1e2430; font-size: 1
 table.parts {{ width: 100%; border-collapse: collapse; font-size: 10.5px; }}
 table.parts th {{ background: #2b579a; color: #fff; text-align: left; padding: 5px 6px; font-weight: 600; }}
 table.parts th.num, table.parts td.num {{ text-align: right; font-variant-numeric: tabular-nums; }}
-table.parts td {{ padding: 4px 6px; border-bottom: 1px solid #e2e7f0; }}
+table.parts td {{ padding: 4px 6px; border-bottom: 1px solid #e2e7f0; vertical-align: middle; }}
+table.parts td.thumb {{ width: 58px; padding: 2px 4px; text-align: center; }}
+table.parts td.thumb svg {{ width: 52px; height: 38px; display: block; margin: 0 auto; }}
+.party-name {{ font-weight: 700; font-size: 12px; margin-bottom: 3px; color: #1a2233; }}
+.party-line {{ font-size: 10px; color: #3d4756; line-height: 1.35; }}
+.party-line span {{ color: #6b7280; }}
+.header-note {{ margin: 0 0 10px 0; padding: 6px 10px; border-left: 3px solid #2b579a; background: #f3f6fb; font-size: 10.5px; color: #2b3440; }}
 table.parts tr:nth-child(even) td {{ background: #f8fafc; }}
 .bold {{ font-weight: 600; }}
 .notes {{ margin-top: 12px; padding: 8px 10px; background: #fffbeb; border: 1px solid #f5d061; border-radius: 6px; font-size: 10px; color: #664d03; }}
@@ -276,13 +361,18 @@ table.parts tr:nth-child(even) td {{ background: #f8fafc; }}
     <div class=""meta"">Consysto Nesting · {WebUtility.HtmlEncode(FormatMetalMode(report.MetalMode))}</div>
   </div>
 
+  {partiesHtml}
+  {headerNoteHtml}
+
   <div class=""summary-grid"">
     <div class=""box"">
       <h2>{WebUtility.HtmlEncode(CoreLoc.T("Технические параметры", "Technical Summary"))}</h2>
       <table class=""kv"">
         <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Листов / деталей", "Sheets / parts"))}</td><td class=""num"">{report.SheetCount} / {report.PartCount} {WebUtility.HtmlEncode(CoreLoc.T("шт.", "pcs"))}</td></tr>
+        <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Профиль станка", "Laser profile"))}</td><td class=""num"">{report.LaserPowerKw:0.#} {WebUtility.HtmlEncode(CoreLoc.T("кВт", "kW"))} · {WebUtility.HtmlEncode(LaserCuttingModes.FormatGas(report.AssistGas))}</td></tr>
         <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Общая длина реза", "Total cut length"))}</td><td class=""num"">{report.TotalCutLengthMm / 1000.0:F2} {WebUtility.HtmlEncode(CoreLoc.T("м", "m"))}</td></tr>
         <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Количество врезок", "Total pierces"))}</td><td class=""num"">{report.TotalPierces} {WebUtility.HtmlEncode(CoreLoc.T("шт.", "pcs"))}</td></tr>
+        <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Расчётное время резки", "Estimated cutting time"))}</td><td class=""num"">{report.EstimatedTotalMinutes:F1} {WebUtility.HtmlEncode(CoreLoc.T("мин", "min"))}</td></tr>
         <tr><td>{WebUtility.HtmlEncode(CoreLoc.T("Масса деталей / заготовок", "Net / blank mass"))}</td><td class=""num"">{report.TotalPartMassKg:F2} / {report.TotalBlankMassKg:F2} {WebUtility.HtmlEncode(CoreLoc.T("кг", "kg"))}</td></tr>
       </table>
     </div>
@@ -307,12 +397,14 @@ table.parts tr:nth-child(even) td {{ background: #f8fafc; }}
     <thead>
       <tr>
         <th class=""num"">№</th>
+        <th>{WebUtility.HtmlEncode(CoreLoc.T("Эскиз", "Sketch"))}</th>
         <th>{WebUtility.HtmlEncode(CoreLoc.T("Деталь", "Part"))}</th>
         <th>{WebUtility.HtmlEncode(CoreLoc.T("Материал", "Material"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Толщ., мм", "Thk, mm"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Кол-во", "Qty"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Рез, м", "Cut, m"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Врезки", "Pierces"))}</th>
+        <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Время, мин", "Time, min"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Гибы", "Bends"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Масса, кг", "Mass, kg"))}</th>
         <th class=""num"">{WebUtility.HtmlEncode(CoreLoc.T("Металл", "Metal"))}</th>
@@ -548,6 +640,60 @@ table.parts tr:nth-child(even) td {{ background: #f8fafc; }}
             else break;
         }
         return col - 1;
+    }
+
+    internal static void AppendHeaderRows(List<object[]> summary, ReportHeaderInfo? header)
+    {
+        if (header == null) return;
+        bool hasAny = !string.IsNullOrWhiteSpace(header.DocumentTitle) ||
+                      !string.IsNullOrWhiteSpace(header.DocumentNumber) ||
+                      !string.IsNullOrWhiteSpace(header.DocumentDate) ||
+                      !string.IsNullOrWhiteSpace(header.OrderTitle) ||
+                      !string.IsNullOrWhiteSpace(header.Notes) ||
+                      (header.Contractor != null && !string.IsNullOrWhiteSpace(header.Contractor.Name)) ||
+                      (header.Customer != null && !string.IsNullOrWhiteSpace(header.Customer.Name));
+        if (!hasAny) return;
+
+        string docTitle = string.IsNullOrWhiteSpace(header.DocumentTitle)
+            ? CoreLoc.T("Отчёт", "Report")
+            : header.DocumentTitle.Trim();
+        if (!string.IsNullOrWhiteSpace(header.DocumentNumber))
+            docTitle += $" № {header.DocumentNumber.Trim()}";
+        summary.Add(new object[] { CoreLoc.T("Документ", "Document"), docTitle, header.DocumentDate?.Trim() ?? "" });
+        if (!string.IsNullOrWhiteSpace(header.OrderTitle))
+            summary.Add(new object[] { CoreLoc.T("Заказ / проект", "Order / project"), header.OrderTitle.Trim(), "" });
+        string cLine = CompanyDirectoryStore.FormatRequisitesLine(header.Contractor);
+        if (!string.IsNullOrWhiteSpace(cLine))
+            summary.Add(new object[] { CoreLoc.T("Исполнитель", "Contractor"), cLine, "" });
+        string zLine = CompanyDirectoryStore.FormatRequisitesLine(header.Customer);
+        if (!string.IsNullOrWhiteSpace(zLine))
+            summary.Add(new object[] { CoreLoc.T("Заказчик", "Customer"), zLine, "" });
+        if (!string.IsNullOrWhiteSpace(header.Notes))
+            summary.Add(new object[] { CoreLoc.T("Примечание к шапке", "Header note"), header.Notes.Trim(), "" });
+        summary.Add(new object[] { "", "", "" });
+    }
+
+    internal static bool TryGetPartPng(
+        IReadOnlyDictionary<string, byte[]>? thumbs,
+        string name,
+        string material,
+        double thicknessMm,
+        out byte[] bytes)
+    {
+        bytes = Array.Empty<byte>();
+        if (thumbs == null || thumbs.Count == 0) return false;
+        string composite = $"{name}|{material}|{thicknessMm:0.###}";
+        if (thumbs.TryGetValue(composite, out var found) && found != null)
+        {
+            bytes = found;
+            return true;
+        }
+        if (thumbs.TryGetValue(name, out found) && found != null)
+        {
+            bytes = found;
+            return true;
+        }
+        return false;
     }
 
     private static bool TryParseRateRow(IReadOnlyList<string> cols, out CuttingPriceRate rate)

@@ -73,12 +73,12 @@ public static class LxdsSheetWriter
         // Plate definition (rotate +90 deg CCW when exporting landscape sheet to portrait CypCut bed)
         int plateHandle = NextHandle();
         int platePolyHandle = NextHandle();
-        double srcW = layout.Options.SheetWidthMm;
-        double srcH = layout.Options.SheetHeightMm;
-        bool rotate90 = exportOpts.RotateLandscapeToPortrait && srcW > srcH;
-        double sw = rotate90 ? srcH : srcW;
-        double sh = rotate90 ? srcW : srcH;
-        (double X, double Y) MapPoint(double x, double y) => rotate90 ? (srcH - y, x) : (x, y);
+        var basePlateOpts = layout.OptionsFor(0);
+        double baseSrcW = basePlateOpts.SheetWidthMm;
+        double baseSrcH = basePlateOpts.SheetHeightMm;
+        bool baseRotate90 = exportOpts.RotateLandscapeToPortrait && baseSrcW > baseSrcH;
+        double sw = baseRotate90 ? baseSrcH : baseSrcW;
+        double sh = baseRotate90 ? baseSrcW : baseSrcH;
 
         var platePts = new List<(double X, double Y, double Bulge)>
         {
@@ -86,35 +86,47 @@ public static class LxdsSheetWriter
         };
 
         var resultIds = new List<string>();
-        var resultEntries = new List<(int Index, string Id, int PartCount, double Util, string Xml)>();
+        var resultEntries = new List<(int Index, string Id, int PartCount, double Util, double Sw, double Sh, string Xml)>();
         int usedNamesCounter = 1;
 
         for (int sIdx = 0; sIdx < layout.Sheets.Count; sIdx++)
         {
             var sheet = layout.Sheets[sIdx];
+            var sheetOpts = layout.OptionsFor(sheet);
+            double srcW = sheetOpts.SheetWidthMm;
+            double srcH = sheetOpts.SheetHeightMm;
+            bool rotate90 = exportOpts.RotateLandscapeToPortrait && srcW > srcH;
+            double curSw = rotate90 ? srcH : srcW;
+            double curSh = rotate90 ? srcW : srcH;
+            (double X, double Y) MapPoint(double x, double y) => rotate90 ? (srcH - y, x) : (x, y);
+            var curPlatePts = new List<(double X, double Y, double Bulge)>
+            {
+                (0, 0, 0), (curSw, 0, 0), (curSw, curSh, 0), (0, curSh, 0)
+            };
+
             string resId = "{" + Guid.NewGuid().ToString().ToUpperInvariant() + "}";
             resultIds.Add(resId);
             int resHandle = NextHandle();
 
             // Sheet border LwPolyline (for NestResult at origin 0,0)
             int borderHandle = NextHandle();
-            WriteLwPolyline(shapesMem, geomMem, shapesXml, borderHandle, null, 0, true, platePts,
+            WriteLwPolyline(shapesMem, geomMem, shapesXml, borderHandle, null, 0, true, curPlatePts,
                 isOuter: true, kerfOn: false, kerfOffset: 0, lead: null, microjoints: null);
 
             var resXml = new StringBuilder();
             resXml.AppendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
-            double util = sw * sh > 0
+            double util = curSw * curSh > 0
                 ? sheet.Placements.Sum(p =>
                 {
                     try { return NestingPolygonGeometry.Build(p.Part, p.RotationDegrees, p.Mirrored).MaterialAreaMm2; }
                     catch { return 0; }
-                }) / (sw * sh) * 100.0
+                }) / (curSw * curSh) * 100.0
                 : 0;
 
             resXml.AppendLine(FormattableString.Invariant(
                 $"<NestResult Handle=\"{resHandle}\" Name=\"Sheet {sIdx + 1}\" ID=\"{resId}\" PlateAmount=\"1\" Utilization=\"{util:0.######}\" MaterialName=\"Sheet\">"));
             resXml.AppendLine("\t<ExtMin/>");
-            resXml.AppendLine(FormattableString.Invariant($"\t<ExtMax X=\"{sw:0.###}\" Y=\"{sh:0.###}\"/>"));
+            resXml.AppendLine(FormattableString.Invariant($"\t<ExtMax X=\"{curSw:0.###}\" Y=\"{curSh:0.###}\"/>"));
             resXml.AppendLine("\t<HomeRef RefType=\"515\"/>");
             resXml.AppendLine("\t<Shapes>");
             resXml.AppendLine($"\t\t<Shape Class=\"LwPolyline\" Handle=\"{borderHandle}\" NestPlate=\"{plateHandle}\"/>");
@@ -281,14 +293,14 @@ public static class LxdsSheetWriter
             if (remnantCut?.Enabled == true)
             {
                 var remnants = ProductionAnalysis.FindRectangularRemnants(
-                    sheet, layout.Options, remnantCut.KerfAllowanceMm, remnantCut.MinimumRemnantDimensionMm);
+                    sheet, layout.OptionsFor(sheet), remnantCut.KerfAllowanceMm, remnantCut.MinimumRemnantDimensionMm);
                 var remEls = ProductionAnalysis.BuildRemnantCutElements(remnants, remnantCut.TextHeightMm);
                 if (remEls.Count > 0) EmitRawElements(remEls);
             }
 
             resXml.AppendLine("\t</Shapes>");
             resXml.AppendLine("</NestResult>");
-            resultEntries.Add((sIdx + 1, resId, sheet.Placements.Count, util, resXml.ToString()));
+            resultEntries.Add((sIdx + 1, resId, sheet.Placements.Count, util, curSw, curSh, resXml.ToString()));
         }
 
         // CypCut always writes NestPlate's polyline into Shapes2D/Geometry2D too
@@ -362,7 +374,7 @@ public static class LxdsSheetWriter
         foreach (var r in resultEntries)
         {
             resultsSummary.AppendLine(FormattableString.Invariant(
-                $"\t<NestResult Index=\"{r.Index}\" Name=\"Sheet {r.Index}\" PartCount=\"{r.PartCount}\" Utilization=\"{r.Util:0.######}\" PlanCount=\"1\" SizeX=\"{sw:0.###}\" SizeY=\"{sh:0.###}\" ID=\"{r.Id}\"/>"));
+                $"\t<NestResult Index=\"{r.Index}\" Name=\"Sheet {r.Index}\" PartCount=\"{r.PartCount}\" Utilization=\"{r.Util:0.######}\" PlanCount=\"1\" SizeX=\"{r.Sw:0.###}\" SizeY=\"{r.Sh:0.###}\" ID=\"{r.Id}\"/>"));
             WriteDir(zip, $"Nest2D/Results/{r.Index}/");
             WriteText(zip, $"Nest2D/Results/{r.Index}/content.xml", r.Xml);
         }

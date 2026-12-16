@@ -1,5 +1,7 @@
 using Consysto.Nesting.Core;
+using Consysto.Nesting.Ipc;
 using Consysto.FlatPattern.Geometry;
+using System.Text.Json;
 
 var assertions=0;
 void Check(bool ok,string desc){assertions++;if(!ok)throw new Exception("FAILED: "+desc);Console.WriteLine("PASS "+desc);}
@@ -1579,6 +1581,132 @@ try
           fromCsv[0].Material == defRates[0].Material && Math.Abs(fromXlsx[^1].CutPricePerMeter - defRates[^1].CutPricePerMeter) < 1e-6,
         $"price list CSV/XLSX roundtrip preserves all {defRates.Count} rates");
 
+    // Laser cutting modes database, machine-hour pricing, part thumbnails & editable report header
+    var regSteel1 = LaserCuttingModes.Resolve("Сталь", 1.0, 3.0, LaserAssistGas.Auto);
+    var regSteel2 = LaserCuttingModes.Resolve("Сталь", 2.0, 3.0, LaserAssistGas.O2);
+    var regSteel25 = LaserCuttingModes.Resolve("Сталь", 2.5, 3.0, LaserAssistGas.Auto);
+    var regSteel3 = LaserCuttingModes.Resolve("Сталь", 3.0, 3.0, LaserAssistGas.Auto);
+    var regSteel10 = LaserCuttingModes.Resolve("Сталь", 10.0, 3.0, LaserAssistGas.Auto);
+    var regSteel10_6k = LaserCuttingModes.Resolve("Сталь", 10.0, 6.0, LaserAssistGas.Auto);
+    var regSteel10_15k = LaserCuttingModes.Resolve("Сталь", 10.0, 1.5, LaserAssistGas.Auto);
+    var regInox3 = LaserCuttingModes.Resolve("AISI 304", 3.0, 3.0, LaserAssistGas.Auto);
+    var regAlum4 = LaserCuttingModes.Resolve("АМг3", 4.0, 3.0, LaserAssistGas.Auto);
+    var regBrass3 = LaserCuttingModes.Resolve("Латунь", 3.0, 3.0, LaserAssistGas.Auto);
+    Check(regSteel1.AssistGas == LaserAssistGas.Air && regSteel1.CutSpeedMmPerMin >= 10000 &&
+          regSteel2.AssistGas == LaserAssistGas.O2 &&
+          regSteel10.AssistGas == LaserAssistGas.O2 && regSteel10.CutSpeedMmPerMin is >= 900 and <= 2000 &&
+          regSteel25.CutSpeedMmPerMin <= regSteel2.CutSpeedMmPerMin && regSteel25.CutSpeedMmPerMin >= regSteel3.CutSpeedMmPerMin &&
+          regSteel10_6k.CutSpeedMmPerMin > regSteel10_15k.CutSpeedMmPerMin &&
+          regInox3.CutSpeedMmPerMin > 0 && regAlum4.CutSpeedMmPerMin > 0 && regBrass3.CutSpeedMmPerMin > 0,
+        $"laser cutting modes resolve gases, speeds, and thickness/power interpolation (1mm={regSteel1.CutSpeedMmPerMin}, 10mm={regSteel10.CutSpeedMmPerMin})");
+
+    var part1mm = bendPart with { Name = "Thin1mm", ThicknessMm = 1.0, Material = "Сталь" };
+    var part10mm = bendPart with { Name = "Thick10mm", ThicknessMm = 10.0, Material = "Сталь" };
+    var lay1 = new NestingResult { Options = prodLayout.Options };
+    lay1.Sheets.Add(new NestingSheet { Index = 0, Material = "Сталь", ThicknessMm = 1.0 });
+    lay1.Sheets[0].Placements.Add(new NestingPlacement(part1mm, 1, 10, 10, 0));
+    var lay10 = new NestingResult { Options = prodLayout.Options };
+    lay10.Sheets.Add(new NestingSheet { Index = 0, Material = "Сталь", ThicknessMm = 10.0 });
+    lay10.Sheets[0].Placements.Add(new NestingPlacement(part10mm, 1, 10, 10, 0));
+    var rep1 = ProductionAnalysis.BuildReport(new[] { part1mm }, lay1, ProductionSettings.Default);
+    var rep10 = ProductionAnalysis.BuildReport(new[] { part10mm }, lay10, ProductionSettings.Default);
+    Check(rep1.UsedMaterialCuttingModes && rep10.EstimatedCutMinutes > rep1.EstimatedCutMinutes * 3 &&
+          rep10.Parts[0].CutSpeedMmPerMin > 0 && !string.IsNullOrEmpty(rep10.Parts[0].AssistGas),
+        $"production report uses per-thickness cutting speeds (1mm={rep1.EstimatedCutMinutes:F3}m, 10mm={rep10.EstimatedCutMinutes:F3}m)");
+
+    var mhCfg = new CostCalculatorSettings("₽", MetalCostMode.PartMass, false, 30, 0,
+        defRates, 30, 100, 10, 0, 0, CuttingPricingMode.MachineHour, MachineHourRate: 3600, DynamicsFactor: 1.20, LaserPowerKw: 3.0, AssistGas: LaserAssistGas.Auto);
+    var mhRep = CostCalculator.Calculate(new[] { part10mm }, lay10, mhCfg, ProductionSettings.Default);
+    Check(mhRep.PricingMode == CuttingPricingMode.MachineHour && mhRep.CutCost > 0 && mhRep.EstimatedTotalMinutes > 0 &&
+          mhRep.Parts[0].SvgThumbnail.Contains("<svg", StringComparison.OrdinalIgnoreCase),
+        $"machine-hour costing & SVG thumbnail work (cutCost={mhRep.CutCost}, min={mhRep.EstimatedTotalMinutes})");
+
+    var genRates = CostCalculator.GeneratePriceListFromMachineHour(defRates, 3.0, LaserAssistGas.Auto, 3600, 1.20);
+    var genSteel1 = genRates.First(r => r.Material == "Сталь" && Math.Abs(r.ThicknessMm - 1.0) < 1e-6);
+
+    Check(LaserGapMarginRecommendations.Recommend(0) == (8.0, 10.0) &&
+          LaserGapMarginRecommendations.Recommend(0.5) == (4.0, 8.0) &&
+          LaserGapMarginRecommendations.Recommend(1.0) == (4.0, 8.0) &&
+          LaserGapMarginRecommendations.Recommend(1.5) == (5.0, 8.0) &&
+          LaserGapMarginRecommendations.Recommend(2.0) == (6.0, 10.0) &&
+          LaserGapMarginRecommendations.Recommend(3.0) == (8.0, 10.0) &&
+          LaserGapMarginRecommendations.Recommend(5.0) == (10.0, 10.0) &&
+          LaserGapMarginRecommendations.Recommend(6.0) == (10.0, 12.0) &&
+          LaserGapMarginRecommendations.Recommend(8.0) == (12.0, 12.0) &&
+          LaserGapMarginRecommendations.Recommend(10.0) == (14.0, 15.0) &&
+          LaserGapMarginRecommendations.Recommend(12.0) == (16.0, 15.0) &&
+          LaserGapMarginRecommendations.Recommend(16.0) == (20.0, 20.0) &&
+          LaserGapMarginRecommendations.Recommend(25.0) == (25.0, 20.0) &&
+          Math.Abs(LaserGapMarginRecommendations.ResolveDominantThicknessMm(new[] { part1mm, part10mm, part10mm with { Quantity = 2 } }) - 10.0) < 1e-6,
+        "auto gap/margin recommendations & dominant thickness resolution match shop rules");
+
+    // Per-sheet NestingOptions: 1mm on 1250x2500 (4/8) + 10mm on 1500x3000 (14/15)
+    var p1Multi = part1mm with { SourcePath = "embedded://p1" };
+    var p10Multi = part10mm with { SourcePath = "embedded://p10" };
+    var multiOptsLayout = ShelfNesting.PlaceByMaterialAndThickness(
+        new[] { p1Multi, p10Multi },
+        new NestingOptions(3000, 1500, 8, 10),
+        (_, thk) => thk <= 1.5 ? new NestingOptions(2500, 1250, 4, 8) : new NestingOptions(3000, 1500, 14, 15));
+    Check(multiOptsLayout.Sheets.Count == 2 &&
+          Math.Abs(multiOptsLayout.OptionsFor(0).SheetWidthMm - 2500) < 1e-6 &&
+          Math.Abs(multiOptsLayout.OptionsFor(0).GapMm - 4) < 1e-6 &&
+          Math.Abs(multiOptsLayout.OptionsFor(1).SheetWidthMm - 3000) < 1e-6 &&
+          Math.Abs(multiOptsLayout.OptionsFor(1).GapMm - 14) < 1e-6 &&
+          LayoutSafety.ValidateAll(multiOptsLayout, out _),
+        "per-sheet NestingOptions work across ShelfNesting and LayoutSafety");
+
+    string multiCnest = Path.Combine(dir, "multi-sheet-opts.cnest");
+    var multiMap = new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase) { ["CUT"] = LayerOperation.Cut };
+    NestingProjectStore.Save(multiCnest,
+        new[] { p1Multi, p10Multi },
+        new[] { multiMap, multiMap },
+        multiOptsLayout);
+    var reloadedMulti = NestingProjectStore.Load(multiCnest);
+    Check(Math.Abs(reloadedMulti.Layout.OptionsFor(0).SheetWidthMm - 2500) < 1e-6 &&
+          Math.Abs(reloadedMulti.Layout.OptionsFor(1).GapMm - 14) < 1e-6,
+        ".cnest Save/Load preserves per-sheet NestingOptions");
+    var genSteel10 = genRates.First(r => r.Material == "Сталь" && Math.Abs(r.ThicknessMm - 10.0) < 1e-6);
+    Check(genRates.Count == defRates.Count && genSteel10.CutPricePerMeter > genSteel1.CutPricePerMeter &&
+          Math.Abs(genSteel10.MetalPricePerKg - defRates.First(r => r.Material == "Сталь" && Math.Abs(r.ThicknessMm - 10.0) < 1e-6).MetalPricePerKg) < 1e-6,
+        "GeneratePriceListFromMachineHour derives thickness-scaled cutting rates while keeping metal rates");
+
+    string compDb = Path.Combine(dir, "companies-test.json");
+    var cContractor = CompanyDirectoryStore.Upsert(new CompanyProfile("", "contractor", "ООО ЛазерПро", "7701234567", "Москва"), compDb);
+    var cCustomer = CompanyDirectoryStore.Upsert(new CompanyProfile("", "customer", "АО Заказчик", "7807654321", "СПб"), compDb);
+    var loadedCompanies = CompanyDirectoryStore.Load(compDb);
+    Check(loadedCompanies.Count == 2 && CompanyDirectoryStore.Delete(cCustomer.Id, compDb) && CompanyDirectoryStore.Load(compDb).Count == 1,
+        "CompanyDirectoryStore upsert/load/delete roundtrip works");
+
+    var hdrInfo = new ReportHeaderInfo("Смета тестовая", "СМ-42", "15.12.2026", "Шкаф", "Срок 3 дня", cContractor.Id, cContractor, cCustomer.Id, cCustomer);
+    string hdrHtml = CostEstimateExporter.BuildPrintableHtml(mhRep, null, hdrInfo);
+    Check(hdrHtml.Contains("Смета тестовая") && hdrHtml.Contains("СМ-42") && hdrHtml.Contains("ООО ЛазерПро") &&
+          hdrHtml.Contains("АО Заказчик") && hdrHtml.Contains("<svg"),
+        "printable HTML renders editable header, contractor/customer requisites, and SVG part thumbnails");
+
+    byte[] tinyPng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+    var thumbMap = new Dictionary<string, byte[]> { [part10mm.Name] = tinyPng };
+    string costThumbXlsx = Path.Combine(dir, "cost-thumb.xlsx");
+    string prodThumbXlsx = Path.Combine(dir, "prod-thumb.xlsx");
+    CostEstimateExporter.ExportXlsx(costThumbXlsx, mhRep, defRates, hdrInfo, thumbMap);
+    ProductionReportExporter.ExportXlsx(prodThumbXlsx, rep10, hdrInfo, thumbMap);
+    foreach (string thumbXlsxPath in new[] { costThumbXlsx, prodThumbXlsx })
+    {
+        using var z = System.IO.Compression.ZipFile.OpenRead(thumbXlsxPath);
+        Check(z.GetEntry("xl/media/part_1.png") != null &&
+              z.GetEntry("xl/drawings/drawing1.xml") != null &&
+              z.GetEntry("xl/worksheets/_rels/sheet2.xml.rels") != null,
+            $"XLSX {Path.GetFileName(thumbXlsxPath)} contains embedded PNG drawing entries");
+        string s1 = new StreamReader(z.GetEntry("xl/worksheets/sheet1.xml")!.Open()).ReadToEnd();
+        Check(s1.Contains("ООО ЛазерПро") && s1.Contains("АО Заказчик"),
+            $"XLSX {Path.GetFileName(thumbXlsxPath)} sheet1 contains contractor & customer requisites");
+        foreach (var entry in z.Entries.Where(e => e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) || e.FullName.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
+        {
+            using var es = entry.Open();
+            System.Xml.Linq.XDocument.Load(es);
+        }
+    }
+    Check(true, "XLSX workbooks with embedded PNG thumbnails and headers are well-formed OpenXML");
+
     var cat = FileNameMetadataParser.BuiltInTemplateCatalog;
     var pUnitOverPrefix = FileNameMetadataParser.Parse("Bracket_T1_3mm_5pcs.dxf", FileNameMetadataParser.DefaultTemplates);
     var pOts = FileNameMetadataParser.Parse("Кожух_ОЦ_0.8мм_12шт.dxf", FileNameMetadataParser.DefaultTemplates);
@@ -1617,6 +1745,24 @@ try
     var appliedPart = FileNameMetadataParser.ApplyTo(prodPart with { Material = "Не указан", ThicknessMm = 0, Quantity = 1, BendCount = 0 }, "Деталь_АМг5_t4_6шт_2гиб.dxf");
     Check(appliedPart.Material == "Алюминий" && Math.Abs(appliedPart.ThicknessMm - 4.0) < 1e-6 && appliedPart.Quantity == 6 && appliedPart.BendCount == 2,
         "filename parser ApplyTo populates Material, ThicknessMm, Quantity and BendCount on PartDefinition");
+
+    // Extended filename parser checks: spaces, dots, commas, semicolons, hyphenated alloys, optional bendlen, no-extension
+    var customThkBendsTpl = new[] { "({thk}){name}({bends}g{bendlen})_{qty}" };
+    var fnNoExt = FileNameMetadataParser.Parse("(3)ST-DVO-1955.004(1g0,5)_1", customThkBendsTpl);
+    var fnNoBendLen = FileNameMetadataParser.Parse("(1,5)ST-KP.24111714.001(4g)_1.dxf", customThkBendsTpl);
+    var fnMultiSpace = FileNameMetadataParser.Parse("(3)Дымосборник камин  двухсторонний.004(1g)_1.dxf", customThkBendsTpl);
+    var fnParenName = FileNameMetadataParser.Parse("(3)Plate Скругление (мм) 1657796791121(0g)_2.dxf", customThkBendsTpl);
+    var fnCommaSep = FileNameMetadataParser.Parse("Деталь.001 (Ст3, 3мм, 2 гиба, 5шт).dxf", FileNameMetadataParser.DefaultTemplates);
+    var fnSemicolon = FileNameMetadataParser.Parse("Панель (AISI-304; 2,0 мм; гиб 3; 4шт).dxf", FileNameMetadataParser.DefaultTemplates);
+    var fnParensBend = FileNameMetadataParser.Parse("Стенка_3мм_(2g0,5)_4шт.dxf", FileNameMetadataParser.DefaultTemplates);
+    Check(Math.Abs((fnNoExt.ThicknessMm ?? 0) - 3.0) < 1e-6 && fnNoExt.BendCount == 1 && Math.Abs((fnNoExt.TotalBendLengthMm ?? 0) - 0.5) < 1e-6 && fnNoExt.Quantity == 1 &&
+          Math.Abs((fnNoBendLen.ThicknessMm ?? 0) - 1.5) < 1e-6 && fnNoBendLen.BendCount == 4 && fnNoBendLen.Quantity == 1 &&
+          Math.Abs((fnMultiSpace.ThicknessMm ?? 0) - 3.0) < 1e-6 && fnMultiSpace.BendCount == 1 && fnMultiSpace.Quantity == 1 &&
+          Math.Abs((fnParenName.ThicknessMm ?? 0) - 3.0) < 1e-6 && fnParenName.BendCount == 0 && fnParenName.Quantity == 2 &&
+          fnCommaSep.Material == "Сталь" && Math.Abs((fnCommaSep.ThicknessMm ?? 0) - 3.0) < 1e-6 && fnCommaSep.BendCount == 2 && fnCommaSep.Quantity == 5 &&
+          fnSemicolon.Material == "Нержавеющая сталь" && Math.Abs((fnSemicolon.ThicknessMm ?? 0) - 2.0) < 1e-6 && fnSemicolon.BendCount == 3 && fnSemicolon.Quantity == 4 &&
+          Math.Abs((fnParensBend.ThicknessMm ?? 0) - 3.0) < 1e-6 && fnParensBend.BendCount == 2 && fnParensBend.Quantity == 4,
+        $"extended filename parser handles dots without ext, optional bendlen, spaces, commas, semicolons and hyphenated alloys");
     // Verify ELLIPSE, SPLINE, BLOCK/INSERT DXF import and extended VectorTextRenderer
     string richDxf = string.Join("\r\n", new[]
     {
@@ -2062,6 +2208,84 @@ try
               Math.Abs(rotSheet.Graphics[4].X1-origG[4].X1)<1e-6 && Math.Abs(rotSheet.Graphics[4].Y1-origG[4].Y1)<1e-6 &&
               Math.Abs(rotSheet.Graphics[4].X2-origG[4].X2)<1e-6 && Math.Abs(rotSheet.Graphics[4].Y2-origG[4].Y2)<1e-6,
             "RotateAllSheets90 CW followed by CCW restores exact original layout");
+
+        // Regression test: RotateAllSheets90 respects per-sheet Options different from result.Options
+        {
+            var rotDrw = new DxfDrawing();
+            rotDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 0, 40, 0));
+            rotDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 40, 0, 40, 20));
+            rotDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 40, 20, 0, 20));
+            rotDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 20, 0, 0));
+            var rotPart = new PartDefinition("rot_per_sheet.dxf", "RotPerSheet", rotDrw, GeometryBounds.Of(rotDrw.Elements), 1, "Сталь", 3);
+            var pCustom = new NestingOptions(250, 125, 4, 5);
+            var perSheetRes = new NestingResult { Options = new NestingOptions(300, 150, 4, 5) };
+            var customSh = new NestingSheet { Index = 0, Material = "Сталь", ThicknessMm = 3, Options = pCustom };
+            customSh.Placements.Add(new NestingPlacement(rotPart, 1, 10, 15, 0, 0, false));
+            perSheetRes.Sheets.Add(customSh);
+            LayoutGroupCommands.RotateAllSheets90(perSheetRes, clockwise: true);
+            Check(customSh.Options != null &&
+                  Math.Abs(customSh.Options.SheetWidthMm - 125) < 1e-6 &&
+                  Math.Abs(customSh.Options.SheetHeightMm - 250) < 1e-6 &&
+                  LayoutSafety.ValidateAll(perSheetRes, out _),
+                "RotateAllSheets90 updates per-sheet Options (250x125 -> 125x250) and keeps LayoutSafety valid");
+            LayoutGroupCommands.RotateAllSheets90(perSheetRes, clockwise: true);
+            LayoutGroupCommands.RotateAllSheets90(perSheetRes, clockwise: true);
+            LayoutGroupCommands.RotateAllSheets90(perSheetRes, clockwise: true);
+            Check(customSh.Options != null &&
+                  Math.Abs(customSh.Options.SheetWidthMm - 250) < 1e-6 &&
+                  Math.Abs(customSh.Options.SheetHeightMm - 125) < 1e-6 &&
+                  Math.Abs(customSh.Placements[0].OriginX - 10) < 1e-6 &&
+                  Math.Abs(customSh.Placements[0].OriginY - 15) < 1e-6,
+                "4x RotateAllSheets90 CW restores per-sheet Options and placement origin");
+        }
+
+        // Regression test: pre-flight optimizer diagnostics report exact failing part & angle hint quickly
+        {
+            var oversizedDrw = new DxfDrawing();
+            oversizedDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 0, 1450, 0));
+            oversizedDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 1450, 0, 1450, 1420));
+            oversizedDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 1450, 1420, 0, 1420));
+            oversizedDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 1420, 0, 0));
+            var oversizedPart = new PartDefinition("oversized.dxf", "01_frame_blue_L", oversizedDrw,
+                GeometryBounds.Of(oversizedDrw.Elements), 1, "Сталь", 3);
+            var swFail = System.Diagnostics.Stopwatch.StartNew();
+            string? errMsg = null;
+            try
+            {
+                IrregularNestingOptimizer.Optimize(new[] { oversizedPart },
+                    new NestingOptions(2500, 1250, 8, 10),
+                    new IrregularNestingSettings { RotationStepDegrees = 90, TimeLimitSeconds = 10 });
+            }
+            catch (InvalidOperationException ex) { errMsg = ex.Message; }
+            swFail.Stop();
+            Check(errMsg != null &&
+                  swFail.Elapsed.TotalSeconds < 2.0 &&
+                  errMsg.Contains("01_frame_blue_L", StringComparison.Ordinal) &&
+                  errMsg.Contains("1450", StringComparison.Ordinal) &&
+                  errMsg.Contains("2480", StringComparison.Ordinal),
+                $"pre-flight nesting error reports part name, dimensions and usable area quickly ({swFail.ElapsedMilliseconds} ms)");
+
+            // Long thin bar 1300x100 on 1100x1100 (usable 1080x1080): fails at 90°, fits at 45°!
+            var barDrw = new DxfDrawing();
+            barDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 0, 1300, 0));
+            barDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 1300, 0, 1300, 100));
+            barDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 1300, 100, 0, 100));
+            barDrw.Elements.Add(new DxfElement(ElementKind.Line, "CUT", 0, 100, 0, 0));
+            var barPart = new PartDefinition("diag_bar.dxf", "DiagBar_1300x100", barDrw,
+                GeometryBounds.Of(barDrw.Elements), 1, "Сталь", 3);
+            string? barErr = null;
+            try
+            {
+                IrregularNestingOptimizer.Optimize(new[] { barPart },
+                    new NestingOptions(1100, 1100, 8, 10),
+                    new IrregularNestingSettings { RotationStepDegrees = 90, TimeLimitSeconds = 10 });
+            }
+            catch (InvalidOperationException ex) { barErr = ex.Message; }
+            Check(barErr != null &&
+                  barErr.Contains("DiagBar_1300x100", StringComparison.Ordinal) &&
+                  barErr.Contains("45", StringComparison.Ordinal),
+                "pre-flight nesting error suggests finer rotation step when part fits diagonally");
+        }
 
         // Regression test: <0.05 mm micro-segments, zero-length lines and 360-deg arcs must never leave dangling handles in .lxds
         {
@@ -2798,6 +3022,35 @@ try
         Check(trapAny.Layout.TotalCount == 6 && LayoutSafety.ValidateAll(trapAny.Layout, out _),
             $"Any-Angle RotationStepDegrees=1 optimizes oblique trapezoids cleanly (sheets={trapAny.Layout.Sheets.Count})");
 
+        // Regression 23b: Steps >= 90 always produce orthogonal angles (including 120/180 and fit-sheet probe)
+        foreach (int step in new[] { 90, 120, 180 })
+        {
+            var orthoResult = IrregularNestingOptimizer.Optimize(
+                new[] { MakeWinRect($"Ortho{step}", 100, 200) },
+                new NestingOptions(210, 110, 0, 5),
+                new IrregularNestingSettings(Trials: 2, RotationStepDegrees: step, TimeLimitSeconds: 5));
+            bool orthoAnglesOk = orthoResult.Layout.TotalCount == 1 &&
+                orthoResult.Layout.Sheets.SelectMany(s => s.Placements).All(p =>
+                    new[] { 0.0, 90.0, 180.0, 270.0 }.Any(a =>
+                        Math.Abs(PlacementGeometry.Normalize(p.RotationDegrees) - a) < 1e-6));
+            Check(orthoAnglesOk && LayoutSafety.ValidateAll(orthoResult.Layout, out _),
+                $"RotationStepDegrees={step} produces strictly orthogonal placements");
+        }
+
+        bool invalidStepRejected = false;
+        try
+        {
+            IrregularNestingOptimizer.Optimize(
+                new[] { MakeWinRect("InvalidStep100", 100, 100) },
+                new NestingOptions(500, 500, 0, 5),
+                new IrregularNestingSettings(RotationStepDegrees: 100));
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            invalidStepRejected = true;
+        }
+        Check(invalidStepRejected, "Optimize rejects RotationStepDegrees=100");
+
         // Regression 24: Priority #4 ALNS EjectionChain, MultiSheetGlobal & ContourPocketRepair on 2-sheet layout
         var alnsRectA = MakeWinRect("AlnsA", 350, 260) with { Quantity = 4 };
         var alnsRectB = MakeWinRect("AlnsB", 180, 120) with { Quantity = 3 };
@@ -3291,6 +3544,556 @@ try
             Check(realLoaded3.Project.Parts.Count == 9 && realLoaded3.Project.Layout.TotalCount == 9,
                 $"NspProjectReader opens complex RayTools .nsp and passes AuditForNesting on all 9 parts");
         }
+        // 11 checks for KitSheetFillOptimizer ("Fill N sheets with max kits") + AdoptPartsAndLayout
+        {
+            static PartDefinition MakeRectKitPart(string name, double w, double h, int qty = 1, string mat = "Сталь", double thk = 2.0, bool allowMir = false)
+            {
+                var d = new DxfDrawing();
+                d.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Rectangle, 0, 0, w, h)));
+                return new PartDefinition("embedded://" + name, name, d, new Bounds2D(0, 0, w, h), qty, mat, thk, AllowAutoMirror: allowMir);
+            }
+            static PartDefinition MakeFrameWithHolePart(string name, double outerW, double outerH, double holeW, double holeH)
+            {
+                var d = new DxfDrawing();
+                d.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Rectangle, 0, 0, outerW, outerH)));
+                double hx = (outerW - holeW) / 2.0, hy = (outerH - holeH) / 2.0;
+                d.Elements.AddRange(SheetGraphicGeometry.ToDxfElements(new SheetGraphicItem(Guid.NewGuid(), "CUT", GraphicShapeKind.Rectangle, hx, hy, holeW, holeH)));
+                return new PartDefinition("memory://" + name, name, d, new Bounds2D(0, 0, outerW, outerH), 1, "Сталь", 2.0);
+            }
+
+            var kitOpts1 = new NestingOptions(1000, 600, 8, 10);
+            var equalKit = new[]
+            {
+                MakeRectKitPart("KitEqA", 200, 150, 1),
+                MakeRectKitPart("KitEqB", 180, 120, 1),
+                MakeRectKitPart("KitEqC", 140, 100, 1)
+            };
+            var kitRes1 = KitSheetFillOptimizer.FillSheets(equalKit, kitOpts1, new KitSheetFillRequest(1, null),
+                new IrregularNestingSettings(Trials: 4, RotationStepDegrees: 90, TimeLimitSeconds: 8));
+            Check(kitRes1.Succeeded && kitRes1.KitsPlaced >= 2 && kitRes1.Layout != null &&
+                  kitRes1.Layout.Sheets.Count == 1 &&
+                  kitRes1.ScaledParts.All(p => p.Quantity == kitRes1.KitsPlaced) &&
+                  kitRes1.Layout.TotalCount == kitRes1.ScaledParts.Sum(p => p.Quantity) &&
+                  LayoutSafety.ValidateAll(kitRes1.Layout, out _),
+                $"KitSheetFill places equal max kits ({kitRes1.KitsPlaced}) on 1 sheet safely");
+
+            var ratioKit = new[]
+            {
+                MakeRectKitPart("KitRatioA", 220, 140, 1),
+                MakeRectKitPart("KitRatioB", 140, 100, 2),
+                MakeRectKitPart("KitRatioC", 100, 80, 3)
+            };
+            var kitRes1Ratio = KitSheetFillOptimizer.FillSheetsFast(ratioKit, kitOpts1, new KitSheetFillRequest(1, null));
+            var kitRes2Ratio = KitSheetFillOptimizer.FillSheets(ratioKit, kitOpts1, new KitSheetFillRequest(2, null),
+                new IrregularNestingSettings(Trials: 4, RotationStepDegrees: 90, TimeLimitSeconds: 8));
+            Check(kitRes1Ratio.Succeeded && kitRes2Ratio.Succeeded &&
+                  kitRes2Ratio.KitsPlaced > kitRes1Ratio.KitsPlaced &&
+                  kitRes2Ratio.Layout != null && kitRes2Ratio.Layout.Sheets.Count <= 2 &&
+                  kitRes2Ratio.ScaledParts[0].Quantity == kitRes2Ratio.KitsPlaced &&
+                  kitRes2Ratio.ScaledParts[1].Quantity == kitRes2Ratio.KitsPlaced * 2 &&
+                  kitRes2Ratio.ScaledParts[2].Quantity == kitRes2Ratio.KitsPlaced * 3 &&
+                  LayoutSafety.ValidateAll(kitRes2Ratio.Layout, out _),
+                $"KitSheetFill preserves 1:2:3 ratios across 2 sheets ({kitRes2Ratio.KitsPlaced} kits > 1-sheet {kitRes1Ratio.KitsPlaced})");
+
+            // Cross-sheet interleaving: 1 kit = 286,400 mm² (> 50% of 980x580=568,400 mm²) -> 1 sheet fits 1, 2 sheets fit 3 (> 2*1)
+            var interleaveOpts = new NestingOptions(1000, 600, 10, 10);
+            var interleaveKit = new[]
+            {
+                MakeRectKitPart("InterBig", 520, 320, 1),
+                MakeRectKitPart("InterSmall", 400, 300, 1)
+            };
+            var inter1 = KitSheetFillOptimizer.FillSheetsFast(interleaveKit, interleaveOpts, new KitSheetFillRequest(1, null));
+            var inter2 = KitSheetFillOptimizer.FillSheets(interleaveKit, interleaveOpts, new KitSheetFillRequest(2, null),
+                new IrregularNestingSettings(Trials: 4, RotationStepDegrees: 90, TimeLimitSeconds: 8));
+            Check(inter1.Succeeded && inter1.KitsPlaced == 1 && inter2.Succeeded && inter2.KitsPlaced == 3 &&
+                  inter2.Layout != null && inter2.Layout.Sheets.Count == 2 &&
+                  LayoutSafety.ValidateAll(inter2.Layout, out _),
+                "KitSheetFill packs 3 kits across 2 sheets when 1 sheet only fits 1 kit");
+
+            // Cap respected when MaxKits < capacity
+            var capRes = KitSheetFillOptimizer.FillSheets(equalKit, kitOpts1, new KitSheetFillRequest(2, 2),
+                new IrregularNestingSettings(Trials: 3, RotationStepDegrees: 90, TimeLimitSeconds: 6));
+            Check(capRes.Succeeded && capRes.KitsPlaced == 2 && capRes.Layout != null &&
+                  capRes.Layout.Sheets.Count <= 2 && LayoutSafety.ValidateAll(capRes.Layout, out _),
+                "KitSheetFill respects requested MaxKits cap when sheet capacity is higher");
+
+            // Cap exceeding capacity returns max that fits
+            var overCapRes = KitSheetFillOptimizer.FillSheets(equalKit, kitOpts1, new KitSheetFillRequest(1, 50),
+                new IrregularNestingSettings(Trials: 3, RotationStepDegrees: 90, TimeLimitSeconds: 6));
+            Check(overCapRes.Succeeded && overCapRes.KitsPlaced >= 2 && overCapRes.KitsPlaced < 50 &&
+                  overCapRes.Layout != null && overCapRes.Layout.Sheets.Count == 1 &&
+                  LayoutSafety.ValidateAll(overCapRes.Layout, out _),
+                $"KitSheetFill returns max fitting ({overCapRes.KitsPlaced}) when requested MaxKits=50 exceeds 1 sheet");
+
+            // Impossible 1 kit on 1 sheet
+            var tooBigKit = new[]
+            {
+                MakeRectKitPart("TooBigA", 900, 500, 1),
+                MakeRectKitPart("TooBigB", 900, 500, 1)
+            };
+            var failRes = KitSheetFillOptimizer.FillSheets(tooBigKit, kitOpts1, new KitSheetFillRequest(1, null),
+                new IrregularNestingSettings(Trials: 3, RotationStepDegrees: 90, TimeLimitSeconds: 5));
+            Check(!failRes.Succeeded && failRes.KitsPlaced == 0 && failRes.MinSheetsForOneKit >= 2,
+                $"KitSheetFill rejects impossible 1-sheet kit and reports MinSheetsForOneKit={failRes.MinSheetsForOneKit}");
+
+            // Irregular contour-in-hole kit: frame 450x450 with 300x300 hole + 220x220 inner part on 960x500 sheet
+            // Rectangular packers need >1 sheet for 2 kits; contour-aware nests inner square inside frame hole => 2 kits on 1 sheet!
+            var holeOpts = new NestingOptions(960, 500, 8, 10);
+            var holeKit = new[]
+            {
+                MakeFrameWithHolePart("HoleFrame", 450, 450, 300, 300),
+                MakeRectKitPart("HoleInner", 220, 220, 1)
+            };
+            var holeFast = KitSheetFillOptimizer.FillSheetsFast(holeKit, holeOpts, new KitSheetFillRequest(1, null));
+            var holeContour = KitSheetFillOptimizer.FillSheets(holeKit, holeOpts, new KitSheetFillRequest(1, null),
+                new IrregularNestingSettings(Trials: 4, RotationStepDegrees: 90, TimeLimitSeconds: 10));
+            Check(holeFast.Succeeded && holeFast.KitsPlaced == 1 &&
+                  holeContour.Succeeded && holeContour.KitsPlaced == 2 &&
+                  holeContour.Layout != null && holeContour.Layout.Sheets.Count == 1 &&
+                  LayoutSafety.ValidateAll(holeContour.Layout, out _),
+                $"KitSheetFill nests irregular hole-in-frame kit (contour={holeContour.KitsPlaced} vs fast={holeFast.KitsPlaced})");
+
+            // Multi-material kit: 2 materials cannot fit on 1 sheet, succeed on 2 sheets
+            var multiMatKit = new[]
+            {
+                MakeRectKitPart("MatSteel", 200, 150, 1, "Сталь", 2.0),
+                MakeRectKitPart("MatAlum", 200, 150, 1, "Алюминий", 3.0)
+            };
+            var multiMat1 = KitSheetFillOptimizer.FillSheets(multiMatKit, kitOpts1, new KitSheetFillRequest(1, null),
+                new IrregularNestingSettings(Trials: 3, RotationStepDegrees: 90, TimeLimitSeconds: 5));
+            var multiMat2 = KitSheetFillOptimizer.FillSheets(multiMatKit, kitOpts1, new KitSheetFillRequest(2, null),
+                new IrregularNestingSettings(Trials: 3, RotationStepDegrees: 90, TimeLimitSeconds: 6));
+            Check(!multiMat1.Succeeded && multiMat1.MinSheetsForOneKit == 2 &&
+                  multiMat2.Succeeded && multiMat2.KitsPlaced >= 2 &&
+                  multiMat2.Layout != null && multiMat2.Layout.Sheets.Count == 2 &&
+                  LayoutSafety.ValidateAll(multiMat2.Layout, out _),
+                $"KitSheetFill separates materials onto distinct sheets (1-sheet fails, 2-sheet fits {multiMat2.KitsPlaced} kits)");
+
+            // Angle & mirror invariants + LayoutSession.AdoptPartsAndLayout + .cnest roundtrip
+            bool orthoOk = kitRes1.Layout!.Sheets.SelectMany(s => s.Placements)
+                .All(p => new[] { 0.0, 90.0, 180.0, 270.0 }.Any(a => Math.Abs(PlacementGeometry.Normalize(p.RotationDegrees) - a) < 1e-6));
+            bool noMirrors = kitRes1.Layout.Sheets.SelectMany(s => s.Placements).All(p => !p.Mirrored);
+            Check(orthoOk && noMirrors, "KitSheetFill respects RotationStepDegrees=90 and AllowAutoMirror=false");
+
+            var kitSession = new LayoutSession();
+            var kitMaps = equalKit.Select(_ => new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase) { ["CUT"] = LayerOperation.Cut }).ToArray();
+            kitSession.LoadProject(equalKit, kitMaps, ShelfNesting.PlaceByMaterialAndThickness(equalKit, kitOpts1), "kit-init");
+            kitSession.AdoptPartsAndLayout(kitRes1.ScaledParts, kitRes1.Layout, "kit-fill", kitRes1.SummaryMessage);
+            string kitCnest = Path.Combine(dir, "kit-fill-roundtrip.cnest");
+            NestingProjectStore.Save(kitCnest, kitSession.Parts, kitSession.LayerMaps, kitSession.Layout!);
+            var kitLoaded = NestingProjectStore.Load(kitCnest);
+            Check(kitSession.ExpectedCount == kitRes1.ScaledParts.Sum(p => p.Quantity) &&
+                  kitLoaded.Layout.TotalCount == kitSession.ExpectedCount &&
+                  LayoutSafety.ValidateAll(kitLoaded.Layout, out _),
+                "LayoutSession.AdoptPartsAndLayout and .cnest Save/Load roundtrip preserve kit quantities and placements");
+        }
+    }
+
+    // MCP v2 Stage 1: LayoutExperiment sheet metadata/graphics copy, sheet transfer, atomic batch, AddSheet/RemoveEmptySheets, live IPC
+    {
+        var mcpWs = new LayoutWorkspace();
+        var mcpPartA = Polygon("McpA", new[] { (0d,0d), (120d,0d), (120d,80d), (0d,80d) });
+        var mcpPartB = Polygon("McpB", new[] { (0d,0d), (100d,0d), (100d,60d), (0d,60d) }) with { AllowAutoMirror = false };
+        var mcpOpts = new NestingOptions(1000, 500, 5, 10);
+        var mcpLayout = new NestingResult { Options = mcpOpts };
+        var mcpSheet0 = new NestingSheet { Index = 0, Material = "Ст3", ThicknessMm = 3.0 };
+        var mcpPlA = new NestingPlacement(mcpPartA, 1, 10, 10, 0, 0, false);
+        var mcpPlB = new NestingPlacement(mcpPartB, 1, 200, 10, 0, 0, false);
+        mcpSheet0.Placements.AddRange(new[] { mcpPlA, mcpPlB });
+        mcpSheet0.Graphics.Add(new SheetGraphicItem(Guid.NewGuid(), "ENGRAVE", GraphicShapeKind.Line, 10, 10, 50, 10));
+        mcpLayout.Sheets.Add(mcpSheet0);
+        var mcpMaps = new[]
+        {
+            new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase) { ["CUT"] = LayerOperation.Cut },
+            new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase) { ["CUT"] = LayerOperation.Cut }
+        };
+        mcpWs.Session.LoadProject(new[] { mcpPartA, mcpPartB }, mcpMaps, mcpLayout, "mcp-stage1-init");
+
+        var exp1 = mcpWs.CreateExperiment();
+        Check(exp1.Layout.Sheets[0].Material == "Ст3" &&
+              Math.Abs(exp1.Layout.Sheets[0].ThicknessMm - 3.0) < 1e-9 &&
+              exp1.Layout.Sheets[0].Graphics.Count == 1,
+            "LayoutExperiment.Create preserves sheet material, thickness and graphics");
+
+        var moveSheetRes = exp1.SetPlacement(mcpPlB.Id, 25, 25, 90, false, sheetIndex: 1);
+        Check(moveSheetRes.Ok &&
+              exp1.Layout.Sheets.Count == 2 &&
+              exp1.Layout.Sheets[0].Placements.Count == 1 &&
+              exp1.Layout.Sheets[1].Placements.Count == 1 &&
+              exp1.Layout.Sheets[1].Placements[0].SheetIndex == 1 &&
+              Math.Abs(exp1.Layout.Sheets[1].Placements[0].OriginX - 25) < 1e-9,
+            "LayoutExperiment.SetPlacement moves placement to auto-created target sheetIndex");
+
+        var batchFail = exp1.BatchSetPlacements(new[]
+        {
+            new ExperimentPlacementUpdate(mcpPlA.Id, 300, 100, 0, false, 0),
+            new ExperimentPlacementUpdate(mcpPlB.Id, 40, 40, 0, true, 1) // forbidden mirror
+        });
+        Check(!batchFail.Ok &&
+              Math.Abs(exp1.Layout.Sheets[0].Placements[0].OriginX - 10) < 1e-9 &&
+              Math.Abs(exp1.Layout.Sheets[1].Placements[0].OriginX - 25) < 1e-9,
+            "LayoutExperiment.BatchSetPlacements rolls back atomically on error");
+
+        var batchOk = exp1.BatchSetPlacements(new[]
+        {
+            new ExperimentPlacementUpdate(mcpPlA.Id, 50, 50, 0, false, 0),
+            new ExperimentPlacementUpdate(mcpPlB.Id, 220, 50, 0, false, 0)
+        });
+        Check(batchOk.Ok &&
+              exp1.Layout.Sheets[0].Placements.Count == 2 &&
+              exp1.Layout.Sheets[1].Placements.Count == 0,
+            "LayoutExperiment.BatchSetPlacements moves multiple placements across sheets");
+
+        int addedIdx = exp1.AddSheet("АМг6", 2.0);
+        int removedCount = exp1.RemoveEmptySheets();
+        Check(addedIdx == 2 && removedCount == 2 &&
+              exp1.Layout.Sheets.Count == 1 &&
+              exp1.Layout.Sheets[0].Index == 0 &&
+              exp1.Layout.Sheets[0].Placements.All(p => p.SheetIndex == 0),
+            "LayoutExperiment.AddSheet and RemoveEmptySheets compact and reindex sheets");
+
+        // Live NestingIpcServer + NestingIpcClient + NestingRouter roundtrip
+        string testPipe = "Consysto.Nesting.Smoke." + Guid.NewGuid().ToString("N");
+        var ipcRouter = new NestingRouter(mcpWs, "Consysto Nesting Smoke", "0.5.11");
+        await using var ipcServer = new NestingIpcServer((op, argsJson) => Task.FromResult(ipcRouter.Execute(op, argsJson)), testPipe);
+        Check(ipcServer.TryStart(out var ipcErr), "NestingIpcServer starts on test pipe: " + ipcErr);
+        var ipcClient = new NestingIpcClient(testPipe);
+
+        var createDoc = JsonDocument.Parse(ipcClient.CallRawAsync(NestingOperations.ExperimentCreate).GetAwaiter().GetResult());
+        string ipcExpId = createDoc.RootElement.GetProperty("id").GetString()!;
+        var addSheetDoc = JsonDocument.Parse(ipcClient.CallRawAsync(NestingOperations.ExperimentAddSheet, new { experimentId = ipcExpId }).GetAwaiter().GetResult());
+        int newSheetIdx = addSheetDoc.RootElement.GetProperty("sheetIndex").GetInt32();
+        Check(newSheetIdx == 1, "IPC experiment-add-sheet returns sheetIndex=1");
+
+        var batchDoc = JsonDocument.Parse(ipcClient.CallRawAsync(NestingOperations.ExperimentBatchSet, new
+        {
+            experimentId = ipcExpId,
+            placements = new object[]
+            {
+                new { placementId = mcpPlA.Id.ToString("N"), x = 40.0, y = 40.0, angle = 0.0, mirrored = false, sheetIndex = 0 },
+                new { placementId = mcpPlB.Id.ToString("N"), x = 30.0, y = 30.0, angle = 90.0, mirrored = false, sheetIndex = 1 }
+            }
+        }).GetAwaiter().GetResult());
+        Check(batchDoc.RootElement.GetProperty("sheets").GetInt32() == 2 &&
+              batchDoc.RootElement.GetProperty("valid").GetBoolean(),
+            "IPC experiment-batch-set validates multi-sheet transfer");
+
+        var proposeDoc = JsonDocument.Parse(ipcClient.CallRawAsync(NestingOperations.ExperimentPropose, new
+        {
+            experimentId = ipcExpId,
+            expectedRevision = mcpWs.Session.RevisionId,
+            note = "Smoke batch proposal"
+        }).GetAwaiter().GetResult());
+        Check(proposeDoc.RootElement.GetProperty("status").GetString() == "pending-operator-confirmation" &&
+              mcpWs.Pending != null &&
+              LayoutWorkspace.ChangedIds(mcpWs.Session.Layout, mcpWs.Pending.Layout).Length == 2,
+            "IPC experiment-propose creates pending proposal with 2 changed placements");
+
+        var applyOutcome = mcpWs.ApplyPending();
+        Check(applyOutcome.Ok &&
+              mcpWs.Session.Layout!.Sheets.Count == 2 &&
+              mcpWs.Session.Layout.Sheets[1].Placements.Count == 1,
+            "ApplyPending applies multi-sheet batch proposal");
+
+        ipcServer.StopAsync().GetAwaiter().GetResult();
+    }
+
+    // MCP v2 Stage 2: LayoutSession part mutations, HeadlessHostBridge, NestingRouter v2, import/optimize/kit_fill/save/open & concurrent cancel
+    {
+        static void WriteRectDxf(string filePath, double w, double h)
+        {
+            var lines = new List<string>
+            {
+                "0","SECTION","2","HEADER","9","$INSUNITS","70","4","0","ENDSEC",
+                "0","SECTION","2","ENTITIES",
+                "0","LINE","8","CUT","10","0","20","0","11",w.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),"21","0",
+                "0","LINE","8","CUT","10",w.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),"20","0","11",w.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),"21",h.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+                "0","LINE","8","CUT","10",w.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),"20",h.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),"11","0","21",h.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+                "0","LINE","8","CUT","10","0","20",h.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),"11","0","21","0",
+                "0","ENDSEC","0","EOF"
+            };
+            File.WriteAllText(filePath, string.Join("\r\n", lines) + "\r\n");
+        }
+
+        // License gate check: status works without license, mutations refuse
+        var lockedWs = new LayoutWorkspace();
+        var lockedRouter = new NestingRouter(lockedWs, "Consysto Nesting Smoke", "0.5.11", () => "Лицензия не активна");
+        var lockedStatus = JsonDocument.Parse(JsonSerializer.Serialize(
+            lockedRouter.Execute(NestingOperations.Status, null), NestingProtocol.Json));
+        Check(!lockedStatus.RootElement.GetProperty("licenseUnlocked").GetBoolean() &&
+              lockedStatus.RootElement.GetProperty("mode").GetString() == "headless",
+            "MCP status works even when license is not active");
+        bool lockedRefused = false;
+        try { lockedRouter.Execute(NestingOperations.RunNesting, null); }
+        catch (NestingIpcException) { lockedRefused = true; }
+        Check(lockedRefused, "MCP run-nesting refuses when license gate fails");
+
+        // Full headless workflow
+        var ws2 = new LayoutWorkspace();
+        var bridge2 = new HeadlessHostBridge(ws2, new NestingSessionOptions());
+        var router2 = new NestingRouter(ws2, bridge2, "Consysto Nesting Smoke", "0.5.11");
+
+        string importDir = Path.Combine(dir, "mcp-import");
+        Directory.CreateDirectory(importDir);
+        string dxf1 = Path.Combine(importDir, "2мм_Ст3_2шт_TestBracket.dxf");
+        string dxf2 = Path.Combine(importDir, "2мм_Ст3_1шт_TestPlate.dxf");
+        WriteRectDxf(dxf1, 120, 80);
+        WriteRectDxf(dxf2, 100, 60);
+
+        var impRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.ExecuteAsync(NestingOperations.ImportParts, JsonSerializer.SerializeToElement(new
+            {
+                paths = new[] { importDir },
+                parseFileNames = true,
+                defaultMaterial = "Ст3",
+                defaultThicknessMm = 2.0
+            }, NestingProtocol.Json)).GetAwaiter().GetResult(), NestingProtocol.Json));
+        Check(impRes.RootElement.GetProperty("added").GetInt32() == 2 &&
+              ws2.Session.Parts.Count == 2 &&
+              ws2.Session.ExpectedCount == 3,
+            "MCP import-parts imports folder DXF with filename metadata parsing (2 parts, 3 pcs)");
+
+        var sheetOptRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.Execute(NestingOperations.SetSheetOptions, JsonSerializer.SerializeToElement(new
+            {
+                widthMm = 1500.0,
+                heightMm = 1000.0,
+                gapMm = 5.0,
+                marginMm = 10.0,
+                reserveRightMm = 150.0,
+                rotationStepDeg = 45
+            }, NestingProtocol.Json)), NestingProtocol.Json));
+        Check(sheetOptRes.RootElement.GetProperty("options").GetProperty("reserveRightMm").GetDouble() == 150.0 &&
+              sheetOptRes.RootElement.GetProperty("options").GetProperty("rotationStepDegrees").GetInt32() == 45,
+            "MCP set-sheet-options updates sheet size, reserveRightMm, and rotationStepDeg");
+
+        var updRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.Execute(NestingOperations.UpdatePart, JsonSerializer.SerializeToElement(new
+            {
+                partIndex = 1,
+                allowAutoMirror = true,
+                bendCount = 2
+            }, NestingProtocol.Json)), NestingProtocol.Json));
+        Check(updRes.RootElement.GetProperty("changedParts").GetInt32() == 1 &&
+              ws2.Session.Parts[1].AllowAutoMirror &&
+              ws2.Session.Parts[1].BendCount == 2,
+            "MCP update-part updates metadata and bendCount");
+
+        var fastRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.ExecuteAsync(NestingOperations.RunNesting, JsonSerializer.SerializeToElement(new
+            {
+                mode = "fast"
+            }, NestingProtocol.Json)).GetAwaiter().GetResult(), NestingProtocol.Json));
+        Check(fastRes.RootElement.GetProperty("applied").GetBoolean() &&
+              ws2.Session.Layout != null &&
+              ws2.Session.Layout.TotalCount == 3 &&
+              LayoutSafety.ValidateAll(ws2.Session.Layout, out _),
+            "MCP run-nesting mode=fast places all parts safely");
+
+        var optRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.ExecuteAsync(NestingOperations.RunNesting, JsonSerializer.SerializeToElement(new
+            {
+                mode = "optimize",
+                budgetSeconds = 3
+            }, NestingProtocol.Json)).GetAwaiter().GetResult(), NestingProtocol.Json));
+        double optMaxX = ws2.Session.Layout!.Sheets.SelectMany(s => s.Placements)
+            .Max(p => PlacementGeometry.PlacedCutBounds(p).MaxX);
+        Check(optRes.RootElement.GetProperty("applied").GetBoolean() &&
+              optMaxX <= 1350.0 + 0.1 &&
+              LayoutSafety.ValidateAll(ws2.Session.Layout, out _),
+            $"MCP run-nesting mode=optimize respects ReserveRightMm=150 (maxX={optMaxX:0.##})");
+
+        var kitRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.ExecuteAsync(NestingOperations.RunNesting, JsonSerializer.SerializeToElement(new
+            {
+                mode = "kit_fill",
+                budgetSeconds = 4,
+                targetSheets = 1,
+                maxKits = 3
+            }, NestingProtocol.Json)).GetAwaiter().GetResult(), NestingProtocol.Json));
+        Check(kitRes.RootElement.GetProperty("ok").GetBoolean() &&
+              kitRes.RootElement.GetProperty("kitsPlaced").GetInt32() == 3 &&
+              ws2.Session.ExpectedCount == 9 &&
+              LayoutSafety.ValidateAll(ws2.Session.Layout!, out _),
+            $"MCP run-nesting mode=kit_fill scales kits to 3 and packs onto 1 sheet ({kitRes.RootElement.GetRawText()})");
+
+        var resetKitRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.Execute(NestingOperations.ResetKitQuantities, null), NestingProtocol.Json));
+        Check(resetKitRes.RootElement.GetProperty("reset").GetBoolean() &&
+              ws2.Session.ExpectedCount == 3,
+            "MCP reset-kit-quantities restores 1 kit quantities");
+
+        var kitRes2 = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.ExecuteAsync(NestingOperations.RunNesting, JsonSerializer.SerializeToElement(new
+            {
+                mode = "kit_fill",
+                budgetSeconds = 4,
+                targetSheets = 1,
+                maxKits = 3
+            }, NestingProtocol.Json)).GetAwaiter().GetResult(), NestingProtocol.Json));
+        Check(kitRes2.RootElement.GetProperty("ok").GetBoolean() &&
+              kitRes2.RootElement.GetProperty("kitsPlaced").GetInt32() == 3,
+            "MCP run-nesting mode=kit_fill repeats cleanly after reset");
+
+        string savePath = Path.Combine(dir, "mcp-stage2.cnest");
+        router2.Execute(NestingOperations.SaveProject, JsonSerializer.SerializeToElement(new { path = savePath }, NestingProtocol.Json));
+        bool overwriteRefused = false;
+        try
+        {
+            router2.Execute(NestingOperations.SaveProject, JsonSerializer.SerializeToElement(new { path = savePath, overwrite = false }, NestingProtocol.Json));
+        }
+        catch (NestingIpcException) { overwriteRefused = true; }
+        Check(overwriteRefused, "MCP save-project refuses overwriting without overwrite=true");
+
+        router2.Execute(NestingOperations.SaveProject, JsonSerializer.SerializeToElement(new { path = savePath, overwrite = true }, NestingProtocol.Json));
+        router2.Execute(NestingOperations.RemoveParts, JsonSerializer.SerializeToElement(new { clearAll = true }, NestingProtocol.Json));
+        Check(ws2.Session.Parts.Count == 0 && ws2.Session.Layout == null, "MCP remove-parts clearAll=true clears session");
+
+        var openRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.Execute(NestingOperations.OpenProject, JsonSerializer.SerializeToElement(new { path = savePath }, NestingProtocol.Json)), NestingProtocol.Json));
+        Check(openRes.RootElement.GetProperty("ok").GetBoolean() &&
+              ws2.Session.Parts.Count == 2 &&
+              ws2.Session.TotalCount == 9,
+            "MCP open-project restores saved .cnest project");
+
+        // MCP v2 Stage 3: SheetSvgRenderer, render-sheet (svg), production-report, calculate-cost, export-files, estimate-folder-quote
+        var directSvg = SheetSvgRenderer.Render(ws2.Session.Layout!, 0, ws2.Session.Parts);
+        Check(directSvg.Svg.Contains("<svg", StringComparison.Ordinal) &&
+              directSvg.Svg.Contains("<path", StringComparison.Ordinal) &&
+              directSvg.PlacementCount == 9 &&
+              directSvg.RemnantCount >= 1,
+            "SheetSvgRenderer renders valid SVG with placements and remnants");
+
+        string svgOutPath = Path.Combine(dir, "sheet-render.svg");
+        var renderSvgRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.Execute(NestingOperations.RenderSheet, JsonSerializer.SerializeToElement(new
+            {
+                sheetIndex = 0,
+                format = "svg",
+                source = "live",
+                widthPx = 1000,
+                outputPath = svgOutPath
+            }, NestingProtocol.Json)), NestingProtocol.Json));
+        Check(renderSvgRes.RootElement.GetProperty("ok").GetBoolean() &&
+              File.Exists(svgOutPath) &&
+              new FileInfo(svgOutPath).Length > 200,
+            "MCP render-sheet format=svg writes valid SVG file");
+
+        bool svgOverwriteBlocked = false;
+        try
+        {
+            router2.Execute(NestingOperations.RenderSheet, JsonSerializer.SerializeToElement(new
+            {
+                sheetIndex = 0,
+                format = "svg",
+                outputPath = svgOutPath,
+                overwrite = false
+            }, NestingProtocol.Json));
+        }
+        catch (NestingIpcException) { svgOverwriteBlocked = true; }
+        Check(svgOverwriteBlocked, "MCP render-sheet refuses overwriting outputPath without overwrite=true");
+
+        var prodRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.Execute(NestingOperations.ProductionReport, null), NestingProtocol.Json));
+        var prodRep = prodRes.RootElement.GetProperty("report");
+        Check(prodRes.RootElement.GetProperty("ok").GetBoolean() &&
+              prodRep.GetProperty("sheetCount").GetInt32() == 1 &&
+              prodRep.GetProperty("partMassKg").GetDouble() > 0 &&
+              prodRep.GetProperty("cutLengthMm").GetDouble() > 0,
+            "MCP production-report returns valid masses and cut lengths");
+
+        var costRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.Execute(NestingOperations.CalculateCost, JsonSerializer.SerializeToElement(new
+            {
+                markupPercent = 20.0,
+                vatPercent = 20.0,
+                customRates = new object[]
+                {
+                    new { material = "*", thicknessMm = 2.0, cutPricePerMeter = 100.0, piercePrice = 10.0, metalPricePerKg = 150.0 }
+                }
+            }, NestingProtocol.Json)), NestingProtocol.Json));
+        var mcpCostRep = costRes.RootElement.GetProperty("cost");
+        Check(costRes.RootElement.GetProperty("ok").GetBoolean() &&
+              mcpCostRep.GetProperty("totalCost").GetDouble() > 0,
+            "MCP calculate-cost computes non-zero totalCost with custom rates");
+
+        string exportDir = Path.Combine(dir, "mcp-export");
+        foreach (string fmt in new[] { "dxf", "lxds", "nsp", "xlsx_production", "xlsx_cost", "xlsx_numbering", "svg" })
+        {
+            var expOut = JsonDocument.Parse(JsonSerializer.Serialize(
+                router2.ExecuteAsync(NestingOperations.ExportFiles, JsonSerializer.SerializeToElement(new
+                {
+                    format = fmt,
+                    outputDir = exportDir,
+                    fileNamePrefix = "stage3"
+                }, NestingProtocol.Json)).GetAwaiter().GetResult(), NestingProtocol.Json));
+            var filesArr = expOut.RootElement.GetProperty("files");
+            Check(expOut.RootElement.GetProperty("ok").GetBoolean() &&
+                  filesArr.GetArrayLength() >= 1 &&
+                  filesArr[0].GetProperty("sizeBytes").GetInt64() > 0,
+                $"MCP export-files format={fmt} writes non-empty output");
+        }
+
+        bool expOverwriteBlocked = false;
+        try
+        {
+            router2.ExecuteAsync(NestingOperations.ExportFiles, JsonSerializer.SerializeToElement(new
+            {
+                format = "dxf",
+                outputDir = exportDir,
+                fileNamePrefix = "stage3",
+                overwrite = false
+            }, NestingProtocol.Json)).GetAwaiter().GetResult();
+        }
+        catch (NestingIpcException) { expOverwriteBlocked = true; }
+        Check(expOverwriteBlocked, "MCP export-files refuses overwriting without overwrite=true");
+
+        // Isolated quote folder test (2 distinct material x thickness groups)
+        string quoteInDir = Path.Combine(dir, "quote-in");
+        string quoteOutDir = Path.Combine(dir, "quote-out");
+        Directory.CreateDirectory(quoteInDir);
+        WriteRectDxf(Path.Combine(quoteInDir, "2мм_Ст3_2шт_QuoteA.dxf"), 120, 80);
+        WriteRectDxf(Path.Combine(quoteInDir, "4мм_АМг6_1шт_QuoteB.dxf"), 150, 100);
+        string revBeforeQuote = ws2.Session.RevisionId;
+        var quoteRes = JsonDocument.Parse(JsonSerializer.Serialize(
+            router2.ExecuteAsync(NestingOperations.EstimateFolderQuote, JsonSerializer.SerializeToElement(new
+            {
+                folderPath = quoteInDir,
+                budgetSeconds = 3,
+                exportDir = quoteOutDir
+            }, NestingProtocol.Json)).GetAwaiter().GetResult(), NestingProtocol.Json));
+        Check(quoteRes.RootElement.GetProperty("ok").GetBoolean() &&
+              quoteRes.RootElement.GetProperty("groups").GetArrayLength() == 2 &&
+              quoteRes.RootElement.GetProperty("exportedFiles").GetArrayLength() >= 4 &&
+              ws2.Session.RevisionId == revBeforeQuote,
+            "MCP estimate-folder-quote groups 2 materials, exports quote files, and leaves active session untouched");
+
+        // Concurrent IPC server test: status + cancel-nesting while run-nesting is active
+        string concPipe = "Consysto.Nesting.Smoke.Conc." + Guid.NewGuid().ToString("N");
+        await using var concServer = new NestingIpcServer((op, a) => router2.ExecuteAsync(op, a), concPipe);
+        Check(concServer.TryStart(out var concErr), "Concurrent NestingIpcServer starts: " + concErr);
+        var concClient1 = new NestingIpcClient(concPipe);
+        var concClient2 = new NestingIpcClient(concPipe);
+
+        var longTask = concClient1.CallRawAsync(NestingOperations.RunNesting, new { mode = "optimize", budgetSeconds = 12 });
+        bool sawBusy = false;
+        for (int attempt = 0; attempt < 30; attempt++)
+        {
+            await Task.Delay(50);
+            var stDoc = JsonDocument.Parse(await concClient2.CallRawAsync(NestingOperations.Status));
+            if (stDoc.RootElement.GetProperty("busy").GetBoolean())
+            {
+                sawBusy = true;
+                var cancelDoc = JsonDocument.Parse(await concClient2.CallRawAsync(NestingOperations.CancelNesting));
+                Check(cancelDoc.RootElement.GetProperty("cancelled").GetBoolean(),
+                    "Concurrent cancel-nesting cancels active run-nesting");
+                break;
+            }
+            if (longTask.IsCompleted) break;
+        }
+        try { await longTask; } catch (NestingIpcException) { /* Cancelled */ }
+        Check(sawBusy || longTask.IsCompleted, "Concurrent IPC status observed busy or fast completion without deadlock");
+        await concServer.StopAsync();
     }
 
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");

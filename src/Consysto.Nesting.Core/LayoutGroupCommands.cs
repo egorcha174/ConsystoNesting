@@ -131,57 +131,57 @@ public static class LayoutGroupCommands
         },out reason,out previous,allowDraft);
     }
 
-    /// <summary>Rotates all sheets, placements, sheet graphics and custom microjoints by 90°
-    /// in-place and swaps sheet width/height accordingly.</summary>
-    public static void RotateAllSheets90(NestingResult result,bool clockwise=true)
+    /// <summary>Rotates a single sheet, its placements, sheet graphics and custom microjoints by 90°
+    /// in-place and swaps its per-sheet width/height if it carries custom Options.</summary>
+    public static void RotateSheet90(NestingResult result,NestingSheet sheet,bool clockwise=true)
     {
         ArgumentNullException.ThrowIfNull(result);
-        double oldW=result.Options.SheetWidthMm;
-        double oldH=result.Options.SheetHeightMm;
+        ArgumentNullException.ThrowIfNull(sheet);
+        var so=result.OptionsFor(sheet);
+        double oldW=so.SheetWidthMm;
+        double oldH=so.SheetHeightMm;
         (double X,double Y) MapPt(double x,double y)=>clockwise?(y,oldW-x):(oldH-y,x);
         double deltaDeg=clockwise?-90.0:90.0;
 
-        result.Options=result.Options with {SheetWidthMm=oldH,SheetHeightMm=oldW};
-
-        foreach(var sheet in result.Sheets)
+        for(int i=0;i<sheet.Placements.Count;i++)
         {
-            for(int i=0;i<sheet.Placements.Count;i++)
+            var p=sheet.Placements[i];
+            var b=PlacementGeometry.PlacedCutBounds(p);
+            double newOriginX=clockwise?b.MinY:oldH-b.MaxY;
+            double newOriginY=clockwise?oldW-b.MaxX:b.MinX;
+            double newRot=PlacementGeometry.Normalize(p.RotationDegrees+deltaDeg);
+            PlacementCamSettings? newCam=p.Cam;
+            if(p.Cam?.CustomMicrojoints is {Count:>0} mjs)
             {
-                var p=sheet.Placements[i];
-                var b=PlacementGeometry.PlacedCutBounds(p);
-                double newOriginX=clockwise?b.MinY:oldH-b.MaxY;
-                double newOriginY=clockwise?oldW-b.MaxX:b.MinX;
-                double newRot=PlacementGeometry.Normalize(p.RotationDegrees+deltaDeg);
-                PlacementCamSettings? newCam=p.Cam;
-                if(p.Cam?.CustomMicrojoints is {Count:>0} mjs)
+                var rotatedMjs=new List<CustomMicrojoint>(mjs.Count);
+                foreach(var mj in mjs)
                 {
-                    var rotatedMjs=new List<CustomMicrojoint>(mjs.Count);
-                    foreach(var mj in mjs)
-                    {
-                        var (mx,my)=MapPt(mj.WorldX,mj.WorldY);
-                        rotatedMjs.Add(mj with {WorldX=mx,WorldY=my});
-                    }
-                    newCam=p.Cam with {CustomMicrojoints=rotatedMjs};
+                    var (mx,my)=MapPt(mj.WorldX,mj.WorldY);
+                    rotatedMjs.Add(mj with {WorldX=mx,WorldY=my});
                 }
-                sheet.Placements[i]=p with {OriginX=newOriginX,OriginY=newOriginY,RotationDegrees=newRot,Cam=newCam};
+                newCam=p.Cam with {CustomMicrojoints=rotatedMjs};
             }
-
-            for(int i=0;i<sheet.Graphics.Count;i++)
-            {
-                var g=sheet.Graphics[i];
-                sheet.Graphics[i]=g.Kind switch
-                {
-                    GraphicShapeKind.Line=>RotateLine(g),
-                    GraphicShapeKind.Circle=>RotateCenter(g),
-                    GraphicShapeKind.Arc=>RotateCenter(g) with {Y2=PlacementGeometry.Normalize(g.Y2+deltaDeg)},
-                    GraphicShapeKind.Text=>RotateCenter(g) with {Y2=PlacementGeometry.Normalize(g.Y2+deltaDeg)},
-                    GraphicShapeKind.Rectangle=>clockwise
-                        ?g with {X1=g.Y1,Y1=oldW-(g.X1+g.X2),X2=g.Y2,Y2=g.X2}
-                        :g with {X1=oldH-(g.Y1+g.Y2),Y1=g.X1,X2=g.Y2,Y2=g.X2},
-                    _=>g
-                };
-            }
+            sheet.Placements[i]=p with {OriginX=newOriginX,OriginY=newOriginY,RotationDegrees=newRot,Cam=newCam};
         }
+
+        for(int i=0;i<sheet.Graphics.Count;i++)
+        {
+            var g=sheet.Graphics[i];
+            sheet.Graphics[i]=g.Kind switch
+            {
+                GraphicShapeKind.Line=>RotateLine(g),
+                GraphicShapeKind.Circle=>RotateCenter(g),
+                GraphicShapeKind.Arc=>RotateCenter(g) with {Y2=PlacementGeometry.Normalize(g.Y2+deltaDeg)},
+                GraphicShapeKind.Text=>RotateCenter(g) with {Y2=PlacementGeometry.Normalize(g.Y2+deltaDeg)},
+                GraphicShapeKind.Rectangle=>clockwise
+                    ?g with {X1=g.Y1,Y1=oldW-(g.X1+g.X2),X2=g.Y2,Y2=g.X2}
+                    :g with {X1=oldH-(g.Y1+g.Y2),Y1=g.X1,X2=g.Y2,Y2=g.X2},
+                _=>g
+            };
+        }
+
+        if(sheet.Options!=null)
+            sheet.Options=so with {SheetWidthMm=oldH,SheetHeightMm=oldW};
 
         SheetGraphicItem RotateLine(SheetGraphicItem g)
         {
@@ -195,6 +195,17 @@ public static class LayoutGroupCommands
             var (cx,cy)=MapPt(g.X1,g.Y1);
             return g with {X1=cx,Y1=cy};
         }
+    }
+
+    /// <summary>Rotates all sheets, placements, sheet graphics and custom microjoints by 90°
+    /// in-place and swaps sheet width/height accordingly.</summary>
+    public static void RotateAllSheets90(NestingResult result,bool clockwise=true)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        var swappedDefault=result.Options with {SheetWidthMm=result.Options.SheetHeightMm,SheetHeightMm=result.Options.SheetWidthMm};
+        foreach(var sheet in result.Sheets)
+            RotateSheet90(result,sheet,clockwise);
+        result.Options=swappedDefault;
     }
 
     public static bool Distribute(NestingResult result,int sheetIndex,IEnumerable<int> indices,

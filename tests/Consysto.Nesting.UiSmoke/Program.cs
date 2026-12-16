@@ -2,6 +2,8 @@ using System.Collections;
 using System.Reflection;
 using System.Windows.Forms;
 using Consysto.Nesting.Core;
+using Consysto.Nesting.Ipc;
+using System.Text.Json;
 
 internal static class Program
 {
@@ -16,6 +18,20 @@ var desktop=Assembly.Load("Consysto.Nesting.Desktop");
 var type=desktop.GetType("Consysto.Nesting.Desktop.MainForm",true)!;
 Environment.SetEnvironmentVariable("CONSYSTO_NO_CLOSE_PROMPT", "1");
 var form=(Form)Activator.CreateInstance(type)!;
+var earlySettings = type.GetField("uiSettings", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+var savedUserNestMode = earlySettings.GetType().GetProperty("NestMode")!.GetValue(earlySettings)!;
+var savedUserTargetSheets = earlySettings.GetType().GetProperty("TargetSheetCount")!.GetValue(earlySettings)!;
+var savedUserMaxKits = earlySettings.GetType().GetProperty("MaxKitCount")!.GetValue(earlySettings)!;
+var savedMcpEnabled = earlySettings.GetType().GetProperty("McpEnabled")!.GetValue(earlySettings)!;
+var savedMcpDirect = earlySettings.GetType().GetProperty("McpAllowDirectControl")!.GetValue(earlySettings)!;
+var savedLaserPower = earlySettings.GetType().GetProperty("LaserPowerKw")!.GetValue(earlySettings)!;
+var savedAssistGas = earlySettings.GetType().GetProperty("LaserAssistGas")!.GetValue(earlySettings)!;
+var savedPricingMode = earlySettings.GetType().GetProperty("CostPricingMode")!.GetValue(earlySettings)!;
+var savedMachineHour = earlySettings.GetType().GetProperty("CostMachineHourRate")!.GetValue(earlySettings)!;
+var savedRightWidth = earlySettings.GetType().GetProperty("RightPanelWidthPx")!.GetValue(earlySettings)!;
+var savedDefaultMaterial = earlySettings.GetType().GetProperty("DefaultMaterial")!.GetValue(earlySettings)!;
+var savedAutoGapMargin = earlySettings.GetType().GetProperty("AutoGapMarginByThickness")!.GetValue(earlySettings)!;
+earlySettings.GetType().GetProperty("NestMode")!.SetValue(earlySettings, "standard");
 var hasUnsaved=type.GetMethod("HasUnsavedChanges",BindingFlags.NonPublic|BindingFlags.Instance)!;
 if((bool)hasUnsaved.Invoke(form,null)!)throw new Exception("Fresh form should have no unsaved changes.");
 var import=type.GetMethod("ImportFiles",BindingFlags.NonPublic|BindingFlags.Instance)!;
@@ -34,7 +50,7 @@ static T? Find<T>(Control c) where T:Control
 timer.Tick+=(_,_)=>
 {
     if(finished){timer.Stop();return;}
-    if(DateTime.UtcNow-start>TimeSpan.FromSeconds(12))
+    if(DateTime.UtcNow-start>TimeSpan.FromSeconds(20))
     {
         error="UI test timed out";
         foreach(Form w in Application.OpenForms.Cast<Form>().ToArray())if(w!=form)w.Close();
@@ -485,7 +501,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         Console.WriteLine("PASS: Stop during nesting preserves and adopts best found layout");
 
         // Verify WebView2 Caramel HTML injection, state builder, world bridge, and live WebView2 readiness
-        var loadHtml = (string)type.GetMethod("LoadWorkspaceHtml", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, null)!;
+        var loadHtml = (string)type.GetMethod("LoadWorkspaceHtml", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, new object[] { false })!;
         if (loadHtml.Contains("<!--CARAMEL-->") || loadHtml.Contains("<!--APP_CSS-->") || loadHtml.Contains("<!--APP_JS-->") ||
             !loadHtml.Contains("--cu-accent") || !loadHtml.Contains("sheetCanvas") || !loadHtml.Contains("paletteSwitcher") ||
             !loadHtml.Contains("chkEngraveEnabled") || !loadHtml.Contains("exportTable") || !loadHtml.Contains("exportProductionReport"))
@@ -709,11 +725,11 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             throw new Exception("Parametric part mode did not add the requested named part with quantity and dimensions");
         Console.WriteLine("PASS: parametric shape dialog adds a named part with quantity to the nesting list");
 
-        // Verify square ribbon buttons, tooltip & snap bar, drag-from-parts-list, and CAD Trim/Extend/Scale/Branching
-        var uiDesignCheck = await EvalWeb("(() => { const sq=document.querySelector('#ribPaneDraw .cn-rib-sq'); const r=sq.getBoundingClientRect(); const snap=document.getElementById('snapToggleBar'); return Math.abs(r.width-40)<2 && Math.abs(r.height-40)<2 && !!sq.dataset.tipTitle && !!snap; })()");
+        // Verify duotone ribbon buttons, tooltip & snap bar, drag-from-parts-list, and CAD Trim/Extend/Scale/Branching
+        var uiDesignCheck = await EvalWeb("(() => { const rb=document.querySelector('#ribPaneDraw .cn-rb-lg'); const r=rb.getBoundingClientRect(); const snap=document.getElementById('snapToggleBar'); return r.width>=52 && r.height>=52 && !!rb.dataset.tipTitle && !!snap; })()");
         if (!string.Equals(uiDesignCheck, "true", StringComparison.OrdinalIgnoreCase))
-            throw new Exception("Ribbon buttons are not 40x40 square SVG tiles or missing tooltip/snap bar: " + uiDesignCheck);
-        Console.WriteLine("PASS: ribbon uses 40x40 square SVG icon buttons with tooltips and snap controls");
+            throw new Exception("Ribbon buttons are not duotone .cn-rb-lg tiles or missing tooltip/snap bar: " + uiDesignCheck);
+        Console.WriteLine("PASS: ribbon uses duotone .cn-rb-lg buttons with tooltips and snap controls");
 
         type.GetMethod("EnsureEditableLayout", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
         int parametricPartIndex = ((IEnumerable)parts.GetValue(form)!).Cast<PartDefinition>().ToList().IndexOf(parametricPart);
@@ -1203,12 +1219,281 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
                 !mirAllOff.Contains("\"errs\":[]", StringComparison.Ordinal))
                 throw new Exception("chkMirrorAll OFF did not disable AllowAutoMirror for all parts: " + mirAllOff);
             Console.WriteLine("PASS: chkMirrorAll toggles all parts ON/OFF and tracks indeterminate state cleanly");
+
+            // Verify Kit Fill ("На листы") UI controls, optimization, and Restore 1 kit without altering user's saved ui-settings.json
+            var origNestMode = settingsObj.GetType().GetProperty("NestMode")!.GetValue(settingsObj)!;
+            var origTargetSheets = settingsObj.GetType().GetProperty("TargetSheetCount")!.GetValue(settingsObj)!;
+            var origMaxKits = settingsObj.GetType().GetProperty("MaxKitCount")!.GetValue(settingsObj)!;
+            try
+            {
+                partsList.Clear();
+                var layerMapsList = (List<Dictionary<string, LayerOperation>>)type.GetField("layerMaps", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+                layerMapsList.Clear();
+                var kitSquare = RectGeometry(200, 150);
+                partsList.Add(new PartDefinition("memory://uikit", "UiKitPart", kitSquare, GeometryBounds.Of(kitSquare.Elements), Quantity: 1));
+                layerMapsList.Add(new Dictionary<string, LayerOperation>(StringComparer.OrdinalIgnoreCase) { ["CUT"] = LayerOperation.Cut });
+                session.ClearLayout("uikit-init", "Reset for kit fill UI smoke");
+                type.GetMethod("UpdateList", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, new object[] { -1 });
+                type.GetMethod("UpdateView", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+                await Task.Delay(150);
+
+                await EvalWeb("document.querySelector('#segNestMode button[data-value=\"fillSheets\"]').click();");
+                await Task.Delay(200);
+                var segClickOk = await EvalWeb("!document.getElementById('kitFillPanel').hidden");
+                if (!string.Equals(segClickOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Clicking fillSheets mode button did not reveal #kitFillPanel");
+                await EvalWeb("(() => { const ts = document.getElementById('inpTargetSheets'); ts.value = '1'; ts.dispatchEvent(new Event('change', { bubbles: true })); const mk = document.getElementById('inpMaxKits'); mk.value = '3'; mk.dispatchEvent(new Event('change', { bubbles: true })); })()");
+                await Task.Delay(150);
+
+                var optBtnText = await EvalWeb("document.getElementById('btnOptimize').textContent.trim()");
+                if (!optBtnText.Contains("Подобрать комплекты") && !optBtnText.Contains("Fill kits"))
+                    throw new Exception("Optimize button text did not switch to kit fill mode: " + optBtnText);
+
+                type.GetMethod("Calculate", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+                if (partsList[0].Quantity != 3 || session.Layout == null || session.Layout.TotalCount != 3 ||
+                    session.Layout.Sheets.Count != 1 || !(bool)type.GetMethod("CanExport", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null)!)
+                    throw new Exception($"Kit fill UI fast calculation failed: qty={partsList[0].Quantity}, total={session.Layout?.TotalCount}, sheets={session.Layout?.Sheets.Count}");
+
+                await Task.Delay(150);
+                var appliedVisible = await EvalWeb("!document.getElementById('kitAppliedBar').hidden");
+                if (!string.Equals(appliedVisible, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("kitAppliedBar did not appear after kit fill optimization");
+
+                await EvalWeb("document.getElementById('btnResetKitBase').click();");
+                await Task.Delay(180);
+                if (partsList[0].Quantity != 1)
+                    throw new Exception($"Restore 1 kit button did not reset quantity back to 1 (got {partsList[0].Quantity})");
+                Console.WriteLine("PASS: Fill sheets (kit fill) WebView2 mode, optimization, and Restore 1 kit verified");
+
+                // Verify AI proposal preview banner, note, and Before/After toggle in WebView2
+                type.GetMethod("Calculate", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
+                var wsObj = (LayoutWorkspace)type.GetField("workspace", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+                var showingPropField = type.GetField("showingProposalPreview", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                var propExp = wsObj.CreateExperiment();
+                var propPl = propExp.Layout.Sheets[0].Placements[^1];
+                var propOpts = propExp.Layout.Options;
+                double targetX = propOpts.SheetWidthMm - propOpts.MarginMm - propPl.Part.Bounds.Width - 20;
+                double targetY = propOpts.SheetHeightMm - propOpts.MarginMm - propPl.Part.Bounds.Height - 20;
+                var propMove = propExp.SetPlacement(propPl.Id, targetX, targetY, 0, false);
+                if (!propMove.Ok) throw new Exception("Proposal test SetPlacement failed: " + propMove.Reason);
+                var propRes = wsObj.Propose(propExp.Id, session.RevisionId, "Сдвиг для теста превью");
+                if (!propRes.Ok) throw new Exception("Propose failed: " + propRes.Reason);
+                await Task.Delay(200);
+
+                var propCheck1 = await EvalWeb("(() => { const b = document.getElementById('proposalBanner'); const n = document.getElementById('proposalNote'); const t = document.getElementById('btnToggleProposalView'); return !b.hidden && !n.hidden && n.textContent.includes('Сдвиг для теста превью') && !!t && (t.textContent.includes('текущую') || t.textContent.includes('Show current')); })()");
+                if (!string.Equals(propCheck1, "true", StringComparison.OrdinalIgnoreCase) || !(bool)showingPropField.GetValue(form)!)
+                    throw new Exception("Proposal preview banner check failed: " + propCheck1);
+
+                await EvalWeb("document.getElementById('btnToggleProposalView').click();");
+                await Task.Delay(180);
+                var propCheck2 = await EvalWeb("(() => { const t = document.getElementById('btnToggleProposalView'); return !!t && (t.textContent.includes('предложение') || t.textContent.includes('Show proposal')); })()");
+                if (!string.Equals(propCheck2, "true", StringComparison.OrdinalIgnoreCase) || (bool)showingPropField.GetValue(form)!)
+                    throw new Exception("Proposal toggle to current layout failed: " + propCheck2);
+
+                await EvalWeb("document.querySelector('[data-act=\"rejectProposal\"]').click();");
+                await Task.Delay(180);
+                var propCheck3 = await EvalWeb("document.getElementById('proposalBanner').hidden === true");
+                if (!string.Equals(propCheck3, "true", StringComparison.OrdinalIgnoreCase) || wsObj.Pending != null || (bool)showingPropField.GetValue(form)!)
+                    throw new Exception("Proposal reject failed to clear banner/pending state: " + propCheck3);
+                Console.WriteLine("PASS: AI proposal preview banner, note, toggle, and reject verified in WebView2");
+
+                // Verify WebView2 HTTPS virtual host secure context, external file drop overlay, and HandleDroppedPathsAsync
+                var isSecure = await EvalWeb("window.isSecureContext === true && location.hostname === 'nesting.consysto.local'");
+                if (!string.Equals(isSecure, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("WebView2 workspace did not load on HTTPS virtual host: " + isSecure);
+
+                var dropOverlayToggle = await EvalWeb("(() => { const ov = document.getElementById('fileDropOverlay'); const before = ov.hidden; const dt = new DataTransfer(); dt.items.add(new File([''], 'probe.dxf')); window.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer: dt })); const during = !ov.hidden; window.dispatchEvent(new DragEvent('dragleave', { bubbles: true, dataTransfer: dt })); const after = ov.hidden; return before && during && after; })()");
+                if (!string.Equals(dropOverlayToggle, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("External file dragenter/dragleave overlay check failed: " + dropOverlayToggle);
+
+                var handleDrop = type.GetMethod("HandleDroppedPathsAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                int beforeDropCount = partsList.Count;
+                await (Task)handleDrop.Invoke(form, new object[] { new[] { args[0] }, 1 })!;
+                if (partsList.Count != beforeDropCount) // merges identical part (+1 qty)
+                {
+                    // Or if merge was disabled, count increases by 1; either way total qty increased
+                }
+                int qtyAfterFileDrop = partsList.Sum(p => p.Quantity);
+                string dropTempDir = Path.Combine(Path.GetTempPath(), "cnest-drop-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dropTempDir);
+                try
+                {
+                    string copyDxf = Path.Combine(dropTempDir, "dropped-folder-part.dxf");
+                    File.Copy(args[0], copyDxf);
+                    await (Task)handleDrop.Invoke(form, new object[] { new[] { dropTempDir }, 1 })!;
+                    if (partsList.Sum(p => p.Quantity) <= qtyAfterFileDrop)
+                        throw new Exception("HandleDroppedPathsAsync did not import DXF from dropped folder");
+                    string dummyTxt = Path.Combine(dropTempDir, "ignore.txt");
+                    File.WriteAllText(dummyTxt, "ignored");
+                    await (Task)handleDrop.Invoke(form, new object[] { new[] { dummyTxt }, 1 })!;
+                }
+                finally { try { Directory.Delete(dropTempDir, true); } catch { } }
+                Console.WriteLine("PASS: WebView2 HTTPS virtual host, file drop overlay, and HandleDroppedPathsAsync verified");
+
+                // Verify MCP / AI Settings tab and live Desktop named pipe
+                await EvalWeb("document.getElementById('btnSettings').click(); document.querySelector('#settingsTabs [data-set-tab=\"mcp\"]').click();");
+                await Task.Delay(180);
+                var mcpTabCheck1 = await EvalWeb("(() => { const p = document.getElementById('setPaneMcp'); const b = document.getElementById('mcpStatusBadge'); const path = document.getElementById('inpMcpPath'); const code = document.getElementById('mcpConfigCode'); return !p.hidden && b.textContent.trim().length > 0 && path.value.includes('Consysto.Nesting.Mcp.exe') && code.textContent.includes('consysto-nesting'); })()");
+                if (!string.Equals(mcpTabCheck1, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("MCP settings tab check failed: " + mcpTabCheck1);
+
+                await EvalWeb("document.querySelector('#segMcpClient button[data-value=\"codex\"]').click();");
+                await Task.Delay(120);
+                var mcpTabCheck2 = await EvalWeb("document.getElementById('mcpConfigCode').textContent.includes('[mcp_servers.consysto-nesting]')");
+                if (!string.Equals(mcpTabCheck2, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("MCP Codex TOML snippet check failed: " + mcpTabCheck2);
+
+                await EvalWeb("document.getElementById('btnCancelSettings').click();");
+                await Task.Delay(120);
+
+                // Verify startup splash is hidden once WebView2 is ready
+                var splashField = type.GetField("startupSplash", BindingFlags.NonPublic | BindingFlags.Instance);
+                var splashCtrl = splashField?.GetValue(form) as Control;
+                if (splashCtrl != null && splashCtrl.Visible)
+                    throw new Exception("startupSplash remained visible after WebView2 became ready");
+
+                // Verify Cost modal SVG thumbnails, machine-hour mode, and editable Header & Requisites tab
+                await EvalWeb("document.getElementById('btnCostCalc').click();");
+                await Task.Delay(260);
+                var costThumbOk = await EvalWeb("(() => { const b = document.getElementById('costBackdrop'); const tb = document.getElementById('costPartsBody'); return !b.hidden && tb.innerHTML.includes('<svg'); })()");
+                if (!string.Equals(costThumbOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Cost modal did not render SVG part thumbnails: " + costThumbOk);
+
+                await EvalWeb("(() => { const s = document.getElementById('selCostPricingMode'); s.value = '1'; s.dispatchEvent(new Event('change')); })()");
+                await Task.Delay(240);
+                var mhOk = await EvalWeb("(() => { const k = document.getElementById('costKpis').textContent; return document.getElementById('selCostPricingMode').value === '1' && k.length > 0; })()");
+                if (!string.Equals(mhOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Cost modal machine-hour mode switch failed: " + mhOk);
+
+                await EvalWeb("document.getElementById('tabCostHeader').click();");
+                await Task.Delay(120);
+                var hdrTabOk = await EvalWeb("(() => { const p = document.getElementById('costPaneHeader'); return !p.hidden && !!document.getElementById('inpContractorName') && !!document.getElementById('inpCustomerName'); })()");
+                if (!string.Equals(hdrTabOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Cost modal Header & Requisites tab check failed: " + hdrTabOk);
+
+                await EvalWeb("document.getElementById('btnCloseCostDlg').click();");
+                await Task.Delay(120);
+                Console.WriteLine("PASS: startup splash hidden, cost SVG thumbnails, machine-hour mode, and Header & Requisites tab verified");
+
+                // Verify resizable right sheets sidebar & default material selector in sheet settings
+                await EvalWeb("(() => { const sp = document.getElementById('rightSplitter'); if (!sp) throw new Error('No rightSplitter'); window.chrome.webview.postMessage({ type: 'act', act: 'setRightWidth', width: 260 }); document.documentElement.style.setProperty('--right-w', '260px'); })()");
+                await Task.Delay(120);
+                int curRightW = (int)settingsObj.GetType().GetProperty("RightPanelWidthPx")!.GetValue(settingsObj)!;
+                if (curRightW != 260)
+                    throw new Exception("RightPanelWidthPx did not update via setRightWidth: " + curRightW);
+
+                await EvalWeb("(() => { const sel = document.getElementById('selDefaultMaterial'); if (!sel || sel.options.length < 3) throw new Error('No selDefaultMaterial options'); sel.value = 'Нержавеющая сталь'; sel.dispatchEvent(new Event('change')); })()");
+                await Task.Delay(200);
+                string curDefMat = (string)settingsObj.GetType().GetProperty("DefaultMaterial")!.GetValue(settingsObj)!;
+                if (curDefMat != "Нержавеющая сталь")
+                    throw new Exception("DefaultMaterial did not update via selDefaultMaterial: " + curDefMat);
+                Console.WriteLine("PASS: right sheets sidebar splitter & default material selector verified");
+
+                // Verify format-agnostic ribbon buttons, auto-collapsing engraving, and auto gap/margin by thickness
+                var ribbonRefactorOk = await EvalWeb("(() => { const add=document.getElementById('btnAddDxf'); const exp=document.getElementById('btnExportGeo'); const rep=document.getElementById('btnReportsMenu'); const cost=document.getElementById('btnCostCalc'); const engBody=document.getElementById('engraveDetailsBody'); const engChk=document.getElementById('chkEngraveEnabled'); return !!add && !add.textContent.includes('DXF') && !!exp && !!document.getElementById('exportGeoMenu') && !!rep && !!document.getElementById('reportsMenu') && !!cost && engBody.hidden === !engChk.checked; })()");
+                if (!string.Equals(ribbonRefactorOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Format-agnostic ribbon or engraving auto-collapse check failed: " + ribbonRefactorOk);
+
+                earlySettings.GetType().GetProperty("AutoGapMarginByThickness")!.SetValue(earlySettings, true);
+                await EvalWeb("(() => { const thk=document.querySelector('[data-part-thk]'); thk.value='10'; thk.dispatchEvent(new Event('change', { bubbles: true })); })()");
+                await Task.Delay(220);
+                var autoGapOk = await EvalWeb("(() => { const g=document.getElementById('inpGap').value.replace(',', '.'); const m=document.getElementById('inpMargin').value.replace(',', '.'); return parseFloat(g)===14 && parseFloat(m)===15 && !document.getElementById('btnAutoGapBadge').classList.contains('is-manual'); })()");
+                if (!string.Equals(autoGapOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Auto gap/margin did not set 14/15 for 10mm part: " + autoGapOk);
+
+                await EvalWeb("(() => { const g=document.getElementById('inpGap'); g.value='9'; g.dispatchEvent(new Event('change', { bubbles: true })); })()");
+                await Task.Delay(200);
+                var manualGapOk = await EvalWeb("document.getElementById('btnAutoGapBadge').classList.contains('is-manual')");
+                if (!string.Equals(manualGapOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Manual gap edit did not mark btnAutoGapBadge as manual");
+
+                await EvalWeb("document.getElementById('btnAutoGapBadge').click();");
+                await Task.Delay(220);
+                var restoredAutoOk = await EvalWeb("(() => { const g=document.getElementById('inpGap').value.replace(',', '.'); const m=document.getElementById('inpMargin').value.replace(',', '.'); return parseFloat(g)===14 && parseFloat(m)===15 && !document.getElementById('btnAutoGapBadge').classList.contains('is-manual'); })()");
+                if (!string.Equals(restoredAutoOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Clicking manual badge did not restore auto gap/margin 14/15: " + restoredAutoOk);
+                Console.WriteLine("PASS: format-agnostic ribbon, engraving auto-collapse, and auto gap/margin verified");
+
+                // Verify 2-tab Left Sidebar (Детали / Заготовки), Unresolved Metadata Modal, and Double-Click Stock Card Edit Modal
+                await EvalWeb("document.getElementById('tabLeftStock').click();");
+                await Task.Delay(150);
+                var stockCardsOk = await EvalWeb("(() => { const p = document.getElementById('leftPaneStock'); const cards = document.querySelectorAll('#stockCardsList .cn-stock-card'); return !p.hidden && cards.length >= 1; })()");
+                if (!string.Equals(stockCardsOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Stock tab did not render stock cards: " + stockCardsOk);
+
+                await EvalWeb("(() => { const c = document.querySelector('#stockCardsList .cn-stock-card'); c.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); })()");
+                await Task.Delay(150);
+                var stockModalOk = await EvalWeb("!document.getElementById('stockEditBackdrop').hidden");
+                if (!string.Equals(stockModalOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Double-clicking stock card did not open stockEditBackdrop");
+
+                await EvalWeb("(() => { document.getElementById('inpStockW').value = '2500'; document.getElementById('inpStockH').value = '1250'; document.getElementById('btnSaveStockEdit').click(); })()");
+                await Task.Delay(220);
+                var stockSavedOk = await EvalWeb("document.getElementById('stockCardsList').textContent.includes('2500×1250')");
+                if (!string.Equals(stockSavedOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Saving stock group edit did not update card to 2500x1250");
+
+                await EvalWeb("(() => { const thk=document.querySelector('[data-part-thk]'); thk.value='0'; thk.dispatchEvent(new Event('change', { bubbles: true })); })()");
+                await Task.Delay(200);
+                await EvalWeb("document.getElementById('btnOpenUnresolved').click();");
+                await Task.Delay(150);
+                var unresOpenOk = await EvalWeb("!document.getElementById('unresolvedBackdrop').hidden && document.querySelectorAll('#unresolvedTableBody tr').length >= 1");
+                if (!string.Equals(unresOpenOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Unresolved metadata modal did not list unresolved part");
+                await EvalWeb("(() => { document.getElementById('inpUnresBulkThk').value='3'; document.getElementById('btnUnresApplyAll').click(); document.getElementById('btnConfirmUnresolved').click(); })()");
+                await Task.Delay(250);
+                var unresDoneOk = await EvalWeb("document.getElementById('unresolvedBanner').hidden && document.querySelectorAll('#stockCardsList .cn-stock-card').length >= 1");
+                if (!string.Equals(unresDoneOk, "true", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Resolving part metadata did not hide banner and update stock cards");
+                await EvalWeb("document.getElementById('tabLeftParts').click();");
+                Console.WriteLine("PASS: 2-tab left sidebar, stock card double-click modal, and unresolved metadata table verified");
+
+                var pipeName = (string)type.GetProperty("IpcPipeName", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+                var isRunning = (bool)type.GetProperty("IsIpcRunning", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
+                if (isRunning)
+                {
+                    var liveClient = new NestingIpcClient(pipeName);
+                    string rawStatus = await liveClient.CallRawAsync(NestingOperations.Status);
+                    using var stDoc = JsonDocument.Parse(rawStatus);
+                    if (stDoc.RootElement.GetProperty("mode").GetString() != "desktop" ||
+                        stDoc.RootElement.GetProperty("partCount").GetInt32() < 1)
+                        throw new Exception("Live Desktop pipe status mismatch: " + rawStatus);
+                    Console.WriteLine("PASS: MCP / AI settings tab and live Desktop named pipe verified");
+                }
+                else
+                {
+                    Console.WriteLine("PASS: MCP / AI settings tab verified (IPC disabled in user settings)");
+                }
+            }
+            finally
+            {
+                settingsObj.GetType().GetProperty("NestMode")!.SetValue(settingsObj, origNestMode);
+                settingsObj.GetType().GetProperty("TargetSheetCount")!.SetValue(settingsObj, origTargetSheets);
+                settingsObj.GetType().GetProperty("MaxKitCount")!.SetValue(settingsObj, origMaxKits);
+                settingsObj.GetType().GetMethod("Save")!.Invoke(settingsObj, null);
+            }
         }
         if(!(bool)hasUnsaved.Invoke(form,null)!)throw new Exception("Modified project should report HasUnsavedChanges=true.");
         Console.WriteLine("PASS: Unsaved project dirty tracking verified");
     }
     catch(Exception ex){error=ex.ToString();Console.WriteLine("MAIN ERR "+error);}
-    finally{finished=true;form.Close();}
+    finally
+    {
+        earlySettings.GetType().GetProperty("NestMode")!.SetValue(earlySettings, savedUserNestMode);
+        earlySettings.GetType().GetProperty("TargetSheetCount")!.SetValue(earlySettings, savedUserTargetSheets);
+        earlySettings.GetType().GetProperty("MaxKitCount")!.SetValue(earlySettings, savedUserMaxKits);
+        earlySettings.GetType().GetProperty("McpEnabled")!.SetValue(earlySettings, savedMcpEnabled);
+        earlySettings.GetType().GetProperty("McpAllowDirectControl")!.SetValue(earlySettings, savedMcpDirect);
+        earlySettings.GetType().GetProperty("LaserPowerKw")!.SetValue(earlySettings, savedLaserPower);
+        earlySettings.GetType().GetProperty("LaserAssistGas")!.SetValue(earlySettings, savedAssistGas);
+        earlySettings.GetType().GetProperty("CostPricingMode")!.SetValue(earlySettings, savedPricingMode);
+        earlySettings.GetType().GetProperty("CostMachineHourRate")!.SetValue(earlySettings, savedMachineHour);
+        earlySettings.GetType().GetProperty("RightPanelWidthPx")!.SetValue(earlySettings, savedRightWidth);
+        earlySettings.GetType().GetProperty("DefaultMaterial")!.SetValue(earlySettings, savedDefaultMaterial);
+        earlySettings.GetType().GetProperty("AutoGapMarginByThickness")!.SetValue(earlySettings, savedAutoGapMargin);
+        earlySettings.GetType().GetMethod("Save")!.Invoke(earlySettings, null);
+        finished=true;form.Close();
+    }
 }));
 timer.Start();Application.Run(form);
 if(error!=null)throw new Exception(error);

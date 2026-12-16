@@ -54,10 +54,11 @@ public static class DxfSheetWriter
                 closedCutDrawing.Elements.AddRange(gEls.Where(e => e.Layer == "CUT"));
         }
 
+        var sheetOpts = result.OptionsFor(sheet);
         if (remnantCut?.Enabled == true)
         {
             var remnants = ProductionAnalysis.FindRectangularRemnants(
-                sheet, result.Options, remnantCut.KerfAllowanceMm, remnantCut.MinimumRemnantDimensionMm);
+                sheet, sheetOpts, remnantCut.KerfAllowanceMm, remnantCut.MinimumRemnantDimensionMm);
             var remEls = ProductionAnalysis.BuildRemnantCutElements(remnants, remnantCut.TextHeightMm);
             drawing.Elements.AddRange(remEls);
             closedCutDrawing.Elements.AddRange(remEls.Where(e => e.Layer == "CUT"));
@@ -100,12 +101,12 @@ public static class DxfSheetWriter
         PairTo(body, 100, "AcDbSymbolTableRecord"); PairTo(body, 100, "AcDbViewportTableRecord");
         PairTo(body, 2, "*Active"); PairTo(body, 70, "0");
         NumTo(body, 10, 0); NumTo(body, 20, 0); NumTo(body, 11, 1); NumTo(body, 21, 1);
-        NumTo(body, 12, result.Options.SheetWidthMm * 0.5); NumTo(body, 22, result.Options.SheetHeightMm * 0.5);
+        NumTo(body, 12, sheetOpts.SheetWidthMm * 0.5); NumTo(body, 22, sheetOpts.SheetHeightMm * 0.5);
         NumTo(body, 13, 0); NumTo(body, 23, 0); NumTo(body, 14, 10); NumTo(body, 24, 10);
         NumTo(body, 15, 10); NumTo(body, 25, 10);
         NumTo(body, 16, 0); NumTo(body, 26, 0); NumTo(body, 36, 1);
         NumTo(body, 17, 0); NumTo(body, 27, 0); NumTo(body, 37, 0);
-        NumTo(body, 40, Math.Max(100, result.Options.SheetHeightMm * 1.1));
+        NumTo(body, 40, Math.Max(100, sheetOpts.SheetHeightMm * 1.1));
         NumTo(body, 41, 1.6); NumTo(body, 42, 50); NumTo(body, 43, 0); NumTo(body, 44, 0);
         NumTo(body, 50, 0); NumTo(body, 51, 0);
         PairTo(body, 71, "0"); PairTo(body, 72, "100"); PairTo(body, 73, "1"); PairTo(body, 74, "3");
@@ -281,10 +282,10 @@ public static class DxfSheetWriter
             PairTo(body, 100, "AcDbLayout");
             PairTo(body, 1, layoutName); PairTo(body, 70, "1"); PairTo(body, 71, tabOrder);
             NumTo(body, 10, 0); NumTo(body, 20, 0);
-            NumTo(body, 11, result.Options.SheetWidthMm); NumTo(body, 21, result.Options.SheetHeightMm);
+            NumTo(body, 11, sheetOpts.SheetWidthMm); NumTo(body, 21, sheetOpts.SheetHeightMm);
             NumTo(body, 12, 0); NumTo(body, 22, 0); NumTo(body, 32, 0);
             NumTo(body, 14, 0); NumTo(body, 24, 0); NumTo(body, 34, 0);
-            NumTo(body, 15, result.Options.SheetWidthMm); NumTo(body, 25, result.Options.SheetHeightMm); NumTo(body, 35, 0);
+            NumTo(body, 15, sheetOpts.SheetWidthMm); NumTo(body, 25, sheetOpts.SheetHeightMm); NumTo(body, 35, 0);
             NumTo(body, 146, 0);
             NumTo(body, 13, 0); NumTo(body, 23, 0); NumTo(body, 33, 0);
             NumTo(body, 16, 1); NumTo(body, 26, 0); NumTo(body, 36, 0);
@@ -306,9 +307,9 @@ public static class DxfSheetWriter
         PairTo(sb, 9, "$CELTYPE"); PairTo(sb, 6, "ByLayer");
         PairTo(sb, 9, "$CECOLOR"); PairTo(sb, 62, "256");
         PairTo(sb, 9, "$EXTMIN"); PointTo(sb, 0, 0);
-        PairTo(sb, 9, "$EXTMAX"); PointTo(sb, result.Options.SheetWidthMm, result.Options.SheetHeightMm);
+        PairTo(sb, 9, "$EXTMAX"); PointTo(sb, sheetOpts.SheetWidthMm, sheetOpts.SheetHeightMm);
         PairTo(sb, 9, "$LIMMIN"); NumTo(sb, 10, 0); NumTo(sb, 20, 0);
-        PairTo(sb, 9, "$LIMMAX"); NumTo(sb, 10, result.Options.SheetWidthMm); NumTo(sb, 20, result.Options.SheetHeightMm);
+        PairTo(sb, 9, "$LIMMAX"); NumTo(sb, 10, sheetOpts.SheetWidthMm); NumTo(sb, 20, sheetOpts.SheetHeightMm);
         PairTo(sb, 9, "$HANDSEED"); PairTo(sb, 5, NextHandle());
         PairTo(sb, 0, "ENDSEC");
         sb.Append(body);

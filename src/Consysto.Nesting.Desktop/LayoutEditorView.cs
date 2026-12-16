@@ -35,6 +35,7 @@ internal sealed class LayoutEditorView:Panel
     private readonly HashSet<int> selected=new();
     private sealed record EditSnapshot(
         NestingOptions Options,
+        NestingOptions?[] SheetOptions,
         NestingPlacement[][] Sheets,SheetGraphicItem[][] SheetGraphics,int ActiveSheet,int[] Selected,int ActiveIndex,
         PartDefinition[]? Parts,Dictionary<string,LayerOperation>[]? Maps,
         NestingPlacement[]? Clipboard,bool ClipboardCut);
@@ -58,6 +59,7 @@ internal sealed class LayoutEditorView:Panel
         if(Data==null)throw new InvalidOperationException("No layout");
         return new EditSnapshot(
             Data.Options,
+            Data.Sheets.Select(s=>s.Options).ToArray(),
             Data.Sheets.Select(s=>s.Placements.ToArray()).ToArray(),
             Data.Sheets.Select(s=>s.Graphics.ToArray()).ToArray(),
             Sheet,
@@ -76,6 +78,8 @@ internal sealed class LayoutEditorView:Panel
             Data.Sheets.Add(new NestingSheet{Index=Data.Sheets.Count});
         for(int i=0;i<snap.Sheets.Length;i++)
         {
+            if(i<snap.SheetOptions.Length)
+                Data.Sheets[i].Options=snap.SheetOptions[i];
             Data.Sheets[i].Placements.Clear();
             Data.Sheets[i].Placements.AddRange(snap.Sheets[i]);
             Data.Sheets[i].Graphics.Clear();
@@ -285,7 +289,7 @@ internal sealed class LayoutEditorView:Panel
         var bounds=selected.Select(i=>PlacementGeometry.PlacedCutBounds(list[i])).ToArray();
         double x1=bounds.Min(b=>b.MinX),x2=bounds.Max(b=>b.MaxX),
                y1=bounds.Min(b=>b.MinY),y2=bounds.Max(b=>b.MaxY);
-        var o=Data.Options;
+        var o=Data.OptionsFor(Sheet);
         double baseScale=Math.Min((Width-56)/o.SheetWidthMm,(Height-70)/o.SheetHeightMm);
         if(baseScale<=0)return;
         zoom=Math.Clamp(Math.Min((Width-65)/Math.Max(1,x2-x1),(Height-85)/Math.Max(1,y2-y1))/baseScale,0.5,20);
@@ -395,16 +399,50 @@ internal sealed class LayoutEditorView:Panel
         var stamp=Session?.Stamp();
         LayoutGroupCommands.RotateAllSheets90(Data,clockwise);
         undo.Push(old);
+        var curOpt=Data.OptionsFor(Sheet);
         if(Session!=null&&stamp is { } before)
             Session.RecordChange("sheet-rotate",
                 AppLoc.T(
-                    $"Поворот листов на {(clockwise?"90° ↷":"90° ↶")} ({Data.Options.SheetWidthMm:0} × {Data.Options.SheetHeightMm:0} мм)",
-                    $"Sheets rotated {(clockwise?"90° CW":"90° CCW")} ({Data.Options.SheetWidthMm:0} × {Data.Options.SheetHeightMm:0} mm)"),
+                    $"Поворот листов на {(clockwise?"90° ↷":"90° ↶")} ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} мм)",
+                    $"Sheets rotated {(clockwise?"90° CW":"90° CCW")} ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} mm)"),
                 Data.Sheets.SelectMany(s=>s.Placements).Select(p=>p.Id),before);
         Revalidate();Changed?.Invoke();Invalidate();
         Notify?.Invoke(AppLoc.T(
-            $"Листы повёрнуты на 90° ({Data.Options.SheetWidthMm:0} × {Data.Options.SheetHeightMm:0} мм) · Ctrl+Z — отмена",
-            $"Sheets rotated 90° ({Data.Options.SheetWidthMm:0} × {Data.Options.SheetHeightMm:0} mm) · Ctrl+Z to undo"));
+            $"Листы повёрнуты на 90° ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} мм) · Ctrl+Z — отмена",
+            $"Sheets rotated 90° ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} mm) · Ctrl+Z to undo"));
+        return true;
+    }
+
+    public bool RotateGroupSheets90(string material, double thicknessMm, bool clockwise=true)
+    {
+        if(ReviewMode||Data==null||Data.Sheets.Count==0)return false;
+        var targets=Data.Sheets.Where(sh=>
+            string.Equals(sh.Material.Trim(),material.Trim(),StringComparison.OrdinalIgnoreCase)&&
+            Math.Abs(sh.ThicknessMm-thicknessMm)<0.05).ToList();
+        if(targets.Count==0)
+            targets=Data.Sheets.Where(sh=>string.IsNullOrWhiteSpace(sh.Material)&&sh.ThicknessMm<=0).ToList();
+        if(targets.Count==0)return false;
+        var old=CaptureState();
+        var stamp=Session?.Stamp();
+        foreach(var sh in targets)
+        {
+            if(sh.Options==null) sh.Options=Data.Options;
+            LayoutGroupCommands.RotateSheet90(Data,sh,clockwise);
+        }
+        if(targets.Count==Data.Sheets.Count)
+            Data.Options=Data.Options with {SheetWidthMm=Data.Options.SheetHeightMm,SheetHeightMm=Data.Options.SheetWidthMm};
+        undo.Push(old);
+        var curOpt=Data.OptionsFor(targets[0]);
+        if(Session!=null&&stamp is { } before)
+            Session.RecordChange("sheet-rotate",
+                AppLoc.T(
+                    $"Поворот листов ({material} {thicknessMm:0.#} мм) на {(clockwise?"90° ↷":"90° ↶")} ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} мм)",
+                    $"Sheets ({material} {thicknessMm:0.#} mm) rotated {(clockwise?"90° CW":"90° CCW")} ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} mm)"),
+                targets.SelectMany(s=>s.Placements).Select(p=>p.Id),before);
+        Revalidate();Changed?.Invoke();Invalidate();
+        Notify?.Invoke(AppLoc.T(
+            $"Листы группы «{material} · {thicknessMm:0.#} мм» повёрнуты на 90° ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} мм) · Ctrl+Z — отмена",
+            $"Sheets for \"{material} · {thicknessMm:0.#} mm\" rotated 90° ({curOpt.SheetWidthMm:0} × {curOpt.SheetHeightMm:0} mm) · Ctrl+Z to undo"));
         return true;
     }
 
@@ -773,7 +811,7 @@ internal sealed class LayoutEditorView:Panel
     private (double scale,double x,double y) Projection()
     {
         if(Data==null)return(0,0,0);
-        var o=Data.Options;
+        var o=Data.OptionsFor(Sheet);
         double sc=Math.Min((Width-56)/o.SheetWidthMm,(Height-70)/o.SheetHeightMm);
         return(sc*zoom,(Width-o.SheetWidthMm*sc)/2+panX,(Height-o.SheetHeightMm*sc)/2+panY);
     }
@@ -781,7 +819,7 @@ internal sealed class LayoutEditorView:Panel
     {
         var (scale,x,y)=Projection();
         if(scale<=0||Data==null)return(0,0);
-        return((px.X-x)/scale,Data.Options.SheetHeightMm-(px.Y-y)/scale);
+        return((px.X-x)/scale,Data.OptionsFor(Sheet).SheetHeightMm-(px.Y-y)/scale);
     }
     private static Bounds2D FrameBounds((double x,double y) a,(double x,double y) b)=>
         new(Math.Min(a.x,b.x),Math.Min(a.y,b.y),Math.Max(a.x,b.x),Math.Max(a.y,b.y));
@@ -1001,7 +1039,7 @@ internal sealed class LayoutEditorView:Panel
         IReadOnlyCollection<int> movedIndices)
     {
         var list=data.Sheets[sheetIndex].Placements;
-        var o=data.Options;
+        var o=data.OptionsFor(sheetIndex);
         double gap=o.GapMm;
         foreach(int idx in movedIndices)
         {
@@ -1120,7 +1158,7 @@ internal sealed class LayoutEditorView:Panel
                 TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
             return;
         }
-        var o=Data.Options;
+        var o=Data.OptionsFor(Sheet);
         var (scale,x0,y0)=Projection();if(scale<=0)return;
         PointF Point(double x,double y)=>new((float)(x0+x*scale),
             (float)(y0+(o.SheetHeightMm-y)*scale));
@@ -1626,8 +1664,9 @@ internal sealed class LayoutEditorView:Panel
         double clen=Math.Sqrt(cdx*cdx+cdy*cdy);
         double nx=clen>1e-6?-cdy/clen:1.0;
         double ny=clen>1e-6?cdx/clen:0.0;
-        double halfGap=Math.Max(2.0,Data.Options.GapMm)*0.5;
-        double sheetMargin=Data.Options.MarginMm;
+        var sheetOpt=Data.OptionsFor(sheet);
+        double halfGap=Math.Max(2.0,sheetOpt.GapMm)*0.5;
+        double sheetMargin=sheetOpt.MarginMm;
 
         // Apply from highest index down so removing/appending keeps earlier indices valid
         for(int k=splitPlan.Count-1;k>=0;k--)
@@ -1650,8 +1689,8 @@ internal sealed class LayoutEditorView:Panel
                 if(Math.Abs(side)>1e-4)
                 {
                     double sign=side>0?1.0:-1.0;
-                    double loX=sheetMargin-cpb.MinX,hiX=Data.Options.SheetWidthMm-sheetMargin-cpb.MaxX;
-                    double loY=sheetMargin-cpb.MinY,hiY=Data.Options.SheetHeightMm-sheetMargin-cpb.MaxY;
+                    double loX=sheetMargin-cpb.MinX,hiX=sheetOpt.SheetWidthMm-sheetMargin-cpb.MaxX;
+                    double loY=sheetMargin-cpb.MinY,hiY=sheetOpt.SheetHeightMm-sheetMargin-cpb.MaxY;
                     double oxShift=loX<=hiX?Math.Clamp(sign*halfGap*nx,loX,hiX):0;
                     double oyShift=loY<=hiY?Math.Clamp(sign*halfGap*ny,loY,hiY):0;
                     sheet.Placements[idx]=cpl with{OriginX=cpl.OriginX+oxShift,OriginY=cpl.OriginY+oyShift};
@@ -2032,7 +2071,7 @@ internal sealed class LayoutEditorView:Panel
 
         double kerf=Math.Clamp(outerKerfMm,0.05,5.0);
         double coedgeGap=Math.Round(2.0*kerf,4);
-        var opt=Data.Options;
+        var opt=Data.OptionsFor(sheet);
 
         // Anchor is the active selection if it is in sel, otherwise the first selected placement
         int anchorIdx=sel.Contains(SelectedIndex)?SelectedIndex:sel[0];

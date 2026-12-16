@@ -34,7 +34,7 @@ public static class LayoutSafety
         {
         var sheet=result.Sheets.SingleOrDefault(s=>s.Index==sheetIndex);
         if(sheet==null){reason=CoreLoc.T("Лист не найден.","Sheet not found.");return false;}
-        var o=result.Options;
+        var o=result.OptionsFor(sheet);
         if(!double.IsFinite(o.SheetWidthMm)||!double.IsFinite(o.SheetHeightMm)||o.SheetWidthMm<=0||o.SheetHeightMm<=0||
            !double.IsFinite(o.MarginMm)||!double.IsFinite(o.GapMm)||o.MarginMm<0||o.GapMm<0)
         {reason=CoreLoc.T("Недопустимые параметры листа.","Invalid sheet parameters.");return false;}
@@ -124,7 +124,7 @@ public static class LayoutSafety
         int pairs=0;
         var sheet=result.Sheets.Single(x=>x.Index==sheetIndex);
         var placements=sheet.Placements;
-        var options=result.Options;
+        var options=result.OptionsFor(sheet);
         var bounds=new Bounds2D[placements.Count];
         var usable=new bool[placements.Count];
         var cache=new Dictionary<int,Shape>();
@@ -222,6 +222,7 @@ public static class LayoutSafety
         }
         foreach(var sheet in result.Sheets)
         {
+            options=result.OptionsFor(sheet);
             var placements=sheet.Placements;
             var bounds=new Bounds2D[placements.Count];
             var usable=new bool[placements.Count];
