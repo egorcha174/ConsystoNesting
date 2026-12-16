@@ -1686,6 +1686,11 @@ internal sealed partial class MainForm
                     SendWebState();
                     return;
 
+                case "rotateAround":
+                    preview.RotateSelectedAround(GetDouble(payload, "deg"), GetDouble(payload, "pivotX"), GetDouble(payload, "pivotY"));
+                    SendWebState();
+                    return;
+
                 case "mirror":
                     manualMirrorCheck.Checked = true;
                     preview.MirrorSelected();

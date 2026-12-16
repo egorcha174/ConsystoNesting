@@ -24,7 +24,10 @@ public sealed class LayoutExperiment
     public string BaseRevision { get; }
     public DateTimeOffset CreatedUtc { get; }
     public DateTimeOffset TouchedUtc { get; private set; }
+    public bool IsFrozen { get; private set; }
     public string Revision => LayoutSession.ComputeRevision(Parts,Layout);
+
+    internal void Freeze()=>IsFrozen=true;
 
     public static LayoutExperiment Create(LayoutSession session)
     {
@@ -52,6 +55,7 @@ public sealed class LayoutExperiment
 
     public LayoutCommandResult Move(IReadOnlyCollection<Guid> ids,double dx,double dy)
     {
+        if(IsFrozen)return LayoutCommandResult.Fail("Эксперимент заморожен после отправки предложения оператору.");
         if(!double.IsFinite(dx)||!double.IsFinite(dy))
             return LayoutCommandResult.Fail("Недопустимый сдвиг.");
         if(!Group(ids,out var groups,out var error))return error!;
@@ -68,6 +72,7 @@ public sealed class LayoutExperiment
     public LayoutCommandResult Rotate(IReadOnlyCollection<Guid> ids,double degrees,
         bool individually=false)
     {
+        if(IsFrozen)return LayoutCommandResult.Fail("Эксперимент заморожен после отправки предложения оператору.");
         if(!double.IsFinite(degrees))
             return LayoutCommandResult.Fail("Недопустимый угол.");
         if(!Group(ids,out var groups,out var error))return error!;
@@ -83,6 +88,7 @@ public sealed class LayoutExperiment
 
     public LayoutCommandResult Mirror(IReadOnlyCollection<Guid> ids)
     {
+        if(IsFrozen)return LayoutCommandResult.Fail("Эксперимент заморожен после отправки предложения оператору.");
         if(ids.Count==0)return LayoutCommandResult.Fail("Не указаны размещения.");
         foreach(var id in ids)
         {
@@ -108,6 +114,7 @@ public sealed class LayoutExperiment
     public LayoutCommandResult SetPlacement(Guid id,double x,double y,double angle,
         bool mirrored,int? sheetIndex=null)
     {
+        if(IsFrozen)return LayoutCommandResult.Fail("Эксперимент заморожен после отправки предложения оператору.");
         var outcome=ApplyPlacementUpdate(id,x,y,angle,mirrored,sheetIndex);
         if(outcome.Ok)Touch();
         return outcome;
@@ -118,6 +125,7 @@ public sealed class LayoutExperiment
     public LayoutCommandResult BatchSetPlacements(
         IReadOnlyList<ExperimentPlacementUpdate> updates)
     {
+        if(IsFrozen)return LayoutCommandResult.Fail("Эксперимент заморожен после отправки предложения оператору.");
         if(updates==null||updates.Count==0)
             return LayoutCommandResult.Fail("Список размещений пуст.");
         var snapshot=SnapshotSheets();
@@ -137,6 +145,7 @@ public sealed class LayoutExperiment
 
     public int AddSheet(string? material=null,double? thicknessMm=null)
     {
+        if(IsFrozen)throw new InvalidOperationException("Эксперимент заморожен после отправки предложения оператору.");
         int nextIndex=Layout.Sheets.Count;
         var template=Layout.Sheets.FirstOrDefault();
         var fallbackPart=Parts.FirstOrDefault();
@@ -153,6 +162,7 @@ public sealed class LayoutExperiment
 
     public int RemoveEmptySheets()
     {
+        if(IsFrozen)throw new InvalidOperationException("Эксперимент заморожен после отправки предложения оператору.");
         if(Layout.Sheets.Count<=1)return 0;
         var kept=Layout.Sheets
             .Where(s=>s.Placements.Count>0||s.Graphics.Count>0)

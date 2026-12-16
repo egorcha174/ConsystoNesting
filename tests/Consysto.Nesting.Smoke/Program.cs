@@ -4127,6 +4127,160 @@ try
         await concServer.StopAsync();
     }
 
+    // Regression 38 (MCP 1.1): Propose snapshots layout & freezes experiment against post-proposal tampering
+    {
+        var ws11 = new LayoutWorkspace();
+        var p11 = Polygon("PropFreeze", new[] { (0d, 0d), (100d, 0d), (100d, 60d), (0d, 60d) }) with { Quantity = 1 };
+        var opts11 = new NestingOptions(600, 400, 8, 10);
+        ws11.Session.LoadProject(
+            new[] { p11 },
+            new[] { new Dictionary<string, LayerOperation> { ["CUT"] = LayerOperation.Cut } },
+            ShelfNesting.Place(new[] { p11 }, opts11),
+            "init");
+        var router11 = new NestingRouter(ws11, new HeadlessHostBridge(ws11), "smoke", "1.0");
+
+        var exp11 = ws11.CreateExperiment();
+        var pid11 = exp11.Layout.Sheets[0].Placements[0].Id;
+        double origX11 = exp11.Layout.Sheets[0].Placements[0].OriginX;
+        double origY11 = exp11.Layout.Sheets[0].Placements[0].OriginY;
+        Check(exp11.Move(new[] { pid11 }, 25, 15).Ok, "Experiment move before Propose succeeds");
+        double proposedX11 = exp11.Layout.Sheets[0].Placements[0].OriginX;
+        double proposedY11 = exp11.Layout.Sheets[0].Placements[0].OriginY;
+
+        var propRes11 = ws11.Propose(exp11.Id, ws11.Session.RevisionId, "freeze-check");
+        Check(propRes11.Ok && exp11.IsFrozen && ws11.Pending != null && ws11.Pending.ProposalRevision != null,
+            "Propose freezes experiment and stores ProposalRevision");
+        Check(!exp11.Move(new[] { pid11 }, 50, 0).Ok, "Frozen experiment rejects Move");
+        Check(!exp11.SetPlacement(pid11, 100, 100, 0, false).Ok, "Frozen experiment rejects SetPlacement");
+        bool addSheetBlocked11 = false;
+        try { exp11.AddSheet(); } catch (InvalidOperationException) { addSheetBlocked11 = true; }
+        Check(addSheetBlocked11, "Frozen experiment rejects AddSheet");
+
+        bool routerMoveBlocked11 = false;
+        try
+        {
+            await router11.ExecuteAsync(NestingOperations.ExperimentMove,
+                JsonDocument.Parse($"{{\"experimentId\":\"{exp11.Id}\",\"dx\":10,\"dy\":0}}").RootElement);
+        }
+        catch (NestingIpcException) { routerMoveBlocked11 = true; }
+        Check(routerMoveBlocked11, "NestingRouter blocks ExperimentMove on frozen experiment");
+
+        var pendingPl11 = ws11.Pending!.Layout.Sheets[0].Placements[0];
+        Check(Math.Abs(pendingPl11.OriginX - proposedX11) < 1e-6 && Math.Abs(pendingPl11.OriginY - proposedY11) < 1e-6,
+            "Pending proposal layout stays at proposed coordinates");
+        var apply11 = ws11.ApplyPending();
+        Check(apply11.Ok &&
+              Math.Abs(ws11.Session.Layout!.Sheets[0].Placements[0].OriginX - proposedX11) < 1e-6 &&
+              Math.Abs(ws11.Session.Layout.Sheets[0].Placements[0].OriginY - proposedY11) < 1e-6 &&
+              Math.Abs(proposedX11 - origX11) > 1.0,
+            "ApplyPending applies exact proposed coordinates");
+
+        // Verify ProposalRevision tamper check rejects external mutation of Pending.Layout
+        var exp11b = ws11.CreateExperiment();
+        var pid11b = exp11b.Layout.Sheets[0].Placements[0].Id;
+        Check(exp11b.Move(new[] { pid11b }, -10, 0).Ok, "Second experiment move succeeds");
+        Check(ws11.Propose(exp11b.Id, ws11.Session.RevisionId, "tamper-check").Ok, "Second Propose succeeds");
+        ws11.Pending!.Layout.Sheets[0].Placements[0] = ws11.Pending.Layout.Sheets[0].Placements[0] with { OriginX = 333 };
+        var tamperApply11 = ws11.ApplyPending();
+        Check(!tamperApply11.Ok && ws11.Pending == null &&
+              Math.Abs(ws11.Session.Layout.Sheets[0].Placements[0].OriginX - proposedX11) < 1e-6,
+            "ApplyPending rejects tampered Pending.Layout via ProposalRevision check");
+    }
+
+    // Regression 39 (MCP 1.2): kit_fill obeys desktop operator confirmation gate
+    {
+        var ws12 = new LayoutWorkspace();
+        var simHost12 = new DesktopSimHostBridge(ws12) { DirectControl = false };
+        var p12 = Polygon("KitGate", new[] { (0d, 0d), (200d, 0d), (200d, 100d), (0d, 100d) }) with { Quantity = 1 };
+        ws12.Session.LoadProject(
+            new[] { p12 },
+            new[] { new Dictionary<string, LayerOperation> { ["CUT"] = LayerOperation.Cut } },
+            ShelfNesting.Place(new[] { p12 }, simHost12.GetSessionOptions().ToNestingOptions()),
+            "init");
+        var router12 = new NestingRouter(ws12, simHost12, "smoke", "1.0");
+        string initRev12 = ws12.Session.RevisionId;
+
+        var kitPropRaw = await router12.ExecuteAsync(NestingOperations.RunNesting,
+            JsonDocument.Parse("{\"mode\":\"kit_fill\",\"targetSheets\":1,\"maxKits\":2}").RootElement);
+        using var kitPropDoc = JsonDocument.Parse(JsonSerializer.Serialize(kitPropRaw, NestingProtocol.Json));
+        Check(kitPropDoc.RootElement.GetProperty("ok").GetBoolean() &&
+              kitPropDoc.RootElement.GetProperty("status").GetString() == "pending-operator-confirmation" &&
+              ws12.Pending != null && ws12.Pending.UpdatedParts != null &&
+              ws12.Session.RevisionId == initRev12 && ws12.Session.Parts[0].Quantity == 1 &&
+              simHost12.AppliedKitCount == 0,
+            "kit_fill in protected desktop mode creates proposal without mutating live session");
+
+        ws12.RejectPending("test-reject");
+        Check(ws12.Pending == null && ws12.Session.RevisionId == initRev12 &&
+              ws12.Session.Parts[0].Quantity == 1 && simHost12.AppliedKitCount == 0,
+            "Rejecting kit_fill proposal leaves live session and kit count untouched");
+
+        simHost12.DirectControl = true;
+        var kitPropExplicit = await router12.ExecuteAsync(NestingOperations.RunNesting,
+            JsonDocument.Parse("{\"mode\":\"kit_fill\",\"targetSheets\":1,\"maxKits\":2,\"asProposal\":true}").RootElement);
+        using var kitExpDoc = JsonDocument.Parse(JsonSerializer.Serialize(kitPropExplicit, NestingProtocol.Json));
+        Check(kitExpDoc.RootElement.GetProperty("status").GetString() == "pending-operator-confirmation" &&
+              ws12.Pending != null && ws12.Session.RevisionId == initRev12 && simHost12.AppliedKitCount == 0,
+            "kit_fill with explicit asProposal=true proposes even when AllowDirectControl is true");
+
+        var applyKit12 = ws12.ApplyPending();
+        Check(applyKit12.Ok && ws12.Pending == null && ws12.Session.Parts[0].Quantity == 2 &&
+              ws12.Session.Layout!.TotalCount == 2 && simHost12.AppliedKitCount == 2,
+            "Applying kit_fill proposal adopts scaled parts, layout, and records kit fill");
+    }
+
+    // Regression 40: Arbitrary-angle RotateAroundPoint and LayoutSession.RotateAround (part, microjoints, and group)
+    {
+        var pRot = Polygon("FreeRotPart", new[] { (0d, 0d), (100d, 0d), (100d, 50d), (0d, 50d) }) with { Quantity = 2 };
+        var resRot = new NestingResult { Options = new NestingOptions(1000, 600, 5, 10) };
+        var shRot = new NestingSheet { Index = 0 };
+        var mjCam = new PlacementCamSettings(CustomMicrojoints: new[] { new CustomMicrojoint(110, 20, 2.0) });
+        shRot.Placements.Add(new NestingPlacement(pRot, 1, 10, 20, 0, 0, false) { Cam = mjCam });
+        shRot.Placements.Add(new NestingPlacement(pRot, 2, 200, 20, 0, 0, false));
+        resRot.Sheets.Add(shRot);
+
+        // Rotate first part by 37.5° around its bottom-left corner (10, 20)
+        bool okSingle = LayoutGroupCommands.RotateAroundPoint(resRot, 0, new[] { 0 }, 37.5, 10, 20, out _, out _, allowDraft: true);
+        var plAfter = resRot.Sheets[0].Placements[0];
+        var oldMinAfter = PlacementGeometry.RotatedCutBounds(plAfter.Part, plAfter.RotationDegrees, plAfter.Mirrored);
+        // Bottom-left corner (0,0) rotated around (10,20) remains at (10,20)
+        double cornerX = plAfter.OriginX - oldMinAfter.MinX;
+        double cornerY = plAfter.OriginY - oldMinAfter.MinY;
+        double rad37 = 37.5 * Math.PI / 180.0;
+        double expMjX = 10 + 100 * Math.Cos(rad37);
+        double expMjY = 20 + 100 * Math.Sin(rad37);
+        var mjAfter = plAfter.Cam!.CustomMicrojoints![0];
+        Check(okSingle &&
+              Math.Abs(plAfter.RotationDegrees - 37.5) < 1e-6 &&
+              Math.Abs(cornerX - 10) < 1e-5 && Math.Abs(cornerY - 20) < 1e-5 &&
+              Math.Abs(mjAfter.WorldX - expMjX) < 1e-5 && Math.Abs(mjAfter.WorldY - expMjY) < 1e-5,
+            "RotateAroundPoint keeps pivot corner fixed and rotates microjoints accurately");
+
+        // Group RotateAround via LayoutSession
+        var wsRot = new LayoutWorkspace();
+        wsRot.Session.LoadProject(
+            new[] { pRot },
+            new[] { new Dictionary<string, LayerOperation> { ["CUT"] = LayerOperation.Cut } },
+            resRot,
+            "init-rot");
+        var b0Before = PlacementGeometry.PlacedCutBounds(wsRot.Session.Layout!.Sheets[0].Placements[0]);
+        var b1Before = PlacementGeometry.PlacedCutBounds(wsRot.Session.Layout.Sheets[0].Placements[1]);
+        static double Dist2D(double dx, double dy) => Math.Sqrt(dx * dx + dy * dy);
+        double distBefore = Dist2D((b1Before.MinX + b1Before.MaxX - b0Before.MinX - b0Before.MaxX) * 0.5,
+                                   (b1Before.MinY + b1Before.MaxY - b0Before.MinY - b0Before.MaxY) * 0.5);
+        var grpOutcome = wsRot.Session.RotateAround(0, new[] { 0, 1 }, -23.4, 150, 100, allowDraft: true);
+        var b0After = PlacementGeometry.PlacedCutBounds(wsRot.Session.Layout.Sheets[0].Placements[0]);
+        var b1After = PlacementGeometry.PlacedCutBounds(wsRot.Session.Layout.Sheets[0].Placements[1]);
+        double distAfter = Dist2D((b1After.MinX + b1After.MaxX - b0After.MinX - b0After.MaxX) * 0.5,
+                                  (b1After.MinY + b1After.MaxY - b0After.MinY - b0After.MaxY) * 0.5);
+        Check(grpOutcome.Ok &&
+              Math.Abs(wsRot.Session.Layout.Sheets[0].Placements[0].RotationDegrees - 14.1) < 1e-5 &&
+              Math.Abs(wsRot.Session.Layout.Sheets[0].Placements[1].RotationDegrees - 336.6) < 1e-5 &&
+              Math.Abs(distBefore - distAfter) < 1e-4 &&
+              wsRot.Session.Journal.Last().Kind == "rotate",
+            "LayoutSession.RotateAround rotates group around pivot preserving inter-part distance and history");
+    }
+
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
 finally {try{Directory.Delete(dir,true);}catch{}}
@@ -4428,4 +4582,38 @@ if(args.Length>0)
         try{DxfSheetWriter.Export(improved.Layout,0,target);Console.WriteLine($"Optimized sheet DXF roundtrip validated: {new FileInfo(target).Length} bytes");}
         finally{if(File.Exists(target))File.Delete(target);}
     }
+}
+
+
+sealed class DesktopSimHostBridge : INestingHostBridge
+{
+    private readonly HeadlessHostBridge inner;
+    public DesktopSimHostBridge(LayoutWorkspace workspace) => inner = new HeadlessHostBridge(workspace);
+    public bool DirectControl { get; set; }
+    public string HostKind => "desktop";
+    public bool AllowDirectControl => DirectControl;
+    public bool IsBusy => inner.IsBusy;
+    public string? LicenseError() => inner.LicenseError();
+    public string LicenseStatus => inner.LicenseStatus;
+    public NestingSessionOptions GetSessionOptions() => inner.GetSessionOptions();
+    public void ApplySessionOptions(NestingSessionOptions updated) => inner.ApplySessionOptions(updated);
+    public ProductionSettings GetProductionSettings() => inner.GetProductionSettings();
+    public CostCalculatorSettings GetCostCalculatorSettings() => inner.GetCostCalculatorSettings();
+    public LxdsExportOptions GetLxdsExportOptions() => inner.GetLxdsExportOptions();
+    public PartNumberingOptions GetPartNumberingOptions() => inner.GetPartNumberingOptions();
+    public byte[]? RenderSheetPng(NestingResult layout, int sheetIndex, IReadOnlyList<PartDefinition> parts,
+        SheetRenderOptions options, out int widthPx, out int heightPx) =>
+        inner.RenderSheetPng(layout, sheetIndex, parts, options, out widthPx, out heightPx);
+    public Task<T> RunOnHostThreadAsync<T>(Func<T> action) => inner.RunOnHostThreadAsync(action);
+    public void OnSessionMutated(string operation) => inner.OnSessionMutated(operation);
+    public Task<InventorIptExport?> TryExportInventorIptAsync(string iptPath, CancellationToken cancellationToken) =>
+        inner.TryExportInventorIptAsync(iptPath, cancellationToken);
+    public int AppliedKitCount => inner.AppliedKitCount;
+    public IReadOnlyDictionary<PartDefinition, int> GetKitBaseQuantities() => inner.GetKitBaseQuantities();
+    public void RecordKitFill(IReadOnlyDictionary<PartDefinition, int> baseQuantities, int kitsApplied, int? maxKits) =>
+        inner.RecordKitFill(baseQuantities, kitsApplied, maxKits);
+    public bool ResetKitQuantities() => inner.ResetKitQuantities();
+    public CancellationToken BeginNestingOperation() => inner.BeginNestingOperation();
+    public void EndNestingOperation() => inner.EndNestingOperation();
+    public bool CancelNestingOperation() => inner.CancelNestingOperation();
 }

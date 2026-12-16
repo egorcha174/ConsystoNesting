@@ -322,6 +322,23 @@ internal sealed class LayoutEditorView:Panel
         else Notify?.Invoke(AppLoc.T("Поворот отклонён: ", "Rotation rejected: ")+reason);
         Revalidate();Changed?.Invoke();Invalidate();return ok;
     }
+    public bool RotateSelectedAround(double degrees,double pivotX,double pivotY)
+    {
+        if(ReviewMode||Data==null||selected.Count==0||dragging||boxing)return false;
+        if(!double.IsFinite(degrees)||!double.IsFinite(pivotX)||!double.IsFinite(pivotY))return false;
+        var beforeState=CaptureState();
+        bool ok;string reason;
+        if(Session!=null)
+        {
+            var outcome=Session.RotateAround(Sheet,selected.ToArray(),degrees,pivotX,pivotY,true);
+            ok=outcome.Ok;reason=outcome.Reason;
+        }
+        else
+            ok=LayoutGroupCommands.RotateAroundPoint(Data,Sheet,selected,degrees,pivotX,pivotY,out reason,out _,true);
+        if(ok){undo.Push(beforeState);Notify?.Invoke(AppLoc.T($"Поворот {selected.Count} дет. на {degrees:0.##}° · Ctrl+Z — отмена", $"Rotated {selected.Count} part(s) by {degrees:0.##}° · Ctrl+Z to undo"));}
+        else Notify?.Invoke(AppLoc.T("Поворот отклонён: ", "Rotation rejected: ")+reason);
+        Revalidate();Changed?.Invoke();Invalidate();return ok;
+    }
     public bool MoveSelected(double dx,double dy)
     {
         if(ReviewMode||Data==null||selected.Count==0||dragging||boxing)return false;

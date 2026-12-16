@@ -359,7 +359,7 @@ public sealed class NestingRouter
             case NestingOperations.ExperimentMove:
             {
                 RequireLicense();
-                var experiment = Required(arguments);
+                var experiment = RequiredMutable(arguments);
                 Apply(experiment.Move(Ids(arguments), Number(arguments, "dx", 0),
                     Number(arguments, "dy", 0)));
                 return LayoutSnapshot.Experiment(experiment);
@@ -368,7 +368,7 @@ public sealed class NestingRouter
             case NestingOperations.ExperimentRotate:
             {
                 RequireLicense();
-                var experiment = Required(arguments);
+                var experiment = RequiredMutable(arguments);
                 Apply(experiment.Rotate(Ids(arguments), Number(arguments, "degrees", 0),
                     Bool(arguments, "individually")));
                 return LayoutSnapshot.Experiment(experiment);
@@ -377,7 +377,7 @@ public sealed class NestingRouter
             case NestingOperations.ExperimentMirror:
             {
                 RequireLicense();
-                var experiment = Required(arguments);
+                var experiment = RequiredMutable(arguments);
                 Apply(experiment.Mirror(Ids(arguments)));
                 return LayoutSnapshot.Experiment(experiment);
             }
@@ -385,7 +385,7 @@ public sealed class NestingRouter
             case NestingOperations.ExperimentSet:
             {
                 RequireLicense();
-                var experiment = Required(arguments);
+                var experiment = RequiredMutable(arguments);
                 var id = GuidArgument(arguments, "placementId");
                 Apply(experiment.SetPlacement(id, Number(arguments, "x", double.NaN),
                     Number(arguments, "y", double.NaN), Number(arguments, "angle", 0),
@@ -396,7 +396,7 @@ public sealed class NestingRouter
             case NestingOperations.ExperimentBatchSet:
             {
                 RequireLicense();
-                var experiment = Required(arguments);
+                var experiment = RequiredMutable(arguments);
                 var updates = BatchUpdates(arguments);
                 Apply(experiment.BatchSetPlacements(updates));
                 return LayoutSnapshot.Experiment(experiment);
@@ -405,7 +405,7 @@ public sealed class NestingRouter
             case NestingOperations.ExperimentAddSheet:
             {
                 RequireLicense();
-                var experiment = Required(arguments);
+                var experiment = RequiredMutable(arguments);
                 int sheetIndex = experiment.AddSheet(
                     Text(arguments, "material"),
                     NullableNumber(arguments, "thicknessMm"));
@@ -415,7 +415,7 @@ public sealed class NestingRouter
             case NestingOperations.ExperimentRemoveEmptySheets:
             {
                 RequireLicense();
-                var experiment = Required(arguments);
+                var experiment = RequiredMutable(arguments);
                 int removed = experiment.RemoveEmptySheets();
                 return new { removedSheets = removed, experiment = LayoutSnapshot.Experiment(experiment) };
             }
@@ -1381,6 +1381,37 @@ public sealed class NestingRouter
                     for (int i = 0; i < outcome.ScaledParts.Count && i < baseKitParts.Length; i++)
                         scaledBaseMap[outcome.ScaledParts[i]] = baseKitParts[i].Quantity;
 
+                    bool shouldPropose = host.HostKind == "desktop" &&
+                        (asProposal == true || (asProposal == null && Workspace.Session.Layout != null && !host.AllowDirectControl));
+
+                    if (shouldPropose)
+                    {
+                        Apply(Workspace.ProposePartsAndLayout(
+                            outcome.ScaledParts,
+                            outcome.Layout,
+                            prep.rev,
+                            note ?? $"На листы: {outcome.KitsPlaced} компл. на {outcome.TargetSheets} л.",
+                            onApplied: () =>
+                            {
+                                host.RecordKitFill(scaledBaseMap, outcome.KitsPlaced, maxKits);
+                                host.OnSessionMutated(NestingOperations.RunNesting);
+                            }));
+                        return (object)new
+                        {
+                            ok = true,
+                            mode = "kit_fill",
+                            status = "pending-operator-confirmation",
+                            message = "Предложение показано оператору в окне Consysto Nesting.",
+                            kitsPlaced = outcome.KitsPlaced,
+                            targetSheets = outcome.TargetSheets,
+                            proposal = Workspace.Pending == null ? null : LayoutSnapshot.Proposal(Workspace.Pending),
+                            revisionId = Workspace.Session.RevisionId
+                        };
+                    }
+
+                    if (!LayoutSafety.ValidateAll(outcome.Layout, out string kitErr))
+                        throw new NestingIpcException("Раскладка комплектов не прошла проверку безопасности: " + kitErr);
+
                     host.RecordKitFill(scaledBaseMap, outcome.KitsPlaced, maxKits);
                     Workspace.Session.AdoptPartsAndLayout(
                         outcome.ScaledParts,
@@ -1498,6 +1529,14 @@ public sealed class NestingRouter
         var id = GuidArgument(arguments, "experimentId");
         return Workspace.Find(id) ?? throw new NestingIpcException(
             "Эксперимент не найден или устарел. Создайте новый.");
+    }
+
+    private LayoutExperiment RequiredMutable(JsonElement? arguments)
+    {
+        var experiment = Required(arguments);
+        if (experiment.IsFrozen)
+            throw new NestingIpcException("Эксперимент заморожен после отправки предложения оператору.");
+        return experiment;
     }
 
     private static void Apply(LayoutCommandResult result)

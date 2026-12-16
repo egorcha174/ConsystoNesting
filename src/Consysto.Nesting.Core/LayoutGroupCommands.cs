@@ -59,25 +59,44 @@ public static class LayoutGroupCommands
         if(!double.IsFinite(angle))throw new ArgumentOutOfRangeException(nameof(angle));
         var snap=Snapshot(result,sheetIndex,indices);
         if(snap.Count==0){reason="Нет выделенных деталей.";previous=Array.Empty<PlacementSnapshot>();return false;}
-        double cx=0,cy=0;
         if(aroundCommonCenter)
         {
             var bounds=snap.Select(x=>PlacementGeometry.PlacedCutBounds(x.Before)).ToArray();
-            cx=(bounds.Min(b=>b.MinX)+bounds.Max(b=>b.MaxX))/2;
-            cy=(bounds.Min(b=>b.MinY)+bounds.Max(b=>b.MaxY))/2;
+            double cx=(bounds.Min(b=>b.MinX)+bounds.Max(b=>b.MaxX))/2;
+            double cy=(bounds.Min(b=>b.MinY)+bounds.Max(b=>b.MaxY))/2;
+            return RotateAroundPoint(result,sheetIndex,snap.Select(x=>x.Index),angle,cx,cy,out reason,out previous,allowDraft);
         }
         return TryTransform(result,sheetIndex,snap.Select(x=>x.Index),(_,p)=>
+            PlacementGeometry.RotateAroundCenter(p,angle),out reason,out previous,allowDraft);
+    }
+    public static bool RotateAroundPoint(NestingResult result,int sheetIndex,IEnumerable<int> indices,
+        double angle,double pivotX,double pivotY,out string reason,out IReadOnlyList<PlacementSnapshot> previous,bool allowDraft=false)
+    {
+        if(!double.IsFinite(angle))throw new ArgumentOutOfRangeException(nameof(angle));
+        if(!double.IsFinite(pivotX)||!double.IsFinite(pivotY))throw new ArgumentOutOfRangeException(nameof(pivotX));
+        double rad=angle*Math.PI/180.0,cos=Math.Cos(rad),sin=Math.Sin(rad);
+        return TryTransform(result,sheetIndex,indices,(_,p)=>
         {
-            if(!aroundCommonCenter)return PlacementGeometry.RotateAroundCenter(p,angle);
             var oldBounds=PlacementGeometry.RotatedCutBounds(p.Part,p.RotationDegrees,p.Mirrored);
             var nextAngle=PlacementGeometry.Normalize(p.RotationDegrees+angle);
             var nextBounds=PlacementGeometry.RotatedCutBounds(p.Part,nextAngle,p.Mirrored);
-            double rad=angle*Math.PI/180,cos=Math.Cos(rad),sin=Math.Sin(rad);
-            double tx=p.OriginX-oldBounds.MinX-cx,ty=p.OriginY-oldBounds.MinY-cy;
-            double nx=cx+tx*cos-ty*sin,ny=cy+tx*sin+ty*cos;
-            return p with {OriginX=nx+nextBounds.MinX,OriginY=ny+nextBounds.MinY,RotationDegrees=nextAngle};
+            double tx=p.OriginX-oldBounds.MinX-pivotX,ty=p.OriginY-oldBounds.MinY-pivotY;
+            double nx=pivotX+tx*cos-ty*sin,ny=pivotY+tx*sin+ty*cos;
+            PlacementCamSettings? newCam=p.Cam;
+            if(p.Cam?.CustomMicrojoints is {Count:>0} mjs)
+            {
+                var rotatedMjs=new List<CustomMicrojoint>(mjs.Count);
+                foreach(var mj in mjs)
+                {
+                    double mx=mj.WorldX-pivotX,my=mj.WorldY-pivotY;
+                    rotatedMjs.Add(mj with {WorldX=pivotX+mx*cos-my*sin,WorldY=pivotY+mx*sin+my*cos});
+                }
+                newCam=p.Cam with {CustomMicrojoints=rotatedMjs};
+            }
+            return p with {OriginX=nx+nextBounds.MinX,OriginY=ny+nextBounds.MinY,RotationDegrees=nextAngle,Cam=newCam};
         },out reason,out previous,allowDraft);
     }
+
     /// <summary>Reflect selected parts in the sheet's vertical axis through
     /// the shared group center (or each individual part center). Only call when
     /// the operator explicitly confirms mirroring is technologically allowed.</summary>

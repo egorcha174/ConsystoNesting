@@ -1473,6 +1473,34 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
                 settingsObj.GetType().GetMethod("Save")!.Invoke(settingsObj, null);
             }
         }
+        // Free rotate with pivot & lever + exact angle input in WebView2
+        if (session.Layout != null && session.Layout.Sheets.Count > 0 && session.Layout.Sheets[0].Placements.Count > 0)
+        {
+            editorType.GetMethod("SelectAll")!.Invoke(view, null);
+            double rotBeforeFree = session.Layout.Sheets[0].Placements[0].RotationDegrees;
+            for (int w = 0; w < 20; w++) { Application.DoEvents(); await Task.Delay(30); }
+            var freeRotUi = await EvalWeb("(() => { const b=document.getElementById('btnFreeRotate'), inp=document.getElementById('inpCustomAngle'); if(!b||!inp||b.offsetParent===null) return 'missing'; b.click(); const on=b.classList.contains('is-on'); inp.value='23.5'; inp.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); return on ? 'ok' : 'not-on'; })()");
+            if (freeRotUi != "ok") throw new Exception("Free rotate UI check failed: " + freeRotUi);
+            for (int w = 0; w < 25; w++)
+            {
+                Application.DoEvents();
+                await Task.Delay(40);
+                if (Math.Abs(PlacementGeometry.Normalize(session.Layout.Sheets[0].Placements[0].RotationDegrees - (rotBeforeFree + 23.5))) < 0.05)
+                    break;
+            }
+            if (Math.Abs(PlacementGeometry.Normalize(session.Layout.Sheets[0].Placements[0].RotationDegrees - (rotBeforeFree + 23.5))) >= 0.05)
+                throw new Exception($"Expected +23.5 deg rotation via custom angle input, got {session.Layout.Sheets[0].Placements[0].RotationDegrees}");
+            var rotAroundMethod = editorType.GetMethod("RotateSelectedAround")!;
+            bool rotAroundOk = (bool)rotAroundMethod.Invoke(view, new object[] { -23.5d, 100d, 100d })!;
+            if (!rotAroundOk || Math.Abs(PlacementGeometry.Normalize(session.Layout.Sheets[0].Placements[0].RotationDegrees - rotBeforeFree)) >= 0.05)
+                throw new Exception("RotateSelectedAround did not restore expected angle");
+            var undoMethod = editorType.GetMethod("Undo")!;
+            undoMethod.Invoke(view, null);
+            undoMethod.Invoke(view, null);
+            await EvalWeb("(() => { document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); return true; })()");
+            Console.WriteLine("PASS: Free rotate lever mode, custom angle input (23.5°), and RotateSelectedAround verified in WebView2");
+        }
+
         if(!(bool)hasUnsaved.Invoke(form,null)!)throw new Exception("Modified project should report HasUnsavedChanges=true.");
         Console.WriteLine("PASS: Unsaved project dirty tracking verified");
     }

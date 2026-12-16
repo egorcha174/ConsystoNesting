@@ -4,7 +4,10 @@ namespace Consysto.Nesting.Core;
 /// aside and shown in the window; the live layout is untouched until the
 /// operator presses Apply.</summary>
 public sealed record LayoutProposal(Guid Id,Guid ExperimentId,string BaseRevision,
-    NestingResult Layout,DateTimeOffset CreatedUtc,string? Note);
+    NestingResult Layout,DateTimeOffset CreatedUtc,string? Note,
+    string? ProposalRevision=null,
+    IReadOnlyList<PartDefinition>? UpdatedParts=null,
+    Action? OnApplied=null);
 
 /// <summary>Owns the live session plus private experiment copies and the single
 /// pending proposal. Used by the desktop window and by tests, so the rules are
@@ -72,8 +75,11 @@ public sealed class LayoutWorkspace
                 "В эксперименте не совпадает количество деталей.");
         if(!LayoutSafety.ValidateAll(experiment.Layout,out string reason))
             return LayoutCommandResult.Fail("Раскладка содержит ошибки: "+reason);
+        var snapshot=CloneLayout(experiment.Layout);
+        string proposalRev=LayoutSession.ComputeRevision(Session.Parts,snapshot);
+        experiment.Freeze();
         Pending=new LayoutProposal(Guid.NewGuid(),experiment.Id,experiment.BaseRevision,
-            experiment.Layout,DateTimeOffset.UtcNow,note);
+            snapshot,DateTimeOffset.UtcNow,note,proposalRev);
         ProposalChanged?.Invoke();
         return LayoutCommandResult.Success;
     }
@@ -99,8 +105,43 @@ public sealed class LayoutWorkspace
                 "В предложенной раскладке не совпадает количество деталей.");
         if(!LayoutSafety.ValidateAll(candidateLayout,out string reason))
             return LayoutCommandResult.Fail("Раскладка содержит ошибки: "+reason);
+        var snapshot=CloneLayout(candidateLayout);
+        string proposalRev=LayoutSession.ComputeRevision(Session.Parts,snapshot);
         Pending=new LayoutProposal(Guid.NewGuid(),Guid.Empty,expectedRevision,
-            candidateLayout,DateTimeOffset.UtcNow,note);
+            snapshot,DateTimeOffset.UtcNow,note,proposalRev);
+        ProposalChanged?.Invoke();
+        return LayoutCommandResult.Success;
+    }
+
+    /// <summary>Submits a candidate layout together with updated part quantities (e.g. kit_fill)
+    /// for operator confirmation.</summary>
+    public LayoutCommandResult ProposePartsAndLayout(IReadOnlyList<PartDefinition> updatedParts,
+        NestingResult candidateLayout,string expectedRevision,string? note,Action? onApplied=null)
+    {
+        ArgumentNullException.ThrowIfNull(updatedParts);
+        ArgumentNullException.ThrowIfNull(candidateLayout);
+        if(Pending!=null)
+            return LayoutCommandResult.Fail(
+                "Уже есть предложение, ожидающее решения оператора.");
+        if(Session.Layout==null)
+            return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(!string.Equals(expectedRevision,Session.RevisionId,StringComparison.Ordinal))
+            return LayoutCommandResult.Fail(
+                "Раскладка изменилась с момента запуска расчёта.");
+        if(!SameOptions(candidateLayout,Session.Layout))
+            return LayoutCommandResult.Fail("Параметры листа изменились.");
+        if(updatedParts.Count!=Session.LayerMaps.Count)
+            return LayoutCommandResult.Fail("Состав деталей изменился.");
+        if(candidateLayout.TotalCount!=updatedParts.Sum(p=>p.Quantity))
+            return LayoutCommandResult.Fail(
+                "В предложенной раскладке не совпадает количество деталей.");
+        if(!LayoutSafety.ValidateAll(candidateLayout,out string reason))
+            return LayoutCommandResult.Fail("Раскладка содержит ошибки: "+reason);
+        var snapshot=CloneLayout(candidateLayout);
+        var partsCopy=updatedParts.ToArray();
+        string proposalRev=LayoutSession.ComputeRevision(partsCopy,snapshot);
+        Pending=new LayoutProposal(Guid.NewGuid(),Guid.Empty,expectedRevision,
+            snapshot,DateTimeOffset.UtcNow,note,proposalRev,partsCopy,onApplied);
         ProposalChanged?.Invoke();
         return LayoutCommandResult.Success;
     }
@@ -111,7 +152,8 @@ public sealed class LayoutWorkspace
         var proposal=Pending;
         if(proposal==null)return LayoutCommandResult.Fail("Нет предложения.");
         if(Session.Layout==null||
-           !string.Equals(proposal.BaseRevision,Session.RevisionId,StringComparison.Ordinal))
+           !string.Equals(proposal.BaseRevision,Session.RevisionId,StringComparison.Ordinal)||
+           !SameOptions(proposal.Layout,Session.Layout))
         {
             ClearPending();
             Session.RecordAttempt("experiment-stale",
@@ -119,6 +161,37 @@ public sealed class LayoutWorkspace
                 "ревизия предложения "+proposal.BaseRevision);
             return LayoutCommandResult.Fail(
                 "Раскладка изменилась после создания предложения. Изменения не применены.");
+        }
+        var targetParts=proposal.UpdatedParts??Session.Parts;
+        if(proposal.UpdatedParts!=null&&proposal.UpdatedParts.Count!=Session.LayerMaps.Count)
+        {
+            ClearPending();
+            Session.RecordAttempt("experiment-stale",
+                "Предложение ИИ отклонено: состав деталей изменился",false,
+                "ревизия предложения "+proposal.BaseRevision);
+            return LayoutCommandResult.Fail(
+                "Состав деталей изменился после создания предложения. Изменения не применены.");
+        }
+        if(proposal.Layout.TotalCount!=targetParts.Sum(p=>p.Quantity))
+        {
+            ClearPending();
+            Session.RecordAttempt("experiment-reject",
+                "Предложение ИИ отклонено: несоответствие количества деталей",false,
+                proposal.Note);
+            return LayoutCommandResult.Fail(
+                "Количество деталей в предложении не соответствует ожидаемому.");
+        }
+        if(proposal.ProposalRevision!=null&&
+           !string.Equals(proposal.ProposalRevision,
+               LayoutSession.ComputeRevision(targetParts,proposal.Layout),
+               StringComparison.Ordinal))
+        {
+            ClearPending();
+            Session.RecordAttempt("experiment-reject",
+                "Предложение ИИ отклонено: содержимое предложения изменилось",false,
+                proposal.Note);
+            return LayoutCommandResult.Fail(
+                "Содержимое предложения изменилось после создания. Изменения не применены.");
         }
         if(!LayoutSafety.ValidateAll(proposal.Layout,out string reason))
         {
@@ -129,10 +202,22 @@ public sealed class LayoutWorkspace
         }
         var changed=ChangedIds(Session.Layout,proposal.Layout);
         var metrics=NestingQuality.Measure(proposal.Layout);
-        Session.AdoptLayout(proposal.Layout,"experiment-apply",
-            $"Применено предложение ИИ: листов {proposal.Layout.Sheets.Count}, "+
-            $"использование {Utilization(proposal.Layout):0.##}%, изменено размещений "+
-            $"{changed.Length}",true,proposal.Note,changed);
+        if(proposal.UpdatedParts!=null)
+        {
+            proposal.OnApplied?.Invoke();
+            Session.AdoptPartsAndLayout(proposal.UpdatedParts,proposal.Layout,"experiment-apply",
+                $"Применено предложение ИИ: листов {proposal.Layout.Sheets.Count}, "+
+                $"использование {Utilization(proposal.Layout):0.##}%, изменено размещений "+
+                $"{changed.Length}",true,proposal.Note,changed);
+        }
+        else
+        {
+            Session.AdoptLayout(proposal.Layout,"experiment-apply",
+                $"Применено предложение ИИ: листов {proposal.Layout.Sheets.Count}, "+
+                $"использование {Utilization(proposal.Layout):0.##}%, изменено размещений "+
+                $"{changed.Length}",true,proposal.Note,changed);
+            proposal.OnApplied?.Invoke();
+        }
         experiments.Remove(proposal.ExperimentId);
         ClearPending();
         return new LayoutCommandResult(true,
@@ -164,6 +249,25 @@ public sealed class LayoutWorkspace
             .Where(e=>e.TouchedUtc<limit)
             .Select(e=>e.Id).ToArray())
             experiments.Remove(expired);
+    }
+
+    private static NestingResult CloneLayout(NestingResult source)
+    {
+        var copy=new NestingResult{Options=source.Options};
+        foreach(var sheet in source.Sheets.OrderBy(s=>s.Index))
+        {
+            var target=new NestingSheet
+            {
+                Index=sheet.Index,
+                Material=sheet.Material,
+                ThicknessMm=sheet.ThicknessMm,
+                Options=sheet.Options
+            };
+            target.Placements.AddRange(sheet.Placements);
+            target.Graphics.AddRange(sheet.Graphics);
+            copy.Sheets.Add(target);
+        }
+        return copy;
     }
 
     private static bool SameOptions(NestingResult a,NestingResult b)=>

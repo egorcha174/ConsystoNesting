@@ -15,6 +15,18 @@
     lastPreviewCheck: 0,
     additive: false
   };
+  var freeRotate = {
+    active: false,
+    pivotX: 0, pivotY: 0,
+    armAngleRad: 0,
+    startArmAngleRad: 0,
+    startMouseAngleRad: 0,
+    deltaDeg: 0,
+    shiftSnap: false,
+    hoverPart: null,
+    pendingCommit: false,
+    pendingTimer: 0
+  };
   var settingsDraft = { presets: [], palette: null, themeMode: 'system', language: 'auto' };
   var layerModalState = null;
   var confirmCallback = null;
@@ -366,12 +378,21 @@
         if (!variant) continue;
 
         var activeDrag = interaction.mode === 'drag' && pl.selected;
+        var activeFreeRot = freeRotate.active && pl.selected &&
+          (interaction.mode === 'freeRotateArm' || freeRotate.pendingCommit) &&
+          Math.abs(freeRotate.deltaDeg) > 1e-4;
         var dx = activeDrag ? interaction.dxMm : 0;
         var dy = activeDrag ? interaction.dyMm : 0;
         var problem = pl.problem || pl.conflict || (activeDrag && !interaction.dragValid);
 
         ctx.save();
-        ctx.translate(pl.x + dx, sh - (pl.y + dy));
+        if (activeFreeRot) {
+          ctx.translate(freeRotate.pivotX, sh - freeRotate.pivotY);
+          ctx.rotate(-freeRotate.deltaDeg * Math.PI / 180);
+          ctx.translate(pl.x - freeRotate.pivotX, freeRotate.pivotY - pl.y);
+        } else {
+          ctx.translate(pl.x + dx, sh - (pl.y + dy));
+        }
 
         if (variant.cutPath) {
           if (variant.cutFillPath) {
@@ -1013,6 +1034,108 @@
       ctx.fillStyle = c.ink2;
       ctx.font = '500 10.5px "Segoe UI Variable Text","Segoe UI",sans-serif';
       ctx.fillText(line2, bx + pw * 0.5, by + 21);
+      ctx.restore();
+    }
+
+    // Free rotate pivot + lever gizmo overlay
+    if (freeRotate.active && drawTool === 'select' && state && state.layout && state.layout.selectedCount > 0 && !state.layout.reviewMode) {
+      var fg = getFreeRotateHandleWorld(m);
+      var gp = fg.pivotScr;
+      var gh = fg.handleScr;
+      ctx.save();
+      if (interaction.mode === 'freeRotateArm' || Math.abs(freeRotate.deltaDeg) > 0.05) {
+        var baseEnd = worldToScreen(
+          freeRotate.pivotX + Math.cos(freeRotate.armAngleRad) * fg.armLenMm,
+          freeRotate.pivotY + Math.sin(freeRotate.armAngleRad) * fg.armLenMm, m);
+        ctx.strokeStyle = c.ink3;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(gp.x, gp.y);
+        ctx.lineTo(baseEnd.x, baseEnd.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        var startCanvasAng = -freeRotate.armAngleRad;
+        var endCanvasAng = -(freeRotate.armAngleRad + freeRotate.deltaDeg * Math.PI / 180);
+        var arcR = Math.min(40, Math.max(22, fg.armLenPx * 0.42));
+        ctx.fillStyle = c.accentSoft;
+        ctx.globalAlpha = 0.45;
+        ctx.beginPath();
+        ctx.moveTo(gp.x, gp.y);
+        ctx.arc(gp.x, gp.y, arcR, startCanvasAng, endCanvasAng, freeRotate.deltaDeg > 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = c.accent;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(gp.x, gp.y, arcR, startCanvasAng, endCanvasAng, freeRotate.deltaDeg > 0);
+        ctx.stroke();
+      }
+
+      // Lever arm with crisp white halo
+      ctx.strokeStyle = c.surface;
+      ctx.lineWidth = 4.6;
+      ctx.beginPath();
+      ctx.moveTo(gp.x, gp.y);
+      ctx.lineTo(gh.x, gh.y);
+      ctx.stroke();
+      ctx.strokeStyle = c.accent;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(gp.x, gp.y);
+      ctx.lineTo(gh.x, gh.y);
+      ctx.stroke();
+
+      // Pivot target
+      var pHot = freeRotate.hoverPart === 'pivot' || interaction.mode === 'freeRotatePivot';
+      ctx.fillStyle = pHot ? c.accent : c.surface;
+      ctx.strokeStyle = c.accentInk;
+      ctx.lineWidth = pHot ? 2.4 : 1.8;
+      ctx.beginPath();
+      ctx.arc(gp.x, gp.y, pHot ? 8.5 : 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = pHot ? c.surface : c.accentInk;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(gp.x - 11, gp.y); ctx.lineTo(gp.x + 11, gp.y);
+      ctx.moveTo(gp.x, gp.y - 11); ctx.lineTo(gp.x, gp.y + 11);
+      ctx.stroke();
+
+      // Lever handle
+      var hHot = freeRotate.hoverPart === 'handle' || interaction.mode === 'freeRotateArm';
+      ctx.fillStyle = hHot ? c.accent : c.surface;
+      ctx.strokeStyle = c.accent;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(gh.x, gh.y, hHot ? 10.5 : 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = hHot ? c.surface : c.accentInk;
+      ctx.font = '700 12px "Segoe UI Variable Text","Segoe UI",sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('↻', gh.x, gh.y + 0.5);
+
+      if (interaction.mode === 'freeRotateArm' || freeRotate.hoverPart === 'handle') {
+        var angLabel = (freeRotate.deltaDeg >= 0 ? '+' : '') + fmtNum(freeRotate.deltaDeg, 1) + '°' + (freeRotate.shiftSnap ? ' · 5°' : '');
+        ctx.font = '600 12px "Segoe UI Variable Text","Segoe UI",sans-serif';
+        var aw = ctx.measureText(angLabel).width + 16;
+        var ax = Math.max(8, Math.min(m.w - aw - 8, gh.x + 14));
+        var ay = Math.max(28, Math.min(m.h - 32, gh.y - 14));
+        ctx.fillStyle = c.panel;
+        ctx.strokeStyle = c.accent;
+        ctx.lineWidth = 1.3;
+        roundRect(ctx, ax, ay, aw, 24, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = c.ink;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(angLabel, ax + aw * 0.5, ay + 12.5);
+      }
       ctx.restore();
     }
 
@@ -1673,6 +1796,38 @@
       drawCanvas();
       return;
     }
+    if (freeRotate.active && !state.layout.reviewMode && state.layout.selectedCount > 0) {
+      var fgDown = getFreeRotateHandleWorld(m);
+      var distHandle = Math.hypot(sx - fgDown.handleScr.x, sy - fgDown.handleScr.y);
+      var distPivot = Math.hypot(sx - fgDown.pivotScr.x, sy - fgDown.pivotScr.y);
+      var distArm = distToSegmentSq(sx, sy, fgDown.pivotScr.x, fgDown.pivotScr.y, fgDown.handleScr.x, fgDown.handleScr.y);
+      if (distHandle <= 15 || (distPivot > 16 && distArm <= 64)) {
+        var wArm = screenToWorld(sx, sy, m);
+        interaction.mode = 'freeRotateArm';
+        freeRotate.startMouseAngleRad = Math.atan2(wArm.y - freeRotate.pivotY, wArm.x - freeRotate.pivotX);
+        freeRotate.startArmAngleRad = freeRotate.armAngleRad;
+        freeRotate.deltaDeg = 0;
+        freeRotate.shiftSnap = !!e.shiftKey;
+        canvas.style.cursor = 'grabbing';
+        drawCanvas();
+        return;
+      }
+      if (distPivot <= 15) {
+        interaction.mode = 'freeRotatePivot';
+        canvas.style.cursor = 'move';
+        drawCanvas();
+        return;
+      }
+      var wPiv = screenToWorld(sx, sy, m);
+      var snPiv = snapPoint(wPiv.x, wPiv.y, m);
+      freeRotate.pivotX = snPiv.x;
+      freeRotate.pivotY = snPiv.y;
+      activeSnap = snPiv.snapped ? snPiv : null;
+      interaction.mode = 'freeRotatePivot';
+      canvas.style.cursor = 'move';
+      drawCanvas();
+      return;
+    }
     var hit = hitTestLocal(sx, sy, m);
     var graphicHit = hitTestGraphicLocal(sx, sy, m);
     if (graphicHit && (hit < 0 || graphicHit.id === selectedGraphicId)) {
@@ -1804,6 +1959,29 @@
       if (!insideCanvas || !state || !state.layout.hasLayout) return;
       var mHover = getCanvasMetrics();
       var wHover = screenToWorld(sx, sy, mHover);
+      if (freeRotate.active && drawTool === 'select' && state.layout.selectedCount > 0 && !state.layout.reviewMode) {
+        var fgH = getFreeRotateHandleWorld(mHover);
+        var dH = Math.hypot(sx - fgH.handleScr.x, sy - fgH.handleScr.y);
+        var dP = Math.hypot(sx - fgH.pivotScr.x, sy - fgH.pivotScr.y);
+        var dA = distToSegmentSq(sx, sy, fgH.pivotScr.x, fgH.pivotScr.y, fgH.handleScr.x, fgH.handleScr.y);
+        var prevHover = freeRotate.hoverPart;
+        if (dH <= 15 || (dP > 16 && dA <= 64)) {
+          freeRotate.hoverPart = 'handle';
+          activeSnap = null;
+          canvas.style.cursor = 'grab';
+        } else if (dP <= 15) {
+          freeRotate.hoverPart = 'pivot';
+          activeSnap = null;
+          canvas.style.cursor = 'move';
+        } else {
+          freeRotate.hoverPart = null;
+          var snPivH = snapPoint(wHover.x, wHover.y, mHover);
+          $('cursorCoords').textContent = 'X: ' + fmtNum(snPivH.x, 1) + ' · Y: ' + fmtNum(snPivH.y, 1) + (snPivH.snapped ? ' · ' + activeSnap.label : '');
+          canvas.style.cursor = 'crosshair';
+        }
+        if (prevHover !== freeRotate.hoverPart || freeRotate.hoverPart === null) drawCanvas();
+        return;
+      }
       var needsSnap = drawTool === 'line' || drawTool === 'rect' || drawTool === 'circle' || drawTool === 'arc' || drawTool === 'text' || drawTool === 'measure';
       var snHover = needsSnap ? snapPoint(wHover.x, wHover.y, mHover) : ((activeSnap = null), { x: wHover.x, y: wHover.y, snapped: false });
       $('cursorCoords').textContent = 'X: ' + fmtNum(snHover.x, 1) + ' · Y: ' + fmtNum(snHover.y, 1) + (snHover.snapped ? ' · ' + activeSnap.label : '');
@@ -1870,6 +2048,32 @@
       }
       interaction.curWorld = { x: snCur.x, y: snCur.y };
       $('cursorCoords').textContent = 'X: ' + fmtNum(snCur.x, 1) + ' · Y: ' + fmtNum(snCur.y, 1);
+      drawCanvas();
+      return;
+    }
+    if (interaction.mode === 'freeRotatePivot') {
+      var mPiv = getCanvasMetrics();
+      var rawPiv = screenToWorld(sx, sy, mPiv);
+      var snPivM = snapPoint(rawPiv.x, rawPiv.y, mPiv);
+      freeRotate.pivotX = snPivM.x;
+      freeRotate.pivotY = snPivM.y;
+      $('cursorCoords').textContent = 'X: ' + fmtNum(snPivM.x, 1) + ' · Y: ' + fmtNum(snPivM.y, 1) + (snPivM.snapped ? ' · ' + activeSnap.label : '');
+      drawCanvas();
+      return;
+    }
+    if (interaction.mode === 'freeRotateArm') {
+      activeSnap = null;
+      var mArm = getCanvasMetrics();
+      var wArmM = screenToWorld(sx, sy, mArm);
+      var curMouseAng = Math.atan2(wArmM.y - freeRotate.pivotY, wArmM.x - freeRotate.pivotX);
+      var diffRad = curMouseAng - freeRotate.startMouseAngleRad;
+      var prevRad = freeRotate.deltaDeg * Math.PI / 180;
+      while (diffRad - prevRad > Math.PI) diffRad -= Math.PI * 2;
+      while (diffRad - prevRad < -Math.PI) diffRad += Math.PI * 2;
+      var deg = diffRad * 180 / Math.PI;
+      freeRotate.shiftSnap = !!e.shiftKey;
+      if (freeRotate.shiftSnap) deg = Math.round(deg / 5) * 5;
+      freeRotate.deltaDeg = deg;
       drawCanvas();
       return;
     }
@@ -1961,6 +2165,29 @@
       if(kind==='Circle'){payload.x1=p1.x;payload.y1=p1.y;payload.x2=Math.max(0.5,Math.hypot(p2.x-p1.x,p2.y-p1.y));payload.y2=0;}
       else { if(e.shiftKey && kind==='Rectangle'){var side=Math.max(Math.abs(p2.x-p1.x),Math.abs(p2.y-p1.y));p2.x=p1.x+(p2.x<p1.x?-side:side);p2.y=p1.y+(p2.y<p1.y?-side:side);} if(e.shiftKey && kind==='Line'){var a=Math.atan2(p2.y-p1.y,p2.x-p1.x),sn=Math.round(a/(Math.PI/4))*(Math.PI/4),ln=Math.hypot(p2.x-p1.x,p2.y-p1.y);p2.x=p1.x+Math.cos(sn)*ln;p2.y=p1.y+Math.sin(sn)*ln;} if(kind==='Rectangle'){payload.x1=Math.min(p1.x,p2.x);payload.y1=Math.min(p1.y,p2.y);payload.x2=Math.abs(p2.x-p1.x);payload.y2=Math.abs(p2.y-p1.y);} else {payload.x1=p1.x;payload.y1=p1.y;payload.x2=p2.x;payload.y2=p2.y;} }
       if(Math.hypot(p2.x-p1.x,p2.y-p1.y)>0.5) act('addGraphic',payload); drawCanvas(); return;
+    }
+    if (mode === 'freeRotatePivot') {
+      activeSnap = null;
+      drawCanvas();
+      return;
+    }
+    if (mode === 'freeRotateArm') {
+      var commitDeg = Math.round(freeRotate.deltaDeg * 100) / 100;
+      if (Math.abs(commitDeg) > 0.01) {
+        freeRotate.pendingCommit = true;
+        freeRotate.armAngleRad = freeRotate.startArmAngleRad + commitDeg * Math.PI / 180;
+        clearTimeout(freeRotate.pendingTimer);
+        freeRotate.pendingTimer = setTimeout(function () {
+          freeRotate.pendingCommit = false;
+          freeRotate.deltaDeg = 0;
+          drawCanvas();
+        }, 500);
+        act('rotateAround', { deg: commitDeg, pivotX: freeRotate.pivotX, pivotY: freeRotate.pivotY });
+      } else {
+        freeRotate.deltaDeg = 0;
+        drawCanvas();
+      }
+      return;
     }
     if (mode === 'graphicDrag') { if(Math.abs(interaction.dxMm)>0.02||Math.abs(interaction.dyMm)>0.02) act('moveGraphic',{id:interaction.graphicId,dx:interaction.dxMm,dy:interaction.dyMm}); interaction.dxMm=0;interaction.dyMm=0;drawCanvas();return; }
 
@@ -2074,6 +2301,11 @@
 
   function renderAll() {
     if (!state) return;
+    if (freeRotate.pendingCommit) {
+      freeRotate.pendingCommit = false;
+      freeRotate.deltaDeg = 0;
+      clearTimeout(freeRotate.pendingTimer);
+    }
     $('appVersion').textContent = state.version;
     var busy = !!state.busy;
     var l = state.layout;
@@ -2521,16 +2753,113 @@
       (l.occupiedFootprint ? I18N.t('js.summaryOccupied', { fp: l.occupiedFootprint }) : '');
   }
 
+  function getSelectionBoundsWorld() {
+    var sheet = activeSheetObj();
+    if (!sheet || !sheet.placements) return null;
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, cnt = 0;
+    for (var i = 0; i < sheet.placements.length; i++) {
+      var pl = sheet.placements[i];
+      if (!pl.selected) continue;
+      if (pl.minX < minX) minX = pl.minX;
+      if (pl.minY < minY) minY = pl.minY;
+      if (pl.maxX > maxX) maxX = pl.maxX;
+      if (pl.maxY > maxY) maxY = pl.maxY;
+      cnt++;
+    }
+    if (cnt === 0 || !Number.isFinite(minX)) return null;
+    var cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
+    return { minX: minX, minY: minY, maxX: maxX, maxY: maxY, cx: cx, cy: cy, radius: Math.hypot(maxX - minX, maxY - minY) * 0.5 };
+  }
+
+  function getFreeRotateHandleWorld(m) {
+    var b = getSelectionBoundsWorld();
+    var armLenMm = Math.max(75 / m.scale, Math.min(180 / m.scale, (b ? b.radius : 60) * 0.75));
+    var ang = freeRotate.armAngleRad + freeRotate.deltaDeg * Math.PI / 180;
+    var hx = freeRotate.pivotX + Math.cos(ang) * armLenMm;
+    var hy = freeRotate.pivotY + Math.sin(ang) * armLenMm;
+    var pivotScr = worldToScreen(freeRotate.pivotX, freeRotate.pivotY, m);
+    var handleScr = worldToScreen(hx, hy, m);
+    return {
+      armLenMm: armLenMm,
+      armLenPx: Math.hypot(handleScr.x - pivotScr.x, handleScr.y - pivotScr.y),
+      pivotScr: pivotScr,
+      handleScr: handleScr
+    };
+  }
+
+  function distToSegmentSq(px, py, x1, y1, x2, y2) {
+    var dx = x2 - x1, dy = y2 - y1;
+    var lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6) return (px - x1) * (px - x1) + (py - y1) * (py - y1);
+    var t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    var qx = x1 + t * dx, qy = y1 + t * dy;
+    return (px - qx) * (px - qx) + (py - qy) * (py - qy);
+  }
+
+  function enterFreeRotate() {
+    if (!state || state.busy || !state.layout || state.layout.selectedCount <= 0 || state.layout.reviewMode) return;
+    if (drawTool !== 'select') setDrawTool('select');
+    var b = getSelectionBoundsWorld();
+    if (!b) return;
+    freeRotate.active = true;
+    freeRotate.pivotX = b.cx;
+    freeRotate.pivotY = b.cy;
+    freeRotate.armAngleRad = 0;
+    freeRotate.deltaDeg = 0;
+    freeRotate.hoverPart = null;
+    freeRotate.pendingCommit = false;
+    if ($('btnFreeRotate')) $('btnFreeRotate').classList.add('is-on');
+    setStatus(I18N.t('js.freeRotStatus'));
+    drawCanvas();
+  }
+
+  function exitFreeRotate() {
+    if (!freeRotate.active && !freeRotate.pendingCommit) return;
+    freeRotate.active = false;
+    freeRotate.deltaDeg = 0;
+    freeRotate.hoverPart = null;
+    freeRotate.pendingCommit = false;
+    clearTimeout(freeRotate.pendingTimer);
+    activeSnap = null;
+    if ($('btnFreeRotate')) $('btnFreeRotate').classList.remove('is-on');
+    drawCanvas();
+  }
+
+  function commitCustomAngleInput() {
+    var inp = $('inpCustomAngle');
+    if (!inp) return;
+    var raw = String(inp.value || '').trim().replace(',', '.');
+    if (!raw) return;
+    var deg = Number(raw);
+    if (!Number.isFinite(deg) || Math.abs(deg) <= 1e-6) return;
+    if (freeRotate.active) {
+      freeRotate.armAngleRad += deg * Math.PI / 180;
+      act('rotateAround', { deg: deg, pivotX: freeRotate.pivotX, pivotY: freeRotate.pivotY });
+    } else {
+      act('rotate', { deg: deg, individually: false });
+    }
+    inp.value = '';
+    inp.blur();
+    if (canvas && canvas.focus) canvas.focus();
+  }
+
   function renderSelectionBar() {
     var l = state.layout;
     var bar = $('selectionBar');
     if (state.busy || !l.hasLayout || l.selectedCount <= 0 || drawTool === 'contour') {
+      if (freeRotate.active) exitFreeRotate();
       bar.hidden = true;
       return;
     }
+    if (l.reviewMode && freeRotate.active) exitFreeRotate();
     bar.hidden = false;
     $('selCountPill').textContent = I18N.t('js.selCount', { n: l.selectedCount });
     $('btnRotEach').disabled = l.selectedCount < 2;
+    if ($('btnFreeRotate')) {
+      $('btnFreeRotate').disabled = !!l.reviewMode;
+      $('btnFreeRotate').classList.toggle('is-on', freeRotate.active);
+    }
+    if ($('inpCustomAngle')) $('inpCustomAngle').disabled = !!l.reviewMode;
     $('btnAlignDrop').disabled = l.selectedCount < 2;
     $('btnDistDrop').disabled = l.selectedCount < 3;
     $('btnUndoFloat').disabled = !l.canUndo;
@@ -2918,6 +3247,7 @@
       if (l.selectedCount > 1) {
         items.push({ label: I18N.t('js.ctxRotEach90'), disabled: !canEdit, run: function () { act('rotate', { deg: -90, individually: true }); } });
       }
+      items.push({ label: I18N.t('js.ctxFreeRot'), disabled: !canEdit, run: function () { enterFreeRotate(); } });
       items.push({ label: I18N.t('js.ctxMirror'), disabled: !canEdit, run: function () { act('mirror'); } });
       items.push({ label: I18N.t('js.ctxSelectContours'), disabled: !canEdit, run: function () { setDrawTool('contour'); } });
       if (l.selectedCount === 2) {
@@ -3651,6 +3981,20 @@
     if (bootStyle && bootStyle.parentNode) bootStyle.parentNode.removeChild(bootStyle);
   });
   Caramel.on('cu:palette', function () { drawCanvas(); if (state) renderSheetsSidebar(); });
+  if ($('inpCustomAngle')) {
+    $('inpCustomAngle').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        commitCustomAngleInput();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.value = '';
+        this.blur();
+      }
+    });
+  }
   document.documentElement.addEventListener('cu:palette', function () {
     drawCanvas();
     if (state) renderSheetsSidebar();
@@ -3692,6 +4036,11 @@
     if (rotB && !rotB.disabled) { act('rotate', { deg: Number(rotB.dataset.rot), individually: false }); return; }
     var rotEachB = e.target.closest('[data-rot-each]');
     if (rotEachB && !rotEachB.disabled) { act('rotate', { deg: Number(rotEachB.dataset.rotEach), individually: true }); return; }
+    if (e.target.closest('#btnFreeRotate')) {
+      if (freeRotate.active) exitFreeRotate();
+      else enterFreeRotate();
+      return;
+    }
     var alignB = e.target.closest('[data-align]');
     if (alignB) { hideMenus(); act('align', { mode: alignB.dataset.align }); return; }
     var distB = e.target.closest('[data-dist]');
@@ -4464,6 +4813,7 @@
   // Ribbon tabs and sheet-graphics tools
   function setDrawTool(tool) {
     drawTool = tool || 'select';
+    if (drawTool !== 'select' && freeRotate.active) exitFreeRotate();
     arcPoints = [];
     if (drawTool !== 'measure') measureState = { p1: null, p2: null, locked: false, circle: null, hoverCircle: null };
     if (drawTool !== 'contour') { selectedContours.clear(); hoveredContourKey = null; }
@@ -5079,6 +5429,7 @@
         drawCanvas();
         return;
       }
+      if (freeRotate.active) { exitFreeRotate(); return; }
       setDrawTool('select');
       if (!$('textPromptBackdrop').hidden) { closeQuickText(); return; }
       hideMenus();
@@ -5086,6 +5437,22 @@
     }
     if (e.target.closest('input,select,textarea')) return;
     if (!state || state.busy) return;
+
+    if (e.code === 'KeyR' && !e.ctrlKey && !e.altKey && drawTool === 'select' && state.layout && state.layout.selectedCount > 0 && !state.layout.reviewMode) {
+      e.preventDefault();
+      if (freeRotate.active) exitFreeRotate();
+      else enterFreeRotate();
+      return;
+    }
+    if (freeRotate.active && !e.ctrlKey && !e.altKey && ((e.key >= '0' && e.key <= '9') || e.key === '-' || e.key === '+')) {
+      var angInp = $('inpCustomAngle');
+      if (angInp && !angInp.disabled) {
+        e.preventDefault();
+        angInp.focus();
+        angInp.value = e.key;
+        return;
+      }
+    }
 
     if (e.key === 'Delete' && selectedGraphicId) { e.preventDefault(); act('removeGraphic',{id:selectedGraphicId}); selectedGraphicId=null; selectedGraphicSheetIndex=-1; return; }
     if (e.ctrlKey && e.code === 'KeyZ') { e.preventDefault(); act('undo'); return; }

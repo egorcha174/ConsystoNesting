@@ -372,6 +372,21 @@ public sealed class LayoutSession
         return LayoutCommandResult.Success;
     }
 
+    public LayoutCommandResult RotateAround(int sheetIndex,IReadOnlyCollection<int> indices,
+        double degrees,double pivotX,double pivotY,bool allowDraft=true)
+    {
+        if(Layout==null)return LayoutCommandResult.Fail("Раскладка не создана.");
+        if(indices.Count==0)return LayoutCommandResult.Fail("Нет выбранных деталей.");
+        if(!double.IsFinite(degrees)||!double.IsFinite(pivotX)||!double.IsFinite(pivotY))
+            return LayoutCommandResult.Fail("Недопустимый угол или точка вращения.");
+        var before=Stamp();
+        var ids=IdsAt(sheetIndex,indices);
+        if(!LayoutGroupCommands.RotateAroundPoint(Layout,sheetIndex,indices,degrees,pivotX,pivotY,out var reason,out _,allowDraft))
+            return LayoutCommandResult.Fail(reason);
+        Record("rotate",$"Поворот {indices.Count} дет. на {Fmt(degrees)}° вокруг ({Fmt(pivotX)}, {Fmt(pivotY)})",ids,before);
+        return LayoutCommandResult.Success;
+    }
+
     public LayoutCommandResult Mirror(int sheetIndex,IReadOnlyCollection<int> indices,
         bool allowDraft=true)
     {
