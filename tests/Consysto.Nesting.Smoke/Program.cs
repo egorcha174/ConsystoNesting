@@ -3051,6 +3051,37 @@ try
         }
         Check(invalidStepRejected, "Optimize rejects RotationStepDegrees=100");
 
+        // Regression 23c: Reference identity for value-equal PartDefinition clones across Core collections & tuple caches
+        var refA = MakeWinRect("RefClone", 120, 80);
+        var refB = refA with { };
+        Check(refA.Equals(refB) && !ReferenceEquals(refA, refB),
+            "Test fixture creates distinct value-equal PartDefinition instances");
+        var cmpSetLong = new HashSet<(PartDefinition, long, bool)>(PartTupleComparers.PartLongBool)
+            { (refA, 0L, false), (refB, 0L, false), (refA, 0L, false) };
+        var cmpSetDouble = new HashSet<(PartDefinition, double, bool)>(PartTupleComparers.PartDoubleBool)
+            { (refA, 90.0, false), (refB, 90.0, false) };
+        var cmpSetInt = new HashSet<(PartDefinition, int)>(PartTupleComparers.PartInt)
+            { (refA, 1), (refB, 1) };
+        var cmpSetLong4 = new HashSet<(PartDefinition, long, bool, long)>(PartTupleComparers.PartLongBoolLong)
+            { (refA, 0L, false, 100L), (refB, 0L, false, 100L) };
+        var cmpSetLabel = new HashSet<(PartDefinition, long, bool, int, long, long)>(PartTupleComparers.PartLabelKey)
+            { (refA, 0L, false, 1, 100L, 50L), (refB, 0L, false, 1, 100L, 50L) };
+        Check(cmpSetLong.Count == 2 && cmpSetDouble.Count == 2 && cmpSetInt.Count == 2 && cmpSetLong4.Count == 2 && cmpSetLabel.Count == 2,
+            "PartTupleComparers distinguish value-equal PartDefinition instances");
+        var refCloneOpts = new NestingOptions(600, 400, 8, 10);
+        var refCloneFast = FastRectanglePacker.Pack(new[] { refA, refB }, refCloneOpts, attempts: 6);
+        var refCloneOpt = IrregularNestingOptimizer.Optimize(new[] { refA, refB }, refCloneOpts,
+            new IrregularNestingSettings(Trials: 2, RotationStepDegrees: 90, TimeLimitSeconds: 4));
+        var refCloneOptParts = refCloneOpt.Layout.Sheets.SelectMany(s => s.Placements).Select(p => p.Part).ToArray();
+        bool bothRefsPreserved = refCloneFast.TotalCount == 2 && refCloneOpt.Layout.TotalCount == 2 &&
+            LayoutSafety.ValidateAll(refCloneOpt.Layout, out _) &&
+            refCloneOptParts.Any(p => ReferenceEquals(p, refA)) &&
+            refCloneOptParts.Any(p => ReferenceEquals(p, refB));
+        Check(bothRefsPreserved, "Packers preserve both value-equal PartDefinition references");
+        var refCloneReport = ProductionAnalysis.BuildReport(new[] { refA, refB }, refCloneOpt.Layout);
+        Check(refCloneReport.Parts.Count == 2 && refCloneReport.Parts.All(r => r.Quantity == 1) && refCloneReport.PartCount == 2,
+            "ProductionAnalysis.BuildReport keeps distinct rows for distinct PartDefinition references");
+
         // Regression 24: Priority #4 ALNS EjectionChain, MultiSheetGlobal & ContourPocketRepair on 2-sheet layout
         var alnsRectA = MakeWinRect("AlnsA", 350, 260) with { Quantity = 4 };
         var alnsRectB = MakeWinRect("AlnsB", 180, 120) with { Quantity = 3 };

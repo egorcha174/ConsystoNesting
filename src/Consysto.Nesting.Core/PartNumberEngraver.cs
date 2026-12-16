@@ -168,7 +168,7 @@ public static class PartNumberEngraver
         IReadOnlyList<PartDefinition>? sourceParts = null)
     {
         var numbers = BuildNumberMap(sourceParts, layout);
-        var cache = new Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), PlacementEngravingInfo>();
+        var cache = new Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), PlacementEngravingInfo>(PartTupleComparers.PartLongBool);
         foreach (var sheet in layout.Sheets)
         {
             foreach (var pl in sheet.Placements)

@@ -32,7 +32,7 @@ public static class ProductionAnalysis
 {
  private const double Scale = NestingPolygonGeometry.Scale;
  private const double ChordGuardMm = 0.04;
- private static readonly ConcurrentDictionary<(PartDefinition Part, long Ang100, bool Mirrored, long Clear100), Paths64> InflatedPartCache = new();
+ private static readonly ConcurrentDictionary<(PartDefinition Part, long Ang100, bool Mirrored, long Clear100), Paths64> InflatedPartCache = new(PartTupleComparers.PartLongBoolLong);
 
  public static IReadOnlyList<RemnantRectangle> FindRectangularRemnants(NestingSheet sheet,NestingOptions o,double kerfAllowanceMm=1,double minimumDimensionMm=100)
  {
@@ -565,8 +565,8 @@ public static class ProductionAnalysis
  public static ProductionReport BuildReport(IReadOnlyList<PartDefinition> parts,NestingResult layout,ProductionSettings? settings=null)
  {
   ArgumentNullException.ThrowIfNull(parts);ArgumentNullException.ThrowIfNull(layout);settings??=ProductionSettings.Default;Validate(settings);
-  var metrics=new Dictionary<PartDefinition,(double Area,double Cut,double Eng,int Pierce)>();
-  foreach(var p in parts.Concat(layout.Sheets.SelectMany(s=>s.Placements).Select(x=>x.Part)).Distinct())
+  var metrics=new Dictionary<PartDefinition,(double Area,double Cut,double Eng,int Pierce)>(ReferenceEqualityComparer.Instance);
+  foreach(var p in parts.Concat(layout.Sheets.SelectMany(s=>s.Placements).Select(x=>x.Part)).Distinct(PartTupleComparers.PartRef))
   {
    double area=NestingPolygonGeometry.Build(p,0,false).MaterialAreaMm2;
    var cut=Measure(p.Geometry.Elements.Where(e=>e.Layer=="CUT"));var eng=Measure(p.Geometry.Elements.Where(e=>e.Layer=="ENGRAVE"));metrics[p]=(area,cut.Length,eng.Length,cut.Pierces);
@@ -575,8 +575,8 @@ public static class ProductionAnalysis
   double dyn=double.IsFinite(settings.DynamicsFactor)&&settings.DynamicsFactor>=1.0?Math.Clamp(settings.DynamicsFactor,1.0,3.0):1.20;
   double cm=0,pm=0;
   var partRows=new List<PartProductionRow>();var warnings=new List<string>{CoreLoc.T("Деловые остатки рассчитаны по точным контурам деталей, внутренним окнам и открытым карманам с соблюдением стандартного зазора.","Usable remnants are calculated using exact part contours, internal cutouts, and open pockets while preserving the standard clearance."),CoreLoc.T("Время является оценкой по длине траекторий и режимам резки с учётом коэффициента динамики; холостые переезды и lead-in/out моделируются приближённо.","Machine time is estimated from path lengths, cutting modes, and dynamics factor; rapid moves and lead-in/out are approximated.")};
-  var partRegimes=new Dictionary<PartDefinition,(double Speed,double Pierce,string Gas)>();
-  foreach(var g in layout.Sheets.SelectMany(s=>s.Placements).GroupBy(x=>x.Part))
+  var partRegimes=new Dictionary<PartDefinition,(double Speed,double Pierce,string Gas)>(ReferenceEqualityComparer.Instance);
+  foreach(var g in layout.Sheets.SelectMany(s=>s.Placements).GroupBy(x=>x.Part,PartTupleComparers.PartRef))
   {
    var p=g.Key;var m=metrics[p];int q=g.Count();double density=settings.DensityFor(p.Material);double mass=m.Area*p.ThicknessMm*density/1e9*q;
    if(!settings.HasDensityFor(p.Material))warnings.Add(CoreLoc.T($"Для материала «{p.Material}» использована плотность по умолчанию 7850 кг/м³.",$"Default density 7850 kg/m³ used for material \"{p.Material}\"."));

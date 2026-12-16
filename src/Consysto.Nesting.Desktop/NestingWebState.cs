@@ -45,8 +45,8 @@ internal sealed class NestingWebState
     private sealed record PartSvgCache(string ViewBox, string CutSvgPath, string EngSvgPath, double MaterialAreaMm2);
 
     private readonly ConditionalWeakTable<PartDefinition, PartSvgCache> partSvgCache = new();
-    private readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), VariantPaths> variantCache = new();
-    private readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored, int Num, long Min10, long H10), (PlacementEngravingInfo Info, string Path)> labelSvgCache = new();
+    private readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), VariantPaths> variantCache = new(PartTupleComparers.PartLongBool);
+    private readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored, int Num, long Min10, long H10), (PlacementEngravingInfo Info, string Path)> labelSvgCache = new(PartTupleComparers.PartLabelKey);
     private readonly HashSet<string> sentVariantKeys = new(StringComparer.Ordinal);
     private bool clearVariantsPending = true;
     private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;

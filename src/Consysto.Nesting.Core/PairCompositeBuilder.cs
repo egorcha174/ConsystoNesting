@@ -23,7 +23,7 @@ public static class PairCompositeBuilder
     {
         var result=new List<Built>();
         double wallGap=WallGapFactor(options);
-        var used=new HashSet<PartDefinition>();
+        var used=new HashSet<PartDefinition>(ReferenceEqualityComparer.Instance);
         int guard=0;
         foreach(var host in parts)
         {

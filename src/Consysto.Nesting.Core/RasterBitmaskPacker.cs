@@ -233,7 +233,7 @@ public static class RasterBitmaskPacker
     {
         public readonly double CellMm;
         public readonly double GapMm;
-        private readonly ConcurrentDictionary<(PartDefinition Part, long Angle10000, bool Mirrored), PartRasterEntry> _entries = new();
+        private readonly ConcurrentDictionary<(PartDefinition Part, long Angle10000, bool Mirrored), PartRasterEntry> _entries = new(PartTupleComparers.PartLongBool);
         private readonly ConcurrentDictionary<PartDefinition, double> _fillRatios = new(ReferenceEqualityComparer.Instance);
         private readonly ConcurrentDictionary<PartDefinition, double> _cavityAreas = new(ReferenceEqualityComparer.Instance);
         private readonly ConcurrentDictionary<PartDefinition, double> _materialAreas = new(ReferenceEqualityComparer.Instance);
@@ -870,7 +870,7 @@ public static class RasterBitmaskPacker
                 void PullFromBox(IEnumerable<InstanceItem> orderedCandidates, TimeSpan passBudget)
                 {
                     var resSw = Stopwatch.StartNew();
-                    var absorbed = new HashSet<(PartDefinition, int)>();
+                    var absorbed = new HashSet<(PartDefinition, int)>(PartTupleComparers.PartInt);
                     double freeAreaMm2 = rFreeCells * cellMm * cellMm;
                     foreach (var item in orderedCandidates)
                     {
@@ -959,7 +959,7 @@ public static class RasterBitmaskPacker
             var desc = byMat;
             var asc = arr.OrderBy(i => cache.GetMaterialArea(i.Part)).ToArray();
             var alt = new InstanceItem[arr.Length];
-            var used = new HashSet<(PartDefinition, int)>();
+            var used = new HashSet<(PartDefinition, int)>(PartTupleComparers.PartInt);
             int hi = 0, lo = 0, w = 0;
             while (w < arr.Length)
             {
@@ -1346,7 +1346,7 @@ public static class RasterBitmaskPacker
 
         // Precompute allowed orientations for donor parts (all sheets >= 1) and pre-warm cache in parallel
         var donorOris = new Dictionary<PartDefinition, (double Angle, bool Mirrored)[]>(ReferenceEqualityComparer.Instance);
-        var warmKeys = new HashSet<(PartDefinition Part, long AngKey, bool Mirrored)>();
+        var warmKeys = new HashSet<(PartDefinition Part, long AngKey, bool Mirrored)>(PartTupleComparers.PartLongBool);
         var toWarm = new List<(PartDefinition Part, double Angle, bool Mirrored)>();
         void AddWarm(PartDefinition p, double a, bool m)
         {

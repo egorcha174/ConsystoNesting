@@ -627,7 +627,7 @@ public static class IrregularNestingOptimizer
         }
         if(pairs.Count>0)
         {
-            var removed=new HashSet<PartDefinition>();
+            var removed=new HashSet<PartDefinition>(ReferenceEqualityComparer.Instance);
             foreach(var p in pairs){removed.Add(p.Host);removed.Add(p.Occupant);}
             sources=sources.Where(p=>!removed.Contains(p))
                 .Concat(pairs.Select(x=>x.Composite)).ToArray();
@@ -643,7 +643,7 @@ public static class IrregularNestingOptimizer
         int coarseStep = settings.RotationStepDegrees >= 90 ? 90 : Math.Max(15, settings.RotationStepDegrees);
         var angles=Enumerable.Range(0,360/coarseStep)
             .Select(i=>(double)(i*coarseStep)).ToArray();
-        var shapes=new ConcurrentDictionary<(PartDefinition part,double angle,bool mirrored),NestingShape>();
+        var shapes=new ConcurrentDictionary<(PartDefinition part,double angle,bool mirrored),NestingShape>(PartTupleComparers.PartDoubleBool);
         NestingShape GetShape(PartDefinition p,double angle,bool reflected)=>
             shapes.GetOrAdd((p,PlacementGeometry.Normalize(angle),reflected),
                 static k=>NestingPolygonGeometry.Build(k.part,k.angle,k.mirrored));
@@ -2180,7 +2180,7 @@ public static class IrregularNestingOptimizer
             oldSingle.Sheets.Add(sheet);
             double oldScore=Score(oldSingle);
 
-            var groups=sheet.Placements.GroupBy(p=>p.Part).ToList();
+            var groups=sheet.Placements.GroupBy(p=>p.Part,PartTupleComparers.PartRef).ToList();
             var tempParts=groups.Select(g=>g.Key with{Quantity=g.Count()}).ToArray();
             var partMap=new Dictionary<PartDefinition,PartDefinition>(ReferenceEqualityComparer.Instance);
             var queues=new Dictionary<PartDefinition,Queue<NestingPlacement>>(ReferenceEqualityComparer.Instance);
@@ -2300,8 +2300,8 @@ public static class IrregularNestingOptimizer
 
         double sep=options.GapMm+PolygonGuardMm;
         var orthoAngles=new[]{0.0,90.0,180.0,270.0};
-        var shapeCache=new Dictionary<(PartDefinition,double,bool),NestingShape>();
-        var inflatedCache=new Dictionary<(PartDefinition,double,bool),Paths64>();
+        var shapeCache=new Dictionary<(PartDefinition,double,bool),NestingShape>(PartTupleComparers.PartDoubleBool);
+        var inflatedCache=new Dictionary<(PartDefinition,double,bool),Paths64>(PartTupleComparers.PartDoubleBool);
         foreach(var inst in instances)
         foreach(var ang in orthoAngles)
         foreach(var mir in inst.Part.AllowAutoMirror?new[]{false,true}:new[]{false})

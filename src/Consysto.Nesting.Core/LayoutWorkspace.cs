@@ -179,7 +179,7 @@ public sealed class LayoutWorkspace
             layout.Options.SheetHeightMm;
         if(sheetArea<=0)return 0;
         double material=layout.Sheets.SelectMany(s=>s.Placements)
-            .GroupBy(p=>p.Part)
+            .GroupBy(p=>p.Part,PartTupleComparers.PartRef)
             .Sum(g=>PartArea(g.Key)*g.Count());
         return material/sheetArea*100;
     }

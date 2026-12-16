@@ -29,7 +29,7 @@ internal sealed partial class MainForm : Form
     readonly CircleAddButton addSheetButton = new() { Location = new Point(55, 4) };
     readonly CheckBox manualMirrorCheck = new() { Text = AppLoc.T("Зерк.", "Mirror"), AutoSize = true, BackColor = Color.Transparent };
     readonly Label sheetsHeaderLabel = new() { Dock = DockStyle.Top, Height = 26, Text = AppLoc.T("Листы (1)", "Sheets (1)"), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0), Font = new Font("Segoe UI Semibold", 9f), ForeColor = Color.FromArgb(46, 62, 76), BackColor = Color.FromArgb(234, 240, 245) };
-    readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), NestingShape?> thumbnailShapeCache = new();
+    readonly Dictionary<(PartDefinition Part, long Angle100, bool Mirrored), NestingShape?> thumbnailShapeCache = new(PartTupleComparers.PartLongBool);
 
     ToolStripButton? optimizeBtn;
     ToolStripButton? optimizeSheetBtn;

@@ -30,7 +30,7 @@ internal sealed class LayoutEditorView:Panel
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool ColorByPart {get;set;}
     private HashSet<int> invalidParts=new();
-    private readonly Dictionary<(PartDefinition Part,long Angle100,bool Mirrored),NestingShape?> fillShapeCache=new();
+    private readonly Dictionary<(PartDefinition Part,long Angle100,bool Mirrored),NestingShape?> fillShapeCache=new(PartTupleComparers.PartLongBool);
 
     private readonly HashSet<int> selected=new();
     private sealed record EditSnapshot(

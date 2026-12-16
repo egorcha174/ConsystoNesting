@@ -55,7 +55,7 @@ public static class SkeletonContourPacker
         if (parts.Count == 0 || budget <= TimeSpan.Zero) return null;
         var sw = Stopwatch.StartNew();
 
-        var shapeCache = new Dictionary<(PartDefinition, long, bool), ShapeInfo>();
+        var shapeCache = new Dictionary<(PartDefinition, long, bool), ShapeInfo>(PartTupleComparers.PartLongBool);
         double inflateDist = (options.GapMm + GuardMm) * Scale;
 
         var items = new List<Item>();

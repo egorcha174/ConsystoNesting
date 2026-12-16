@@ -31,8 +31,9 @@ public static class FastRectanglePacker
             .Select(i=>new Entry(p,i))).ToArray();
         if(parts.Length==0)throw new ArgumentException("No parts");
         var angles=new[]{0d,90d};
-        var measurements=parts.Select(x=>x.Part).Distinct().ToDictionary(p=>p,
-            p=>angles.Select(a=>PlacementGeometry.RotatedCutBounds(p,a)).ToArray());
+        var measurements=parts.Select(x=>x.Part).Distinct(PartTupleComparers.PartRef).ToDictionary(p=>p,
+            p=>angles.Select(a=>PlacementGeometry.RotatedCutBounds(p,a)).ToArray(),
+            PartTupleComparers.PartRef);
         var usableW=options.SheetWidthMm-2*options.MarginMm+options.GapMm;
         var usableH=options.SheetHeightMm-2*options.MarginMm+options.GapMm;
         if(usableW<=0||usableH<=0||options.GapMm<0)
@@ -138,7 +139,7 @@ public static class FastRectanglePacker
         double usableH=options.SheetHeightMm-2*options.MarginMm+options.GapMm;
         if(usableW<=0||usableH<=0)return null;
         var sheets=new List<Space>();
-        var measure=new Dictionary<(PartDefinition,long,bool),Bounds2D>();
+        var measure=new Dictionary<(PartDefinition,long,bool),Bounds2D>(PartTupleComparers.PartLongBool);
         foreach(var gene in genes)
         {
             cancellationToken.ThrowIfCancellationRequested();
