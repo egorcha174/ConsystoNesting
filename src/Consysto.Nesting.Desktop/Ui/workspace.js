@@ -4873,7 +4873,12 @@
     var panes = Array.prototype.slice.call(document.querySelectorAll('.cn-rib-pane'));
     var hosts = [];
     panes.forEach(function (pane) {
-      var originalGroups = Array.prototype.slice.call(pane.querySelectorAll(':scope > .cn-rib-grp'));
+      var originalNodes = Array.prototype.slice.call(pane.children).filter(function (el) {
+        return el.classList.contains('cn-rib-grp') || el.classList.contains('cn-rib-sep');
+      });
+      var originalGroups = originalNodes.filter(function (el) {
+        return el.classList.contains('cn-rib-grp');
+      });
       pane.classList.add('cn-ribbon-adaptive');
       var host = document.createElement('div');
       host.className = 'cn-rib-overflow';
@@ -4905,7 +4910,7 @@
         if (opening) positionOverflowPanel(trigger, panel);
         trigger.setAttribute('aria-expanded', opening ? 'true' : 'false');
       });
-      hosts.push({ pane: pane, host: host, panel: panel, trigger: trigger, groups: originalGroups });
+      hosts.push({ pane: pane, host: host, panel: panel, trigger: trigger, nodes: originalNodes, groups: originalGroups });
     });
 
     function positionOverflowPanel(trigger, panel) {
@@ -4932,36 +4937,53 @@
         panel.style.maxHeight = Math.max(120, above) + 'px';
       }
     }
+    function syncSeparators(nodes, pane) {
+      var firstVisible = -1, lastVisible = -1;
+      for (var k = 0; k < nodes.length; k++) {
+        if (nodes[k].classList.contains('cn-rib-grp') && nodes[k].parentElement === pane) {
+          if (firstVisible === -1) firstVisible = k;
+          lastVisible = k;
+        }
+      }
+      for (var j = 0; j < nodes.length; j++) {
+        if (nodes[j].classList.contains('cn-rib-sep')) {
+          nodes[j].style.display = (firstVisible !== -1 && j > firstVisible && j < lastVisible) ? '' : 'none';
+        }
+      }
+    }
     function relayout(item) {
       var pane = item.pane, panel = item.panel, host = item.host;
-      var groups = item.groups;
-      // Restore original DOM order; moving live nodes preserves handlers and command state.
-      groups.forEach(function (g) { pane.insertBefore(g, host); });
+      var nodes = item.nodes, groups = item.groups;
+      // Restore original DOM order (groups and separators); moving live nodes preserves handlers and command state.
+      nodes.forEach(function (n) { pane.insertBefore(n, host); });
+      syncSeparators(nodes, pane);
       panel.hidden = true;
       item.trigger.setAttribute('aria-expanded', 'false');
-      var separators = Array.prototype.slice.call(pane.querySelectorAll(':scope > .cn-rib-sep'));
-      separators.forEach(function (s) { s.style.display = ''; });
-      host.hidden = false; // reserve More button width before measuring available space
+      host.hidden = true;
       if (!groups.length || pane.hidden || pane.getClientRects().length === 0) {
-        host.hidden = true;
         return;
       }
 
       var paneRect = pane.getBoundingClientRect();
-      var collapsed = 0;
       function contentRight() {
-        var right = host.getBoundingClientRect().right;
+        var right = host.hidden ? paneRect.left : host.getBoundingClientRect().right;
         groups.forEach(function (g) {
           if (g.parentElement === pane) right = Math.max(right, g.getBoundingClientRect().right);
         });
         return right;
       }
+      // Check whether all groups fit cleanly without reserving the More button.
+      if (contentRight() <= paneRect.right - 2) {
+        return;
+      }
+      host.hidden = false;
+      var collapsed = 0;
       // Actual rendered geometry includes labels, DPI scaling, separators and font changes.
       for (var i = groups.length - 1; i >= 0; i--) {
         if (contentRight() <= paneRect.right - 2) break;
         panel.insertBefore(groups[i], panel.firstChild);
         collapsed++;
-        separators.forEach(function (s) { s.style.display = 'none'; });
+        syncSeparators(nodes, pane);
       }
       if (collapsed) {
         host.hidden = false;
