@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
   'use strict';
 
   var state = null;
@@ -6,6 +6,8 @@
   var lastPartsRenderKey = '';
   var partSearchTerm = '';
   var view = { zoom: 1, panX: 0, panY: 0, spaceDown: false };
+
+  var lastCanvasViewport = null;
   var interaction = {
     mode: 'none', // 'none' | 'drag' | 'box' | 'pan'
     startX: 0, startY: 0,
@@ -246,6 +248,21 @@
     var dpr = window.devicePixelRatio || 1;
     var cw = Math.max(1, Math.floor(wrap.clientWidth));
     var ch = Math.max(1, Math.floor(wrap.clientHeight));
+    if (lastCanvasViewport && (lastCanvasViewport.width !== cw || lastCanvasViewport.height !== ch)) {
+      var layout = state && state.layout;
+      var sw = layout ? Math.max(1, layout.sheetWidth) : 3000;
+      var sh = layout ? Math.max(1, layout.sheetHeight) : 1500;
+      var oldScale = Math.min((lastCanvasViewport.width - 48) / sw,
+        (lastCanvasViewport.height - 36 - 64) / sh);
+      var newScale = Math.min((cw - 48) / sw, (ch - 36 - 64) / sh);
+      if (oldScale > 0 && newScale > 0 && Number.isFinite(oldScale) && Number.isFinite(newScale)) {
+        // Keep the same sheet point under the viewport center after a responsive resize.
+        var scaleRatio = newScale / oldScale;
+        view.panX *= scaleRatio;
+        view.panY *= scaleRatio;
+      }
+    }
+    lastCanvasViewport = { width: cw, height: ch };
     if (canvas.width !== Math.floor(cw * dpr) || canvas.height !== Math.floor(ch * dpr)) {
       canvas.width = Math.floor(cw * dpr);
       canvas.height = Math.floor(ch * dpr);
@@ -2345,6 +2362,7 @@
     $('btnExportDxf').disabled = !l.canExport;
     $('menuExportLxds').disabled = !l.canExport;
     if ($('menuExportNsp')) $('menuExportNsp').disabled = !l.canExport;
+    if ($('menuExportPwj5')) $('menuExportPwj5').disabled = !l.canExport;
     $('menuExportTable').disabled = busy || state.parts.length === 0;
     $('btnExportTable').disabled = busy || state.parts.length === 0;
     if ($('menuExportCostPdf')) $('menuExportCostPdf').disabled = busy || state.parts.length === 0;
@@ -2479,6 +2497,7 @@
     }
     if ($('ribBtnExportLxds')) $('ribBtnExportLxds').disabled = !l.canExport;
     if ($('ribBtnExportNsp')) $('ribBtnExportNsp').disabled = !l.canExport;
+    if ($('ribBtnExportPwj5')) $('ribBtnExportPwj5').disabled = !l.canExport;
     if (o.production && o.production.cutSpeedMmPerMin && !simState.active) {
       simState.cutSpeedMmPerMin = o.production.cutSpeedMmPerMin;
       if ($('inpSimSpeed')) $('inpSimSpeed').value = String(Math.round(simState.cutSpeedMmPerMin));
@@ -3052,6 +3071,8 @@
   function renderSheetsSidebar() {
     var sheets = state.sheets || [];
     $('sheetsHeader').textContent = I18N.t('js.sheetsHeader', { n: Math.max(1, sheets.length) });
+    var portraitSheetsLabel = document.getElementById('portraitSheetsLabel');
+    if (portraitSheetsLabel) portraitSheetsLabel.textContent = I18N.t('js.sheetsHeader', { n: Math.max(1, sheets.length) });
     var list = $('sheetsList');
     list.innerHTML = '';
     var c = themeColors();
@@ -3179,13 +3200,45 @@
   // ── Context Menus ───────────────────────────────────────────────
   function hideMenus() {
     $('ctxMenu').hidden = true;
-    if ($('openProjectMenu')) $('openProjectMenu').hidden = true;
-    if ($('exportGeoMenu')) $('exportGeoMenu').hidden = true;
-    if ($('reportsMenu')) $('reportsMenu').hidden = true;
-    if ($('osnapPopover')) $('osnapPopover').hidden = true;
+    ['openProjectMenu', 'exportGeoMenu', 'reportsMenu', 'osnapPopover'].forEach(function (id) {
+      var menu = $(id);
+      if (!menu) return;
+      menu.hidden = true;
+      if (menu._cnPortalParent) {
+        var parent = menu._cnPortalParent;
+        var next = menu._cnPortalNextSibling;
+        parent.insertBefore(menu, next && next.parentNode === parent ? next : null);
+        menu._cnPortalParent = null;
+        menu._cnPortalNextSibling = null;
+        menu.classList.remove('cn-menu-portal');
+        menu.style.removeProperty('left');
+        menu.style.removeProperty('top');
+        menu.style.removeProperty('right');
+      }
+    });
     $('alignMenu').hidden = true;
     $('distMenu').hidden = true;
     $('transferMenu').hidden = true;
+  }
+
+  function showDropdownPortal(btn, menu) {
+    menu._cnPortalParent = menu.parentNode;
+    menu._cnPortalNextSibling = menu.nextSibling;
+    menu.classList.add('cn-menu-portal');
+    document.body.appendChild(menu);
+    menu.hidden = false;
+
+    var anchor = btn.getBoundingClientRect();
+    var bounds = menu.getBoundingClientRect();
+    var margin = 8;
+    var left = Math.max(margin, Math.min(anchor.left, window.innerWidth - bounds.width - margin));
+    var top = anchor.bottom + 4;
+    if (top + bounds.height > window.innerHeight - margin) {
+      top = Math.max(margin, anchor.top - bounds.height - 4);
+    }
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    menu.style.right = 'auto';
   }
 
   function showCtxAt(x, y, items) {
@@ -3309,6 +3362,7 @@
       { label: I18N.t('js.ctxOptSheet'), disabled: !canEdit || sh.count < 2, run: function () { act('optimizeSheet', { sheet: sh.index }); } },
       { label: I18N.t('js.ctxExpDxf'), disabled: state.busy || sh.count === 0, run: function () { act('exportSingleSheet', { sheet: sh.index }); } },
       { label: I18N.t('js.ctxExpNsp'), disabled: state.busy || sh.count === 0, run: function () { act('exportSingleSheetNsp', { sheet: sh.index }); } },
+      { label: I18N.t('js.ctxExpPwj5'), disabled: state.busy || sh.count === 0, run: function () { act('exportSingleSheetPwj5', { sheet: sh.index }); } },
       { sep: true },
       {
         label: I18N.t('js.ctxDelSheet'),
@@ -3681,6 +3735,7 @@
     $('selDefaultCorner').value = o.cornerPreference || 'Auto';
     $('chkLxdsPortrait').checked = o.lxdsRotateToPortrait !== false;
     $('selLxdsEngraveChannel').value = String(o.lxdsEngraveChannelPort || 2);
+    if ($('selPwj5Origin')) $('selPwj5Origin').value = String(o.pwj5OriginCorner != null ? o.pwj5OriginCorner : 0);
     $('chkShowRemnants').checked = o.showRemnants !== false;
     $('chkCutRemnants').checked = o.cutRemnants !== false;
     if ($('chkAutoUpdate')) $('chkAutoUpdate').checked = !(state.update && state.update.autoCheck === false);
@@ -4479,19 +4534,21 @@
     };
   }
 
-  function toggleDropdown(btnId, menuId) {
+  function toggleDropdown(btnId, menuId, usePortal) {
     var btn = $(btnId), menu = $(menuId);
     if (!btn || !menu) return;
     btn.onclick = function (e) {
       e.stopPropagation();
       var was = !menu.hidden;
       hideMenus();
-      menu.hidden = was;
+      if (was) return;
+      if (usePortal) showDropdownPortal(btn, menu);
+      else menu.hidden = false;
     };
   }
   toggleDropdown('btnOpenDrop', 'openProjectMenu');
-  toggleDropdown('btnExportGeo', 'exportGeoMenu');
-  toggleDropdown('btnReportsMenu', 'reportsMenu');
+  toggleDropdown('btnExportGeo', 'exportGeoMenu', true);
+  toggleDropdown('btnReportsMenu', 'reportsMenu', true);
   toggleDropdown('btnOsnapMenu', 'osnapPopover');
   if ($('osnapPopover')) {
     $('osnapPopover').addEventListener('click', function (e) { e.stopPropagation(); });
@@ -4760,6 +4817,7 @@
       cornerPreference: $('selDefaultCorner').value,
       lxdsRotateToPortrait: !!$('chkLxdsPortrait').checked,
       lxdsEngraveChannelPort: Number($('selLxdsEngraveChannel').value) || 2,
+      pwj5OriginCorner: $('selPwj5Origin') ? (parseInt($('selPwj5Origin').value, 10) || 0) : 0,
       showRemnants: !!$('chkShowRemnants').checked,
       cutRemnants: !!$('chkCutRemnants').checked,
       minRemnantDim: (function () { var v = Caramel.parseNum($('inpMinRemnantDim').value); return v === null ? 100 : Math.max(10, Math.min(10000, v)); })(),
@@ -4810,6 +4868,145 @@
   };
   $('btnConfirmCancel').onclick = function () { $('confirmBackdrop').hidden = true; confirmCallback = null; };
 
+  // Adaptive ribbon overflow: move whole command groups into a popup instead of clipping them.
+  function setupRibbonOverflow() {
+    var panes = Array.prototype.slice.call(document.querySelectorAll('.cn-rib-pane'));
+    var hosts = [];
+    panes.forEach(function (pane) {
+      var originalGroups = Array.prototype.slice.call(pane.querySelectorAll(':scope > .cn-rib-grp'));
+      pane.classList.add('cn-ribbon-adaptive');
+      var host = document.createElement('div');
+      host.className = 'cn-rib-overflow';
+      host.hidden = true;
+      var trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'cn-rib-overflow-trigger';
+      trigger.setAttribute('aria-haspopup', 'true');
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.textContent = (document.documentElement.lang || '').toLowerCase().indexOf('ru') === 0 ? String.fromCharCode(1045, 1097, 1105) : 'More';
+      var icon = document.createElement('span');
+      icon.className = 'cn-rib-overflow-chevron';
+      icon.textContent = String.fromCharCode(9662);
+      trigger.appendChild(icon);
+      var panel = document.createElement('div');
+      panel.className = 'cn-rib-overflow-panel';
+      panel.hidden = true;
+      // Portal the popup to body: ribbon/workspace stacking contexts must never clip it.
+      document.body.appendChild(panel);
+      host.appendChild(trigger);
+      pane.appendChild(host);
+      panel.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      trigger.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var opening = panel.hidden;
+        document.querySelectorAll('.cn-rib-overflow-panel').forEach(function (p) { p.hidden = true; });
+        document.querySelectorAll('.cn-rib-overflow-trigger').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+        panel.hidden = !opening;
+        if (opening) positionOverflowPanel(trigger, panel);
+        trigger.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      });
+      hosts.push({ pane: pane, host: host, panel: panel, trigger: trigger, groups: originalGroups });
+    });
+
+    function positionOverflowPanel(trigger, panel) {
+      var rect = trigger.getBoundingClientRect();
+      var margin = 8;
+      var maxWidth = Math.max(210, Math.min(460, window.innerWidth - margin * 2));
+      panel.style.position = 'fixed';
+      panel.style.zIndex = '99999';
+      panel.style.right = 'auto';
+      panel.style.width = 'auto';
+      panel.style.maxWidth = maxWidth + 'px';
+      var panelWidth = Math.min(Math.max(panel.offsetWidth, 210), maxWidth);
+      panel.style.left = Math.max(margin, Math.min(rect.right - panelWidth, window.innerWidth - panelWidth - margin)) + 'px';
+      var below = Math.max(0, window.innerHeight - rect.bottom - margin);
+      var above = Math.max(0, rect.top - margin);
+      var needed = Math.min(panel.scrollHeight || 240, 220);
+      if (below >= needed || below >= above) {
+        panel.style.top = (rect.bottom + 5) + 'px';
+        panel.style.bottom = 'auto';
+        panel.style.maxHeight = Math.max(120, below) + 'px';
+      } else {
+        panel.style.top = 'auto';
+        panel.style.bottom = Math.max(margin, window.innerHeight - rect.top + 5) + 'px';
+        panel.style.maxHeight = Math.max(120, above) + 'px';
+      }
+    }
+    function relayout(item) {
+      var pane = item.pane, panel = item.panel, host = item.host;
+      var groups = item.groups;
+      // Restore original DOM order; moving live nodes preserves handlers and command state.
+      groups.forEach(function (g) { pane.insertBefore(g, host); });
+      panel.hidden = true;
+      item.trigger.setAttribute('aria-expanded', 'false');
+      var separators = Array.prototype.slice.call(pane.querySelectorAll(':scope > .cn-rib-sep'));
+      separators.forEach(function (s) { s.style.display = ''; });
+      host.hidden = false; // reserve More button width before measuring available space
+      if (!groups.length || pane.hidden || pane.getClientRects().length === 0) {
+        host.hidden = true;
+        return;
+      }
+
+      var paneRect = pane.getBoundingClientRect();
+      var collapsed = 0;
+      function contentRight() {
+        var right = host.getBoundingClientRect().right;
+        groups.forEach(function (g) {
+          if (g.parentElement === pane) right = Math.max(right, g.getBoundingClientRect().right);
+        });
+        return right;
+      }
+      // Actual rendered geometry includes labels, DPI scaling, separators and font changes.
+      for (var i = groups.length - 1; i >= 0; i--) {
+        if (contentRight() <= paneRect.right - 2) break;
+        panel.insertBefore(groups[i], panel.firstChild);
+        collapsed++;
+        separators.forEach(function (s) { s.style.display = 'none'; });
+      }
+      if (collapsed) {
+        host.hidden = false;
+        panel.hidden = true;
+      } else {
+        host.hidden = true;
+      }
+    }
+
+    var scheduled = false;
+    function layoutAll() {
+      scheduled = false;
+      hosts.forEach(relayout);
+    }
+    function scheduleLayout() {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(layoutAll);
+    }
+    hosts.forEach(relayout);
+    window.addEventListener('resize', function () {
+      scheduleLayout();
+      hosts.forEach(function (item) {
+        if (!item.panel.hidden) positionOverflowPanel(item.trigger, item.panel);
+      });
+    }, { passive: true });
+    document.querySelectorAll('.cn-rib-tab').forEach(function (tab) { tab.addEventListener('click', scheduleLayout); });
+    if (typeof ResizeObserver !== 'undefined') {
+      var observer = new ResizeObserver(scheduleLayout);
+      var ribbon = document.getElementById('ribbonBody');
+      if (ribbon) observer.observe(ribbon);
+      hosts.forEach(function (item) { observer.observe(item.pane); });
+    }
+    document.addEventListener('click', function () {
+      document.querySelectorAll('.cn-rib-overflow-panel').forEach(function (p) { p.hidden = true; });
+      document.querySelectorAll('.cn-rib-overflow-trigger').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') {
+        document.querySelectorAll('.cn-rib-overflow-panel').forEach(function (p) { p.hidden = true; });
+        document.querySelectorAll('.cn-rib-overflow-trigger').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+      }
+    });
+  }
+  setupRibbonOverflow();
   // Ribbon tabs and sheet-graphics tools
   function setDrawTool(tool) {
     drawTool = tool || 'select';
@@ -4850,6 +5047,7 @@
       $('ribPaneNest').hidden = tab !== 'nest';
       $('ribPaneDraw').hidden = tab !== 'draw';
       if ($('ribPaneCam')) $('ribPaneCam').hidden = tab !== 'cam';
+      if ($('ribPaneOutput')) $('ribPaneOutput').hidden = tab !== 'output';
     });
   });
   $('btnToggleRibbon').onclick=function(){var collapsed=$('ribbonBody').hidden;$('ribbonBody').hidden=!collapsed;$('ribbonBar').classList.toggle('is-collapsed',!collapsed);};
@@ -5343,6 +5541,49 @@
   function closeQuickText(){ $('textPromptBackdrop').hidden=true; pendingTextPoint=null; }
   $('btnCloseTextDlg').onclick=$('btnCancelTextDlg').onclick=closeQuickText;
   $('btnApplyTextDlg').onclick=function(){ if(!pendingTextPoint){closeQuickText();return;} var h=Caramel.parseNum($('inpQuickTextH').value), a=Caramel.parseNum($('inpQuickTextAng').value); act('addGraphic',{kind:'Text',layer:drawLayer,x1:pendingTextPoint.x,y1:pendingTextPoint.y,x2:h===null?12:h,y2:a===null?0:a,text:$('inpQuickText').value}); closeQuickText(); };
+  // Portrait workspace drawers. The desktop three-column layout remains unchanged.
+  (function setupPortraitDrawers() {
+    var workspace = $('workspace');
+    var backdrop = $('drawerBackdrop');
+    var partsButton = $('btnPortraitParts');
+    var sheetsButton = $('btnPortraitSheets');
+    if (!workspace || !backdrop || !partsButton || !sheetsButton) return;
+
+    function closeDrawers() {
+      workspace.classList.remove('is-left-open', 'is-right-open');
+      partsButton.setAttribute('aria-expanded', 'false');
+      sheetsButton.setAttribute('aria-expanded', 'false');
+    }
+    function openDrawer(side) {
+      var left = side === 'left';
+      workspace.classList.toggle('is-left-open', left);
+      workspace.classList.toggle('is-right-open', !left);
+      partsButton.setAttribute('aria-expanded', left ? 'true' : 'false');
+      sheetsButton.setAttribute('aria-expanded', left ? 'false' : 'true');
+    }
+    partsButton.addEventListener('click', function () {
+      if (workspace.classList.contains('is-left-open')) closeDrawers();
+      else openDrawer('left');
+    });
+    sheetsButton.addEventListener('click', function () {
+      if (workspace.classList.contains('is-right-open')) closeDrawers();
+      else openDrawer('right');
+    });
+    backdrop.addEventListener('click', closeDrawers);
+    window.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && (workspace.classList.contains('is-left-open') || workspace.classList.contains('is-right-open'))) {
+        closeDrawers();
+        e.stopPropagation();
+      }
+    }, true);
+    var portraitQuery = window.matchMedia ? window.matchMedia('(orientation: portrait), (max-width: 1100px)') : null;
+    if (portraitQuery) {
+      var onOrientationChange = function (e) { if (!e.matches) closeDrawers(); };
+      if (portraitQuery.addEventListener) portraitQuery.addEventListener('change', onOrientationChange);
+      else if (portraitQuery.addListener) portraitQuery.addListener(onOrientationChange);
+    }
+  })();
+
   // Splitter dragging + double-click reset
   var splitter = $('leftSplitter');
   var splitDrag = null;
@@ -6164,4 +6405,3 @@
     window.addEventListener('dragend', hideOverlay);
   })();
 })();
-

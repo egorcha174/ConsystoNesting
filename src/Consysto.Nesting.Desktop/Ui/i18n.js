@@ -27,7 +27,7 @@
     'hdr.new': 'New',
     'hdr.newTip': 'Clear project',
     'hdr.open': 'Open',
-    'hdr.openTip': 'Open project (.cnest, .lxds, .nsp)',
+    'hdr.openTip': 'Open project (.cnest, .lxds, .nsp, .pwj5)',
     'hdr.openMoreTip': 'Open another project format',
     'hdr.openProjectLbl': 'Open project',
     'hdr.openCnest': 'Consysto project (.cnest)…',
@@ -60,8 +60,10 @@
     'hdr.moreExportTip': 'Additional export formats',
     'hdr.openLxds': 'Open CypCut project (.lxds)…',
     'hdr.openNsp': 'Open RayTools project (.nsp)…',
+    'hdr.openPwj5': 'Open LaserCAD project (.pwj5)…',
     'hdr.exportLxds': 'Export CypCut (.lxds)…',
     'hdr.exportNsp': 'Export RayTools (.nsp)…',
+    'hdr.exportPwj5': 'Export LaserCAD (.pwj5)…',
     'hdr.exportTable': 'Numbering table (.xlsx)…',
     'hdr.exportReport': 'Production report (.xlsx)…',
     'hdr.exportCostXlsx': 'Cost estimate (.xlsx)…',
@@ -74,6 +76,7 @@
     'rib.tabNest': 'Nesting & Sheet',
     'rib.tabDraw': 'Graphics & Arrays',
     'rib.tabCam': 'Technology (CAM)',
+    'rib.tabOutput': 'Estimate & Reports',
     'rib.toggleTip': 'Collapse or expand ribbon',
     'rib.grpSheet': 'Sheet & View',
     'rib.grpImport': 'Import & Layers',
@@ -211,6 +214,8 @@
     'tip.exportLxds': { title: 'Export CypCut program (.lxds)', desc: 'Save the layout with blocks, cut sequence, lead-ins, kerf, and microjoints as .lxds.' },
     'rib.exportNspAria': 'Export RayTools',
     'tip.exportNsp': { title: 'Export RayTools program (.nsp)', desc: 'Save the layout with CUT/ENGRAVE layers, bulge arcs, lead-ins, and kerf compensation as .nsp.' },
+    'rib.exportPwj5Aria': 'Export LaserCAD',
+    'tip.exportPwj5': { title: 'Export LaserCAD program (.pwj5)', desc: 'Save the layout with CUT/ENGRAVE layers, arcs, and circles in LaserCAD binary .pwj5 format.' },
 
     // Left sidebar
     'left.secSheet': 'Sheet & Nesting',
@@ -421,6 +426,12 @@
     'set.secLxds': 'CypCut Export (.lxds)',
     'set.lxdsPortrait': 'Portrait sheet for CypCut (rotate 90° when X > Y)',
     'set.lxdsChannel': 'Engraving layer',
+    'set.secPwj5': 'LaserCAD Export (.pwj5)',
+    'set.pwj5Origin': 'Sheet origin corner',
+    'set.pwj5BR': 'Bottom-right (default)',
+    'set.pwj5TL': 'Top-left',
+    'set.pwj5BL': 'Bottom-left',
+    'set.pwj5TR': 'Top-right',
     'set.ch2': 'Layer 2 (default)',
     'set.ch3': 'Layer 3',
     'set.ch4': 'Layer 4',
@@ -585,7 +596,7 @@
     'lic.close': 'Close',
 
     'drop.title': 'Drop files to add',
-    'drop.desc': 'Supports .dxf, .ipt, projects (.cnest, .lxds, .nsp) and DXF folders',
+    'drop.desc': 'Supports .dxf, .ipt, projects (.cnest, .lxds, .nsp, .pwj5) and DXF folders',
 
     // Common units
     'unit.mm': 'mm',
@@ -720,6 +731,7 @@
     'js.ctxOptSheet': 'Optimize this sheet',
     'js.ctxExpDxf': 'Export DXF…',
     'js.ctxExpNsp': 'Export RayTools (.nsp)…',
+    'js.ctxExpPwj5': 'Export LaserCAD (.pwj5)…',
     'js.ctxDelSheet': 'Delete sheet',
     'js.delSheetTitle': 'Delete Sheet {n}',
     'js.delSheetBody': 'Sheet contains {c} part(s). Move them to Sheet {dest} and delete this sheet?',
@@ -933,10 +945,11 @@
   };
 
   var RU = {
+    'rib.tabOutput': 'Смета и отчёты',
     'left.material': 'Материал',
     'left.materialTip': 'Материал по умолчанию, если он не определился из имени файла',
     'drop.title': 'Отпустите файлы для добавления',
-    'drop.desc': 'Поддерживаются .dxf, .ipt, проекты .cnest, .lxds, .nsp и папки с DXF',
+    'drop.desc': 'Поддерживаются .dxf, .ipt, проекты .cnest, .lxds, .nsp, .pwj5 и папки с DXF',
     'unit.mm': 'мм',
 
     // Common units
@@ -1087,6 +1100,7 @@
     'js.ctxOptSheet': 'Оптимизировать этот лист',
     'js.ctxExpDxf': 'Экспорт DXF…',
     'js.ctxExpNsp': 'Экспорт RayTools (.nsp)…',
+    'js.ctxExpPwj5': 'Экспорт LaserCAD (.pwj5)…',
     'js.ctxDelSheet': 'Удалить лист',
     'js.delSheetTitle': 'Удаление листа {n}',
     'js.delSheetBody': 'На листе размещено деталей: {c}. Перенести их на Лист {dest} и удалить этот лист?',

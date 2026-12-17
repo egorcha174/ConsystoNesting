@@ -115,7 +115,7 @@ public static class DistributedTailEliminator
         if (lastIdx < 1) return null;
 
         var trailingPlacements = source.Sheets[lastIdx].Placements;
-        if (trailingPlacements.Count == 0 || trailingPlacements.Count > 28)
+        if (trailingPlacements.Count == 0)
             return null;
 
         var watch = Stopwatch.StartNew();
@@ -147,7 +147,7 @@ public static class DistributedTailEliminator
 
         NestingResult? bestCandidate = null;
         double bestCandidateScore = double.PositiveInfinity;
-        int bestRemainingCount = trailingPlacements.Count;
+        double sourceScore = NestingQuality.EffectiveScore(source);
 
         for (int ordIdx = 0; ordIdx < orderings.Count; ordIdx++)
         {
@@ -163,42 +163,27 @@ public static class DistributedTailEliminator
             if (candidate.TotalCount != source.TotalCount || !LayoutSafety.ValidateAll(candidate, out _))
                 continue;
 
-            int remAfter = candidate.Sheets.Count < source.Sheets.Count
-                ? 0
-                : candidate.Sheets[^1].Placements.Count;
-            double sc = NestingQuality.EffectiveScore(candidate);
-
-            bool isBetter = candidate.Sheets.Count < source.Sheets.Count
+            double score = NestingQuality.EffectiveScore(candidate);
+            bool better = candidate.Sheets.Count < source.Sheets.Count
                 ? (bestCandidate == null || candidate.Sheets.Count < bestCandidate.Sheets.Count ||
-                   (candidate.Sheets.Count == bestCandidate.Sheets.Count && sc + 1e-6 < bestCandidateScore))
-                : (remAfter < bestRemainingCount ||
-                   (remAfter == bestRemainingCount && sc + 1e-6 < bestCandidateScore));
+                   (candidate.Sheets.Count == bestCandidate.Sheets.Count && score + 1e-6 < bestCandidateScore))
+                : (bestCandidate == null ||
+                   (bestCandidate.Sheets.Count == source.Sheets.Count && score + 1e-6 < bestCandidateScore));
 
-            if (isBetter)
+            if (better)
             {
                 bestCandidate = candidate;
-                bestCandidateScore = sc;
-                bestRemainingCount = remAfter;
+                bestCandidateScore = score;
             }
 
-            // Full trailing-sheet elimination achieved: stop immediately.
             if (candidate.Sheets.Count < source.Sheets.Count)
                 break;
         }
 
         if (bestCandidate == null) return null;
-
-        if (bestCandidate.Sheets.Count < source.Sheets.Count)
+        if (bestCandidate.Sheets.Count < source.Sheets.Count ||
+            (bestCandidate.Sheets.Count == source.Sheets.Count && bestCandidateScore + 1e-6 < sourceScore))
             return bestCandidate;
-
-        // If sheet count did not drop, accept if trailing sheet shrank AND either quality improved OR tail shrank meaningfully (<= 3 left with >= 3 evacuated).
-        if (bestCandidate.Sheets.Count == source.Sheets.Count &&
-            bestRemainingCount < trailingPlacements.Count &&
-            (bestCandidateScore + 1e-6 < NestingQuality.EffectiveScore(source) ||
-             (bestRemainingCount <= 3 && trailingPlacements.Count - bestRemainingCount >= 3)))
-        {
-            return bestCandidate;
-        }
 
         return null;
     }
@@ -1059,7 +1044,7 @@ public static class DistributedTailEliminator
             }
         }
 
-        foreach (var (st, j, nearbyReg, _) in candidates.OrderByDescending(c => c.CombinedArea).Take(12))
+        foreach (var (st, j, nearbyReg, _) in candidates.OrderByDescending(c => c.CombinedArea))
         {
             if (watch.Elapsed >= budget) break;
             cancellationToken.ThrowIfCancellationRequested();
@@ -1158,7 +1143,7 @@ public static class DistributedTailEliminator
             }
         }
 
-        foreach (var (st, bIdx, nearReg, _) in blockers.OrderBy(x => x.Priority).Take(12))
+        foreach (var (st, bIdx, nearReg, _) in blockers.OrderBy(x => x.Priority))
         {
             if (watch.Elapsed >= budget) break;
             cancellationToken.ThrowIfCancellationRequested();

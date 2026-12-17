@@ -910,7 +910,7 @@ public static class RasterBitmaskPacker
 
                 // Pass A: medium/bigger pocket candidates descending; Pass B: smallest gap fillers ascending
                 var totalResMs = Math.Clamp((budget - sw.Elapsed).TotalMilliseconds * 0.28, 70.0, 220.0);
-                PullFromBox(nextRemaining.OrderByDescending(i => cache.GetMaterialArea(i.Part)).Take(24).ToList(), TimeSpan.FromMilliseconds(totalResMs * 0.45));
+                PullFromBox(nextRemaining.OrderByDescending(i => cache.GetMaterialArea(i.Part)).ToList(), TimeSpan.FromMilliseconds(totalResMs * 0.45));
                 if (nextRemaining.Count > 0 && rFreeCells > 0)
                     PullFromBox(nextRemaining.OrderBy(i => cache.GetMaterialArea(i.Part)).ToList(), TimeSpan.FromMilliseconds(totalResMs * 0.55));
             }
@@ -1232,6 +1232,162 @@ public static class RasterBitmaskPacker
         return copy;
     }
 
+    /// <summary>
+    /// Compacts only the trailing sheet (e.g. after earlier-sheet refills or tail eliminators
+    /// pulled parts off it) using multi-start raster search plus contour pocket and remnant polish.
+    /// </summary>
+    public static NestingResult? RepackTrailingSheet(
+        NestingResult layout,
+        int rotationStepDegrees,
+        TimeSpan budget,
+        CancellationToken cancellationToken,
+        double minimumRemnantDimensionMm = 100.0)
+    {
+        if (layout.Sheets.Count < 2 || budget <= TimeSpan.FromMilliseconds(150) || cancellationToken.IsCancellationRequested)
+            return null;
+
+        int tailIdx = layout.Sheets.Count - 1;
+        var tailSheet = layout.Sheets[tailIdx];
+        if (tailSheet.Placements.Count < 2) return null;
+
+        var sw = Stopwatch.StartNew();
+        var sheetOpts = layout.OptionsFor(tailSheet);
+        double usableW = sheetOpts.SheetWidthMm - 2 * sheetOpts.MarginMm;
+        double usableH = sheetOpts.SheetHeightMm - 2 * sheetOpts.MarginMm;
+        if (usableW <= 20 || usableH <= 20) return null;
+
+        var groups = new Dictionary<PartDefinition, List<NestingPlacement>>(ReferenceEqualityComparer.Instance);
+        foreach (var pl in tailSheet.Placements)
+        {
+            if (!groups.TryGetValue(pl.Part, out var list))
+                groups[pl.Part] = list = new List<NestingPlacement>();
+            list.Add(pl);
+        }
+
+        var subParts = new PartDefinition[groups.Count];
+        var queues = new Dictionary<PartDefinition, Queue<NestingPlacement>>(ReferenceEqualityComparer.Instance);
+        int gi = 0;
+        foreach (var kv in groups)
+        {
+            var sp = kv.Key with { Quantity = kv.Value.Count };
+            subParts[gi++] = sp;
+            queues[sp] = new Queue<NestingPlacement>(kv.Value);
+        }
+
+        double fineCell = Math.Clamp(Math.Max(usableW, usableH) / 1400.0, 0.85, 1.8);
+        int dop = Math.Clamp(Environment.ProcessorCount, 1, 8);
+
+        var curSingle = new NestingResult { Options = sheetOpts };
+        var curSheet = new NestingSheet { Index = 0, Material = tailSheet.Material, ThicknessMm = tailSheet.ThicknessMm, Options = tailSheet.Options };
+        curSheet.Placements.AddRange(tailSheet.Placements.Select(p => p with { SheetIndex = 0 }));
+        curSingle.Sheets.Add(curSheet);
+        double bestSingleScore = NestingQuality.EffectiveScore(curSingle);
+        NestingResult? bestSingle = null;
+
+        var packBudget = TimeSpan.FromMilliseconds(budget.TotalMilliseconds * 0.60);
+        foreach (int step in rotationStepDegrees < 90 ? new[] { 90, rotationStepDegrees } : new[] { rotationStepDegrees })
+        {
+            var rem = packBudget - sw.Elapsed;
+            if (rem <= TimeSpan.FromMilliseconds(60) || cancellationToken.IsCancellationRequested) break;
+            var (cand, _) = PackMultiStart(subParts, sheetOpts, step, rem, cancellationToken, 24, fineCell, dop);
+            if (cand != null && cand.Sheets.Count == 1 && cand.TotalCount == tailSheet.Placements.Count)
+            {
+                double sc = NestingQuality.EffectiveScore(cand);
+                if (sc + 1e-6 < bestSingleScore)
+                {
+                    bestSingleScore = sc;
+                    bestSingle = cand;
+                }
+            }
+        }
+
+        if (bestSingle == null) return null;
+
+        // Quick contour-pocket & remnant polish strictly on that single trailing sheet
+        var remPocket = budget - sw.Elapsed;
+        if (remPocket > TimeSpan.FromMilliseconds(220) && !cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                var pock = ContourPocketRefiner.Refine(
+                    bestSingle,
+                    TimeSpan.FromMilliseconds(Math.Min(400.0, remPocket.TotalMilliseconds * 0.45)),
+                    rotationStepDegrees,
+                    null,
+                    cancellationToken);
+                if (pock.Layout.Sheets.Count == 1 && pock.Layout.TotalCount == tailSheet.Placements.Count &&
+                    LayoutSafety.ValidateAll(pock.Layout, out _))
+                {
+                    double sc = NestingQuality.EffectiveScore(pock.Layout);
+                    if (sc + 1e-6 < bestSingleScore)
+                    {
+                        bestSingleScore = sc;
+                        bestSingle = pock.Layout;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch { }
+        }
+
+        var remPolish = budget - sw.Elapsed;
+        if (remPolish > TimeSpan.FromMilliseconds(160) && !cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                var pol = RemnantOrientationRefiner.Refine(
+                    bestSingle,
+                    null,
+                    cancellationToken,
+                    TimeSpan.FromMilliseconds(Math.Min(650.0, remPolish.TotalMilliseconds)),
+                    PackingCornerPreference.Auto,
+                    minimumRemnantDimensionMm);
+                if (pol.Sheets.Count == 1 && pol.TotalCount == tailSheet.Placements.Count &&
+                    LayoutSafety.ValidateAll(pol, out _))
+                {
+                    double sc = NestingQuality.EffectiveScore(pol);
+                    if (sc + 1e-6 < bestSingleScore)
+                        bestSingle = pol;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch { }
+        }
+
+        var spliced = new NestingResult { Options = layout.Options };
+        for (int s = 0; s < tailIdx; s++)
+        {
+            var srcSh = layout.Sheets[s];
+            var copySh = new NestingSheet { Index = s, Material = srcSh.Material, ThicknessMm = srcSh.ThicknessMm, Options = srcSh.Options };
+            copySh.Placements.AddRange(srcSh.Placements);
+            copySh.Graphics.AddRange(srcSh.Graphics);
+            spliced.Sheets.Add(copySh);
+        }
+
+        var newTailSh = new NestingSheet { Index = tailIdx, Material = tailSheet.Material, ThicknessMm = tailSheet.ThicknessMm, Options = tailSheet.Options };
+        foreach (var np in bestSingle.Sheets[0].Placements)
+        {
+            var orig = queues[np.Part].Dequeue();
+            newTailSh.Placements.Add(orig with
+            {
+                OriginX = np.OriginX,
+                OriginY = np.OriginY,
+                RotationDegrees = np.RotationDegrees,
+                Mirrored = np.Mirrored,
+                SheetIndex = tailIdx
+            });
+        }
+        newTailSh.Graphics.AddRange(tailSheet.Graphics);
+        spliced.Sheets.Add(newTailSh);
+
+        if (spliced.TotalCount != layout.TotalCount || !LayoutSafety.ValidateAll(spliced, out _))
+            return null;
+
+        return NestingQuality.EffectiveScore(spliced) + 1e-6 < NestingQuality.EffectiveScore(layout)
+            ? spliced
+            : null;
+    }
+
     private static List<NestingPlacement>? RepackSingleSheet(
         NestingSheet sheet,
         NestingOptions options,
@@ -1388,9 +1544,21 @@ public static class RasterBitmaskPacker
 
         double beforeScore = NestingQuality.EffectiveScore(layout);
         var beforeMetrics = NestingQuality.Measure(layout);
-        var cachedTargets = new Dictionary<int, (SheetGrid Grid, List<PlacedVector> ExistingVec, long FreeCells, int MaxRowFree)>();
+        int minDonorSideCells = int.MaxValue;
+        for (int si = 1; si < working.Sheets.Count; si++)
+        {
+            foreach (var pl in working.Sheets[si].Placements)
+            {
+                double ms = Math.Min(pl.Part.Bounds.Width, pl.Part.Bounds.Height);
+                int cells = Math.Max(2, (int)Math.Floor(ms / cellMm));
+                if (cells < minDonorSideCells) minDonorSideCells = cells;
+            }
+        }
+        if (minDonorSideCells == int.MaxValue) minDonorSideCells = 4;
 
-        (SheetGrid Grid, List<PlacedVector> ExistingVec, long FreeCells, int MaxRowFree) GetOrBuildTarget(int targetIdx)
+        var cachedTargets = new Dictionary<int, (SheetGrid Grid, List<PlacedVector> ExistingVec, long FreeCells, int MaxRowFree, List<(int Gx0, int Gy0, int Gx1, int Gy1, int AreaCells)> FreePockets)>();
+
+        (SheetGrid Grid, List<PlacedVector> ExistingVec, long FreeCells, int MaxRowFree, List<(int Gx0, int Gy0, int Gx1, int Gy1, int AreaCells)> FreePockets) GetOrBuildTarget(int targetIdx)
         {
             if (cachedTargets.TryGetValue(targetIdx, out var cached))
                 return cached;
@@ -1420,7 +1588,8 @@ public static class RasterBitmaskPacker
                 freeCells += rf;
                 if (rf > maxRowFree) maxRowFree = rf;
             }
-            cached = (grid, existingVec, freeCells, maxRowFree);
+            var freePockets = FindFreePocketBoxes(grid, minDonorSideCells);
+            cached = (grid, existingVec, freeCells, maxRowFree, freePockets);
             cachedTargets[targetIdx] = cached;
             return cached;
         }
@@ -1435,7 +1604,7 @@ public static class RasterBitmaskPacker
             if (targetSheet.Placements.Count == 0 || donorSheet.Placements.Count == 0)
                 return 0;
 
-            var (grid, existingVec, freeCells, maxRowFree) = GetOrBuildTarget(targetIdx);
+            var (grid, existingVec, freeCells, maxRowFree, freePockets) = GetOrBuildTarget(targetIdx);
             if (freeCells <= 0 || maxRowFree <= 0) return 0;
 
             var pairSw = Stopwatch.StartNew();
@@ -1444,11 +1613,13 @@ public static class RasterBitmaskPacker
                 .OrderBy(p => p.Part.Bounds.Width * p.Part.Bounds.Height)
                 .ToList();
 
+            var failedParts = new HashSet<PartDefinition>(ReferenceEqualityComparer.Instance);
             int pairMoved = 0;
             foreach (var orig in donors)
             {
                 if (sw.Elapsed >= budget || pairSw.Elapsed >= pairBudget || cancellationToken.IsCancellationRequested)
                     break;
+                if (failedParts.Contains(orig.Part)) continue;
                 if (!donorOris.TryGetValue(orig.Part, out var oris)) continue;
 
                 NestingPlacement? bestCand = null;
@@ -1476,7 +1647,6 @@ public static class RasterBitmaskPacker
                     int maxGx = gridW - mm.WidthCells;
                     int maxGy = gridH - mm.HeightCells;
                     int step = (mm.WidthCells >= 8 && mm.HeightCells >= 8) ? 2 : 1;
-                    int exactChecks = 0;
 
                     bool TryRefillAt(int cx, int cy, out NestingPlacement candPl)
                     {
@@ -1495,13 +1665,53 @@ public static class RasterBitmaskPacker
                             existingVec, existingPls, out candPl);
                     }
 
+                    // Phase A: try largest extracted free-rectangle pockets first (finds interior C/frame openings immediately)
+                    bool placedInPocket = false;
+                    for (int pi = 0; pi < freePockets.Count && !placedInPocket; pi++)
+                    {
+                        if (sw.Elapsed >= budget || pairSw.Elapsed >= pairBudget) break;
+                        var pk = freePockets[pi];
+                        int pkW = pk.Gx1 - pk.Gx0 + 1;
+                        int pkH = pk.Gy1 - pk.Gy0 + 1;
+                        if (pkW < mm.WidthCells || pkH < mm.HeightCells) continue;
+                        int pkMaxGx = Math.Min(maxGx, pk.Gx1 - mm.WidthCells + 1);
+                        int pkMaxGy = Math.Min(maxGy, pk.Gy1 - mm.HeightCells + 1);
+                        int pkStep = Math.Max(1, step);
+                        for (int gx = pk.Gx0; gx <= pkMaxGx; gx += pkStep)
+                        {
+                            if (sw.Elapsed >= budget || pairSw.Elapsed >= pairBudget) break;
+                            for (int gy = pk.Gy0; gy <= pkMaxGy; gy += pkStep)
+                            {
+                                if (grid.RowFreeCount[gy + denseRowOff] < denseRowPop) continue;
+                                if (grid.Collides(mm, gx, gy)) continue;
+                                if (TryRefillAt(gx, gy, out var candPl))
+                                {
+                                    double sc = candPl.OriginX + candPl.OriginY * 0.01 - entry.OpenPocketScore * 5.0;
+                                    if (sc < bestScore)
+                                    {
+                                        bestScore = sc;
+                                        bestCand = candPl;
+                                        bestEntry = entry;
+                                    }
+                                    placedInPocket = true;
+                                    break;
+                                }
+                            }
+                            if (placedInPocket) break;
+                        }
+                    }
+
+                    if (placedInPocket) continue;
+
+                    // Phase B: full-sheet scan for non-rectangular/diagonal gaps (purely time-bounded, no blind count cutoff)
+                    int localRejects = 0;
                     for (int gx = 0; gx <= maxGx; gx = (gx < maxGx && gx + step > maxGx) ? maxGx : gx + step)
                     {
+                        if (sw.Elapsed >= budget || pairSw.Elapsed >= pairBudget) break;
                         for (int gy = 0; gy <= maxGy; gy = (gy < maxGy && gy + step > maxGy) ? maxGy : gy + step)
                         {
                             if (grid.RowFreeCount[gy + denseRowOff] < denseRowPop) continue;
                             if (grid.Collides(mm, gx, gy)) continue;
-                            exactChecks++;
                             if (TryRefillAt(gx, gy, out var candPl))
                             {
                                 double sc = candPl.OriginX + candPl.OriginY * 0.01 - entry.OpenPocketScore * 5.0;
@@ -1513,9 +1723,8 @@ public static class RasterBitmaskPacker
                                 }
                                 goto NextOri;
                             }
-                            if (exactChecks >= 64) goto NextOri;
-                            // Skip along polygon walls where raster fits within sub-cell gap
-                            if ((exactChecks & 3) == 0 && gy + step < maxGy) gy += step;
+                            localRejects++;
+                            if ((localRejects & 3) == 0 && gy + step < maxGy) gy += step;
                         }
                     }
                 NextOri:;
@@ -1549,11 +1758,16 @@ public static class RasterBitmaskPacker
                         freeCells += rf;
                         if (rf > maxRowFree) maxRowFree = rf;
                     }
-                    cachedTargets[targetIdx] = (grid, existingVec, freeCells, maxRowFree);
+                    freePockets = FindFreePocketBoxes(grid, minDonorSideCells);
+                    cachedTargets[targetIdx] = (grid, existingVec, freeCells, maxRowFree, freePockets);
                     donorSheet.Placements.Remove(orig);
                     cachedTargets.Remove(donorIdx);
                     pairMoved++;
                     if (freeCells <= 0) break;
+                }
+                else
+                {
+                    failedParts.Add(orig.Part);
                 }
             }
             return pairMoved;
@@ -1673,6 +1887,75 @@ public static class RasterBitmaskPacker
             cleaned.Sheets[^1].Placements.Count <= layout.Sheets[^1].Placements.Count;
 
         return drainedLaterCleanly ? cleaned : null;
+    }
+
+    private static List<(int Gx0, int Gy0, int Gx1, int Gy1, int AreaCells)> FindFreePocketBoxes(SheetGrid grid, int minSideCells)
+    {
+        int w = grid.GridW, h = grid.GridH, stride = grid.Stride;
+        var sBits = grid.Bits;
+        var heights = new int[w];
+        var stack = new int[w + 1];
+        var raw = new List<(int Gx0, int Gy0, int Gx1, int Gy1, int AreaCells)>(64);
+        int minArea = Math.Max(4, minSideCells * minSideCells);
+
+        for (int r = 0; r < h; r++)
+        {
+            if (grid.RowFreeCount[r] < minSideCells)
+            {
+                Array.Clear(heights, 0, w);
+                continue;
+            }
+            int rowBase = r * stride;
+            for (int c = 0; c < w; c++)
+            {
+                bool free = (sBits[rowBase + (c >> 6)] & (1UL << (c & 63))) == 0UL;
+                heights[c] = free ? heights[c] + 1 : 0;
+            }
+
+            int sp = 0;
+            for (int c = 0; c <= w; c++)
+            {
+                int curH = c < w ? heights[c] : 0;
+                while (sp > 0 && heights[stack[sp - 1]] > curH)
+                {
+                    int rectH = heights[stack[--sp]];
+                    int left = sp == 0 ? 0 : stack[sp - 1] + 1;
+                    int rectW = c - left;
+                    if (rectW >= minSideCells && rectH >= minSideCells)
+                    {
+                        int area = rectW * rectH;
+                        if (area >= minArea)
+                            raw.Add((left, r - rectH + 1, c - 1, r, area));
+                    }
+                }
+                stack[sp++] = c;
+            }
+        }
+
+        if (raw.Count == 0) return raw;
+        raw.Sort((a, b) => b.AreaCells.CompareTo(a.AreaCells));
+
+        // Keep distinct non-heavily-overlapping rectangles sorted by area descending
+        var kept = new List<(int Gx0, int Gy0, int Gx1, int Gy1, int AreaCells)>(Math.Min(raw.Count, 24));
+        for (int i = 0; i < raw.Count; i++)
+        {
+            var cand = raw[i];
+            bool dominated = false;
+            for (int j = 0; j < kept.Count; j++)
+            {
+                var k = kept[j];
+                int ix0 = Math.Max(cand.Gx0, k.Gx0), iy0 = Math.Max(cand.Gy0, k.Gy0);
+                int ix1 = Math.Min(cand.Gx1, k.Gx1), iy1 = Math.Min(cand.Gy1, k.Gy1);
+                if (ix1 >= ix0 && iy1 >= iy0)
+                {
+                    long inter = (long)(ix1 - ix0 + 1) * (iy1 - iy0 + 1);
+                    if (inter * 2L >= cand.AreaCells) { dominated = true; break; }
+                }
+            }
+            if (!dominated)
+                kept.Add(cand);
+        }
+        return kept;
     }
 
     private static List<(InstanceItem[] Sequence, ScanPolicy Policy, int AngleShift)> BuildTrialPlans(

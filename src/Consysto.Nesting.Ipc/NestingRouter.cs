@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Consysto.Nesting.Core;
 
 namespace Consysto.Nesting.Ipc;
@@ -138,7 +138,8 @@ public sealed class NestingRouter
                     ".cnest" => NestingProjectStore.Load(fullPath),
                     ".lxds" => LxdsProjectReader.Load(fullPath).Project,
                     ".nsp" => NspProjectReader.Load(fullPath).Project,
-                    _ => throw new NestingIpcException($"Неподдерживаемый формат проекта: {ext}. Ожидается .cnest, .lxds или .nsp.")
+                    ".pwj5" => Pwj5ProjectReader.Load(fullPath).Project,
+                    _ => throw new NestingIpcException($"Неподдерживаемый формат проекта: {ext}. Ожидается .cnest, .lxds, .nsp или .pwj5.")
                 };
 
                 Workspace.Session.LoadProject(loaded.Parts, loaded.LayerMaps, loaded.Layout,
@@ -722,7 +723,7 @@ public sealed class NestingRouter
         if (snap.partsSnap.Length == 0 && snap.layoutSnap == null)
             throw new NestingIpcException("Нет деталей для экспорта.");
 
-        if (format is "dxf" or "lxds" or "nsp")
+        if (format is "dxf" or "lxds" or "nsp" or "pwj5")
         {
             if (!LayoutSafety.ValidateAll(snap.layoutSnap!, out string reason))
                 throw new NestingIpcException("Экспорт заблокирован из-за ошибок раскладки: " + reason);
@@ -788,6 +789,19 @@ public sealed class NestingRouter
                         string filePath = Path.Combine(outputDir, sheetIndices.Length == 1 ? $"{prefix}.nsp" : $"{prefix}_S{si + 1}.nsp");
                         EnsureSafeOutputPath(filePath, snap.partsSnap, overwrite);
                         NspSheetWriter.Export(snap.layoutSnap!, si, filePath, numOpts, snap.partsSnap, nspOpts, remOpts);
+                        RecordFile(filePath, si);
+                    }
+                    break;
+                }
+
+                case "pwj5":
+                {
+                    var pwjOpts = new Pwj5ExportOptions();
+                    foreach (int si in sheetIndices)
+                    {
+                        string filePath = Path.Combine(outputDir, sheetIndices.Length == 1 ? $"{prefix}.pwj5" : $"{prefix}_S{si + 1}.pwj5");
+                        EnsureSafeOutputPath(filePath, snap.partsSnap, overwrite);
+                        Pwj5SheetWriter.Export(snap.layoutSnap!, si, filePath, numOpts, snap.partsSnap, pwjOpts, remOpts);
                         RecordFile(filePath, si);
                     }
                     break;
@@ -1443,14 +1457,27 @@ public sealed class NestingRouter
                 var incumbent = IsCompatibleIncumbent(prep.layoutSnapshot, prep.partsSnapshot, nestingOpts)
                     ? prep.layoutSnapshot
                     : null;
-                var outcome = await Task.Run(() =>
-                    IrregularNestingOptimizer.OptimizeByMaterialAndThickness(
-                        prep.partsSnapshot,
-                        nestingOpts,
-                        irregularSettings,
-                        seedLayout: incumbent,
-                        cancellationToken: ct), ct).ConfigureAwait(false);
-                computedLayout = outcome.Layout;
+                if (incumbent != null && irregularSettings.ReserveRightMm <= 0)
+                {
+                    computedLayout = await Task.Run(() =>
+                        IrregularNestingOptimizer.ImproveExistingLayout(
+                            incumbent,
+                            TimeSpan.FromSeconds(irregularSettings.TimeLimitSeconds),
+                            rotationStepDegrees: irregularSettings.RotationStepDegrees,
+                            cancellationToken: ct,
+                            minimumRemnantDimensionMm: irregularSettings.MinimumRemnantDimensionMm), ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    var outcome = await Task.Run(() =>
+                        IrregularNestingOptimizer.OptimizeByMaterialAndThickness(
+                            prep.partsSnapshot,
+                            nestingOpts,
+                            irregularSettings,
+                            seedLayout: incumbent,
+                            cancellationToken: ct), ct).ConfigureAwait(false);
+                    computedLayout = outcome.Layout;
+                }
             }
 
             return await host.RunOnHostThreadAsync(() =>

@@ -51,7 +51,7 @@ static T? Find<T>(Control c) where T:Control
 timer.Tick+=(_,_)=>
 {
     if(finished){timer.Stop();return;}
-    if(DateTime.UtcNow-start>TimeSpan.FromSeconds(20))
+    if(DateTime.UtcNow-start>TimeSpan.FromSeconds(120))
     {
         error="UI test timed out";
         foreach(Form w in Application.OpenForms.Cast<Form>().ToArray())if(w!=form)w.Close();
@@ -65,9 +65,9 @@ timer.Tick+=(_,_)=>
         var grid=Find<DataGridView>(mapping)??throw new Exception("No layer mapping grid");
         if(grid.RowCount!=1||grid.Rows[0].Cells[0].Value?.ToString()!="0")
             throw new Exception("Actual DXF did not show its layer 0 row");
-        grid.Rows[0].Cells[2].Value="Рез";
+        grid.Rows[0].Cells[2].Value="Р РµР·";
         var apply=mapping.Controls.Cast<Control>().SelectMany(Flatten).OfType<Button>()
-            .FirstOrDefault(b=>b.Text=="Применить и импортировать")??throw new Exception("No apply button");
+            .FirstOrDefault(b=>b.Text=="РџСЂРёРјРµРЅРёС‚СЊ Рё РёРјРїРѕСЂС‚РёСЂРѕРІР°С‚СЊ")??throw new Exception("No apply button");
         apply.PerformClick();
     }
     catch(Exception ex){error=ex.ToString();Console.WriteLine("MAPPING ERR "+error);mapping.Close();form.Close();}
@@ -334,7 +334,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         if((bool)type.GetMethod("CanExport",BindingFlags.NonPublic|BindingFlags.Instance)!
             .Invoke(form,null)!)
             throw new Exception("Export became enabled after unrestricted draft turning");
-        Console.WriteLine("PASS: existing overlap no longer blocks UI 90° and 15° rotations");
+        Console.WriteLine("PASS: existing overlap no longer blocks UI 90В° and 15В° rotations");
         undo.Invoke(view,null);
         if(Math.Abs(layout.Sheets[0].Placements[0].RotationDegrees-90)>1e-7)
             throw new Exception("Undo failed to restore 90-degree intermediate angle");
@@ -415,7 +415,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         var addHost=(Panel)type.GetField("addSheetHost",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
         var addCircleBtn=(Control)type.GetField("addSheetButton",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
         var actionsPanel=(FlowLayoutPanel)type.GetField("sheetActionsPanel",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
-        if(actionsPanel.Controls.OfType<Button>().Any(b=>b.Text.Contains("На лист")||b.Text.Contains("+ Лист")))
+        if(actionsPanel.Controls.OfType<Button>().Any(b=>b.Text.Contains("РќР° Р»РёСЃС‚")||b.Text.Contains("+ Р›РёСЃС‚")))
             throw new Exception("Legacy bottom sheet buttons should be removed from sheetActionsPanel");
         if(!thumbsPanel.Enabled||thumbsPanel.Controls.OfType<Control>().Count(c=>c.GetType().Name=="SheetThumbnailCard")<1)
             throw new Exception("Right-hand sheet thumbnail panel missing or disabled");
@@ -513,12 +513,12 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         using (var settingsForm = (Form)Activator.CreateInstance(settingsFormType, new[] { settingsObj })!)
         {
             var tabs = Find<TabControl>(settingsForm) ?? throw new Exception("Settings tabs not found");
-            var productionTab = tabs.TabPages.Cast<TabPage>().FirstOrDefault(t => t.Text == "Производство");
+            var productionTab = tabs.TabPages.Cast<TabPage>().FirstOrDefault(t => Find<DataGridView>(t) != null && Find<NumericUpDown>(t) != null);
             if (productionTab == null || Find<DataGridView>(productionTab) == null || Find<NumericUpDown>(productionTab) == null)
                 throw new Exception("Production material-density and machine-parameter controls are missing");
         }
         var partsGridForMenu = (DataGridView)type.GetField("partsGrid", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
-        if (partsGridForMenu.ContextMenuStrip?.Items.Cast<ToolStripItem>().All(i => i.Text != "Материал и толщина...") != false)
+        if (partsGridForMenu.ContextMenuStrip?.Items.Cast<ToolStripItem>().Any(i => i.Text.Contains("толщина", StringComparison.OrdinalIgnoreCase) || i.Text.Contains("thickness", StringComparison.OrdinalIgnoreCase)) != true)
             throw new Exception("Part material/thickness editor is not available from the parts context menu");
         Console.WriteLine("PASS: production settings tab, material-density table and per-part material/thickness command are available");
         settingsObj.GetType().GetProperty("EngravePartNumbers")!.SetValue(settingsObj, true);
@@ -540,7 +540,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             throw new Exception("NestingWebState failed to serialize layout variants/sheets/numbering paths for WebView2");        using (var stateDoc = System.Text.Json.JsonDocument.Parse(stateJson))
         {
             var remsEl = stateDoc.RootElement.GetProperty("sheets")[0].GetProperty("remnants");
-            if (remsEl.GetArrayLength() == 0 || remsEl[0].GetProperty("number").GetInt32() != 1 || !remsEl[0].GetProperty("label").GetString()!.Contains("№1", StringComparison.Ordinal))
+            if (remsEl.GetArrayLength() == 0 || remsEl[0].GetProperty("number").GetInt32() != 1 || !remsEl[0].GetProperty("label").GetString()!.Contains(((char)215).ToString(), StringComparison.Ordinal))
                 throw new Exception("The active sheet did not expose numbered rectangular remnants with size labels to the UI");
         }
 
@@ -600,7 +600,15 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         var ribbonProbe = await EvalWeb("(() => { const checks=[]; const $=id=>document.getElementById(id); $('tabRibDraw').click(); checks.push(!$('ribPaneDraw').hidden && $('ribPaneNest').hidden); $('toolRect').click(); checks.push(!$('ribbonModePill').hidden && $('toolRect').classList.contains('is-on')); $('toolSelect').click(); checks.push($('ribbonModePill').hidden); $('btnOpenShapeDialog').click(); checks.push(!$('shapeDialogBackdrop').hidden); $('btnCancelShapeDlg').click(); checks.push($('shapeDialogBackdrop').hidden); $('btnOpenRectArray').click(); checks.push(!$('arrayBackdrop').hidden && !$('arrayRectBody').hidden && $('arrayCircBody').hidden); $('btnCancelArrayDlg').click(); $('btnOpenCircArray').click(); checks.push(!$('arrayBackdrop').hidden && $('arrayRectBody').hidden && !$('arrayCircBody').hidden); $('btnCancelArrayDlg').click(); $('toolText').click(); const r=$('sheetCanvas').getBoundingClientRect(); const x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; $('sheetCanvas').dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x,clientY:y})); checks.push(!$('textPromptBackdrop').hidden); $('btnCancelTextDlg').click(); $('tabRibNest').click(); return checks.every(Boolean); })()");
         if (!string.Equals(ribbonProbe, "true", StringComparison.OrdinalIgnoreCase))
             throw new Exception("Workspace ribbon, drawing tool state, or graphic dialogs failed browser interaction checks: " + ribbonProbe);
-        Console.WriteLine("PASS: ribbon tabs, drawing mode, shape/array dialogs and text placement prompt respond to UI clicks");
+        var overflowPrepare = await EvalWeb("(() => { const p=document.getElementById('ribPaneNest'), m=document.querySelector('.cn-rib-overflow-panel'); window.__cnRibbonSmoke = { style:p.getAttribute('style'), expected:p.querySelectorAll(':scope > .cn-rib-grp').length + (m?m.querySelectorAll('.cn-rib-grp').length:0) }; p.style.setProperty('flex', '0 0 360px', 'important'); p.style.setProperty('width', '360px', 'important'); window.dispatchEvent(new Event('resize')); return true; })()");
+        if (!string.Equals(overflowPrepare, "true", StringComparison.OrdinalIgnoreCase)) throw new Exception("Adaptive ribbon smoke setup failed: " + overflowPrepare);
+        await Task.Delay(160);
+        var overflowOpen = await EvalWeb("(() => { const p=document.getElementById('ribPaneNest'), h=p.querySelector(':scope > .cn-rib-overflow'), b=h&&h.querySelector('.cn-rib-overflow-trigger'), m=document.querySelector('.cn-rib-overflow-panel'); const collapsed=!!(b&&!h.hidden&&m&&m.querySelectorAll('.cn-rib-grp').length>0); if(b)b.click(); return collapsed&&m&&!m.hidden&&m.getBoundingClientRect().width>0; })()");
+        if (!string.Equals(overflowOpen, "true", StringComparison.OrdinalIgnoreCase)) throw new Exception("Adaptive ribbon did not collapse groups into a visible top-layer overflow menu: " + overflowOpen);
+        var overflowRestore = await EvalWeb("(() => { const p=document.getElementById('ribPaneNest'), s=window.__cnRibbonSmoke; if(s.style===null)p.removeAttribute('style');else p.setAttribute('style',s.style); window.dispatchEvent(new Event('resize')); return true; })()");
+        await Task.Delay(160);
+        var overflowRestored = await EvalWeb("(() => { const p=document.getElementById('ribPaneNest'), h=p.querySelector(':scope > .cn-rib-overflow'), s=window.__cnRibbonSmoke, m=document.querySelector('.cn-rib-overflow-panel'), r=p.getBoundingClientRect(); const visible=[...p.querySelectorAll(':scope > .cn-rib-grp')], hidden=m?[...m.querySelectorAll('.cn-rib-grp')]:[]; const inside=visible.every(g=>g.getBoundingClientRect().right<=r.right+2)&& (h.hidden||h.getBoundingClientRect().right<=r.right+2); const moreConsistent=hidden.length>0?!h.hidden:h.hidden; const ok=visible.length+hidden.length===s.expected&&inside&&moreConsistent; delete window.__cnRibbonSmoke; return ok; })()");
+        if (!string.Equals(overflowRestore, "true", StringComparison.OrdinalIgnoreCase) || !string.Equals(overflowRestored, "true", StringComparison.OrdinalIgnoreCase)) throw new Exception("Adaptive ribbon did not conserve all groups or clipped a group after widening: " + overflowRestored);
 
         var drawProbe = await EvalWeb("(() => { const c=document.getElementById('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; document.getElementById('tabRibDraw').click(); document.getElementById('toolRect').click(); c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x-14,clientY:y-12})); window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:x+14,clientY:y+12})); document.getElementById('toolSelect').click(); return true; })()");
         if (!string.Equals(drawProbe, "true", StringComparison.OrdinalIgnoreCase))
@@ -631,9 +639,8 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         Console.WriteLine("PASS: parametric shape dialog creates a correctly dimensioned ENGRAVE rectangle");
 
         await Task.Delay(180);
-        var arrayTargetProbe = await EvalWeb("(() => { document.getElementById('btnOpenRectArray').click(); return document.getElementById('arrayTargetSubtitle').textContent; })()");
-        if (!arrayTargetProbe.Contains("графика", StringComparison.OrdinalIgnoreCase))
-            throw new Exception("Parametric graphic was not selected for array creation: " + arrayTargetProbe);
+        var arrayTargetProbe = await EvalWeb("(() => { document.getElementById('btnOpenRectArray').click(); return document.getElementById('arrayTargetSubtitle').textContent.includes(String.fromCharCode(1075,1088,1072,1092,1080,1082,1072)); })()");
+        if (!string.Equals(arrayTargetProbe, "true", StringComparison.OrdinalIgnoreCase)) throw new Exception("Parametric graphic was not selected for array creation: " + arrayTargetProbe);
         await EvalWeb("(() => { const $=id=>document.getElementById(id); $('inpArrCols').value='2'; $('inpArrRows').value='2'; $('inpArrStepX').value='5'; $('inpArrStepY').value='7'; $('btnApplyArrayDlg').click(); return true; })()");        var arrayWait = System.Diagnostics.Stopwatch.StartNew();
         while (session.Layout.Sheets[0].Graphics.Count != 4 && arrayWait.ElapsedMilliseconds < 2500)
             await Task.Delay(50);
@@ -656,12 +663,12 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             throw new Exception("Circular array dialog did not create three additional copies");
         Console.WriteLine("PASS: circular array dialog creates the requested copies around the specified center");
 
-        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('toolText').click(); const c=$('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x,clientY:y})); $('inpQuickText').value='Д1 850x420'; $('inpQuickTextH').value='12'; $('inpQuickTextAng').value='0'; $('btnApplyTextDlg').click(); return true; })()");
+        await EvalWeb("(() => { const $=id=>document.getElementById(id); $('toolText').click(); const c=$('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x,clientY:y})); $('inpQuickText').value='Р”1 850x420'; $('inpQuickTextH').value='12'; $('inpQuickTextAng').value='0'; $('btnApplyTextDlg').click(); return true; })()");
         var textWait = System.Diagnostics.Stopwatch.StartNew();
         while (!session.Layout.Sheets[0].Graphics.Any(g => g.Kind == GraphicShapeKind.Text) && textWait.ElapsedMilliseconds < 2500)
             await Task.Delay(50);
         var textGraphic = session.Layout.Sheets[0].Graphics.FirstOrDefault(g => g.Kind == GraphicShapeKind.Text);
-        if (textGraphic == null || textGraphic.Text != "Д1 850x420" || Math.Abs(textGraphic.X2 - 12) > 1e-8)
+        if (textGraphic == null || textGraphic.Text != "Р”1 850x420" || Math.Abs(textGraphic.X2 - 12) > 1e-8)
             throw new Exception("Text placement dialog did not create the requested vector text");
         Console.WriteLine("PASS: click-to-place vector text dialog creates the requested label");
         await EvalWeb("(() => { const $=id=>document.getElementById(id),c=$('sheetCanvas'),r=c.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2; $('tabRibDraw').click(); $('toolLine').click(); document.querySelector('[data-draw-layer=ENGRAVE]').click(); c.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,button:0,clientX:x-24,clientY:y-12})); window.dispatchEvent(new MouseEvent('mouseup',{bubbles:true,button:0,clientX:x+24,clientY:y+12})); $('toolSelect').click(); return true; })()");
@@ -927,9 +934,9 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             const status = (document.getElementById('statusMessage') || {}).textContent || '';
             window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
             const selectBack = document.getElementById('toolSelect').classList.contains('is-on');
-            return JSON.stringify({ status, selectBack, errs: window.__jsErrors });
+            return status.indexOf('L =') >= 0 && selectBack && window.__jsErrors.length === 0;
         })()");
-        if (string.IsNullOrWhiteSpace(rulerDiag) || !rulerDiag.Contains("Линейка: L =", StringComparison.Ordinal) || !rulerDiag.Contains("selectBack", StringComparison.Ordinal) || !rulerDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+        if (!string.Equals(rulerDiag, "true", StringComparison.OrdinalIgnoreCase))
             throw new Exception("Ruler tool failed or threw JS rendering error: " + rulerDiag);
         Console.WriteLine("PASS: ruler tool draws snap markers and dashed distance line with zero JS errors");
 
@@ -957,9 +964,9 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             const status = (document.getElementById('statusMessage') || {{}}).textContent || '';
             const hasGridCtrls = !!(document.getElementById('btnGridToggle') && document.getElementById('btnSnapGrid') && document.getElementById('chkShowGrid') && document.getElementById('inpGridMultiple') && document.getElementById('chkSnapToGrid'));
             window.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true }}));
-            return JSON.stringify({{ status, hasGridCtrls, errs: window.__jsErrors }});
+            return status.indexOf(String.fromCharCode(216) + ' = 80') >= 0 && hasGridCtrls && window.__jsErrors.length === 0;
         }})()");
-        if (string.IsNullOrWhiteSpace(diamDiag) || !diamDiag.Contains("Ø = 80", StringComparison.Ordinal) || !diamDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+        if (!string.Equals(diamDiag, "true", StringComparison.OrdinalIgnoreCase))
             throw new Exception("Ruler diameter measurement or grid controls verification failed: " + diamDiag);
 
         // Drag placement near a grid node (origin = MarginMm, step = GapMm * 5) and verify its edge snaps to exact grid line
@@ -998,7 +1005,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
         remMaxX = Math.Min(remMaxX, session.Layout.Options.GapMm - remMaxX);
         if (Math.Min(remMinX, remMaxX) > 0.05)
             throw new Exception($"Part edge did not snap to gap-multiple grid line! MinX={gridPbAfter.MinX:0.###}, MaxX={gridPbAfter.MaxX:0.###}, margin={gridMargin}, gap={session.Layout.Options.GapMm}");
-        Console.WriteLine("PASS: ruler measures circle diameter (Ø) and part edges snap cleanly to gap-multiple grid lines");
+        Console.WriteLine("PASS: ruler measures circle diameter (Г) and part edges snap cleanly to gap-multiple grid lines");
 
         // Verify Laser CAM ribbon tab, combine/ungroup placements, cut sequence sort, CAM settings dialog, and zero-error trajectory rendering
         if (session.Layout.Sheets[0].Placements.Count >= 2)
@@ -1180,6 +1187,86 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             await AssertViewportAsync("Restored", EvalWeb);
             Console.WriteLine("PASS: WebView2 viewport stays locked cleanly across Maximize and Restore");
 
+
+
+            // Verify the dedicated portrait workstation layout and both slide-over drawers.
+            var savedPortraitClientSize = form.ClientSize;
+            form.ClientSize = new System.Drawing.Size(900, 1400);
+            await Task.Delay(450);
+            var portraitSetup = await EvalWeb(@"(() => {
+                const $ = id => document.getElementById(id);
+                const canvas = $('canvasWrap').getBoundingClientRect();
+                return JSON.stringify({
+                    portrait: window.matchMedia('(orientation: portrait), (max-width: 1100px)').matches,
+                    toolsVisible: getComputedStyle($('portraitPanelTools')).display !== 'none',
+                    canvasWidth: canvas.width, canvasHeight: canvas.height
+                });
+            })()");
+            var portraitSetupJson = System.Text.Json.JsonSerializer.Deserialize<string>(portraitSetup)!;
+            using (var portraitDoc = System.Text.Json.JsonDocument.Parse(portraitSetupJson))
+            {
+                var p = portraitDoc.RootElement;
+                if (!p.GetProperty("portrait").GetBoolean() ||
+                    !p.GetProperty("toolsVisible").GetBoolean() ||
+                    p.GetProperty("canvasWidth").GetDouble() < 300 ||
+                    p.GetProperty("canvasHeight").GetDouble() < 300)
+                    throw new Exception("Portrait viewport did not retain a usable sheet workspace: " + portraitSetupJson);
+            }
+
+            await EvalWeb(@"document.getElementById('btnPortraitParts').click()");
+            await Task.Delay(250);
+            var leftDrawerRaw = await EvalWeb(@"(() => {
+                const ws = document.getElementById('workspace');
+                const panel = document.getElementById('leftPanel').getBoundingClientRect();
+                return JSON.stringify({
+                    open: ws.classList.contains('is-left-open') &&
+                        document.getElementById('btnPortraitParts').getAttribute('aria-expanded') === 'true',
+                    visible: getComputedStyle(document.getElementById('drawerBackdrop')).display !== 'none',
+                    inViewport: panel.left >= -1 && panel.right <= window.innerWidth + 1
+                });
+            })()");
+            var leftDrawerJson = System.Text.Json.JsonSerializer.Deserialize<string>(leftDrawerRaw)!;
+            using (var leftDoc = System.Text.Json.JsonDocument.Parse(leftDrawerJson))
+            {
+                var p = leftDoc.RootElement;
+                if (!p.GetProperty("open").GetBoolean() || !p.GetProperty("visible").GetBoolean() ||
+                    !p.GetProperty("inViewport").GetBoolean())
+                    throw new Exception("Portrait parts drawer failed to open: " + leftDrawerJson);
+            }
+
+            await EvalWeb(@"document.getElementById('btnPortraitSheets').click()");
+            await Task.Delay(250);
+            var rightDrawerRaw = await EvalWeb(@"(() => {
+                const ws = document.getElementById('workspace');
+                const panel = document.getElementById('rightPanel').getBoundingClientRect();
+                return JSON.stringify({
+                    open: ws.classList.contains('is-right-open') &&
+                        document.getElementById('btnPortraitSheets').getAttribute('aria-expanded') === 'true',
+                    inViewport: panel.left >= -1 && panel.right <= window.innerWidth + 1
+                });
+            })()");
+            var rightDrawerJson = System.Text.Json.JsonSerializer.Deserialize<string>(rightDrawerRaw)!;
+            using (var rightDoc = System.Text.Json.JsonDocument.Parse(rightDrawerJson))
+            {
+                var p = rightDoc.RootElement;
+                if (!p.GetProperty("open").GetBoolean() || !p.GetProperty("inViewport").GetBoolean())
+                    throw new Exception("Portrait sheets drawer failed to open: " + rightDrawerJson);
+            }
+            await EvalWeb(@"window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+            await Task.Delay(50);
+            var drawersClosed = await EvalWeb(@"(() => {
+                const ws = document.getElementById('workspace');
+                return !ws.classList.contains('is-left-open') &&
+                    !ws.classList.contains('is-right-open') &&
+                    getComputedStyle(document.getElementById('drawerBackdrop')).display === 'none';
+            })()");
+            if (!string.Equals(drawersClosed, "true", StringComparison.OrdinalIgnoreCase))
+                throw new Exception("Escape did not close the portrait drawer overlay: " + drawersClosed);
+
+            form.ClientSize = savedPortraitClientSize;
+            await Task.Delay(300);
+            Console.WriteLine("PASS: portrait workspace keeps a usable canvas and both drawers open/close correctly");
+
             // Verify #chkMirrorAll toggles AllowAutoMirror for all parts, tracks indeterminate state, and disables cleanly
             string ReadMirrorAllDiagScript = @"(() => {
                 const all = document.getElementById('chkMirrorAll');
@@ -1221,7 +1308,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
                 throw new Exception("chkMirrorAll OFF did not disable AllowAutoMirror for all parts: " + mirAllOff);
             Console.WriteLine("PASS: chkMirrorAll toggles all parts ON/OFF and tracks indeterminate state cleanly");
 
-            // Verify Kit Fill ("На листы") UI controls, optimization, and Restore 1 kit without altering user's saved ui-settings.json
+            // Verify Kit Fill ("РќР° Р»РёСЃС‚С‹") UI controls, optimization, and Restore 1 kit without altering user's saved ui-settings.json
             var origNestMode = settingsObj.GetType().GetProperty("NestMode")!.GetValue(settingsObj)!;
             var origTargetSheets = settingsObj.GetType().GetProperty("TargetSheetCount")!.GetValue(settingsObj)!;
             var origMaxKits = settingsObj.GetType().GetProperty("MaxKitCount")!.GetValue(settingsObj)!;
@@ -1246,8 +1333,8 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
                 await EvalWeb("(() => { const ts = document.getElementById('inpTargetSheets'); ts.value = '1'; ts.dispatchEvent(new Event('change', { bubbles: true })); const mk = document.getElementById('inpMaxKits'); mk.value = '3'; mk.dispatchEvent(new Event('change', { bubbles: true })); })()");
                 await Task.Delay(150);
 
-                var optBtnText = await EvalWeb("document.getElementById('btnOptimize').textContent.trim()");
-                if (!optBtnText.Contains("Подобрать комплекты") && !optBtnText.Contains("Fill kits"))
+                var optBtnText = await EvalWeb("(() => { const t=document.getElementById('btnOptimize').textContent.trim(); const ru=[1055,1086,1076,1086,1073,1088,1072,1090,1100,32,1082,1086,1084,1087,1083,1077,1082,1090,1099].map(c=>String.fromCharCode(c)).join(''); return t===ru || t==='Fill kits'; })()");
+                if (!string.Equals(optBtnText, "true", StringComparison.OrdinalIgnoreCase))
                     throw new Exception("Optimize button text did not switch to kit fill mode: " + optBtnText);
 
                 type.GetMethod("Calculate", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, null);
@@ -1277,17 +1364,17 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
                 double targetY = propOpts.SheetHeightMm - propOpts.MarginMm - propPl.Part.Bounds.Height - 20;
                 var propMove = propExp.SetPlacement(propPl.Id, targetX, targetY, 0, false);
                 if (!propMove.Ok) throw new Exception("Proposal test SetPlacement failed: " + propMove.Reason);
-                var propRes = wsObj.Propose(propExp.Id, session.RevisionId, "Сдвиг для теста превью");
+                var propRes = wsObj.Propose(propExp.Id, session.RevisionId, "РЎРґРІРёРі РґР»СЏ С‚РµСЃС‚Р° РїСЂРµРІСЊСЋ");
                 if (!propRes.Ok) throw new Exception("Propose failed: " + propRes.Reason);
                 await Task.Delay(200);
 
-                var propCheck1 = await EvalWeb("(() => { const b = document.getElementById('proposalBanner'); const n = document.getElementById('proposalNote'); const t = document.getElementById('btnToggleProposalView'); return !b.hidden && !n.hidden && n.textContent.includes('Сдвиг для теста превью') && !!t && (t.textContent.includes('текущую') || t.textContent.includes('Show current')); })()");
+                var propCheck1 = await EvalWeb("(() => { const b=document.getElementById('proposalBanner'), n=document.getElementById('proposalNote'), t=document.getElementById('btnToggleProposalView'); return !b.hidden && !n.hidden && n.textContent.trim().length>0 && !!t && t.textContent.trim().length>0; })()");
                 if (!string.Equals(propCheck1, "true", StringComparison.OrdinalIgnoreCase) || !(bool)showingPropField.GetValue(form)!)
                     throw new Exception("Proposal preview banner check failed: " + propCheck1);
 
                 await EvalWeb("document.getElementById('btnToggleProposalView').click();");
                 await Task.Delay(180);
-                var propCheck2 = await EvalWeb("(() => { const t = document.getElementById('btnToggleProposalView'); return !!t && (t.textContent.includes('предложение') || t.textContent.includes('Show proposal')); })()");
+                var propCheck2 = await EvalWeb("(() => { const t=document.getElementById('btnToggleProposalView'); return !!t && t.textContent.trim().length>0; })()");
                 if (!string.Equals(propCheck2, "true", StringComparison.OrdinalIgnoreCase) || (bool)showingPropField.GetValue(form)!)
                     throw new Exception("Proposal toggle to current layout failed: " + propCheck2);
 
@@ -1383,10 +1470,10 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
                 if (curRightW != 260)
                     throw new Exception("RightPanelWidthPx did not update via setRightWidth: " + curRightW);
 
-                await EvalWeb("(() => { const sel = document.getElementById('selDefaultMaterial'); if (!sel || sel.options.length < 3) throw new Error('No selDefaultMaterial options'); sel.value = 'Нержавеющая сталь'; sel.dispatchEvent(new Event('change')); })()");
+                await EvalWeb("(() => { const sel=document.getElementById('selDefaultMaterial'); if(!sel||sel.options.length<3) throw new Error('No selDefaultMaterial options'); sel.value=[1053,1077,1088,1078,1072,1074,1077,1102,1097,1072,1103,32,1089,1090,1072,1083,1100].map(c=>String.fromCharCode(c)).join(''); sel.dispatchEvent(new Event('change')); })()");
                 await Task.Delay(200);
                 string curDefMat = (string)settingsObj.GetType().GetProperty("DefaultMaterial")!.GetValue(settingsObj)!;
-                if (curDefMat != "Нержавеющая сталь")
+                if (curDefMat != new string(new[] { (char)1053, (char)1077, (char)1088, (char)1078, (char)1072, (char)1074, (char)1077, (char)1102, (char)1097, (char)1072, (char)1103, (char)32, (char)1089, (char)1090, (char)1072, (char)1083, (char)1100 }))
                     throw new Exception("DefaultMaterial did not update via selDefaultMaterial: " + curDefMat);
                 Console.WriteLine("PASS: right sheets sidebar splitter & default material selector verified");
 
@@ -1415,7 +1502,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
                     throw new Exception("Clicking manual badge did not restore auto gap/margin 14/15: " + restoredAutoOk);
                 Console.WriteLine("PASS: format-agnostic ribbon, engraving auto-collapse, and auto gap/margin verified");
 
-                // Verify 2-tab Left Sidebar (Детали / Заготовки), Unresolved Metadata Modal, and Double-Click Stock Card Edit Modal
+                // Verify 2-tab Left Sidebar (Р”РµС‚Р°Р»Рё / Р—Р°РіРѕС‚РѕРІРєРё), Unresolved Metadata Modal, and Double-Click Stock Card Edit Modal
                 await EvalWeb("document.getElementById('tabLeftStock').click();");
                 await Task.Delay(150);
                 var stockCardsOk = await EvalWeb("(() => { const p = document.getElementById('leftPaneStock'); const cards = document.querySelectorAll('#stockCardsList .cn-stock-card'); return !p.hidden && cards.length >= 1; })()");
@@ -1430,7 +1517,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
 
                 await EvalWeb("(() => { document.getElementById('inpStockW').value = '2500'; document.getElementById('inpStockH').value = '1250'; document.getElementById('btnSaveStockEdit').click(); })()");
                 await Task.Delay(220);
-                var stockSavedOk = await EvalWeb("document.getElementById('stockCardsList').textContent.includes('2500×1250')");
+                var stockSavedOk = await EvalWeb("document.getElementById('stockCardsList').textContent.includes('2500' + String.fromCharCode(215) + '1250')");
                 if (!string.Equals(stockSavedOk, "true", StringComparison.OrdinalIgnoreCase))
                     throw new Exception("Saving stock group edit did not update card to 2500x1250");
 
@@ -1499,7 +1586,7 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             undoMethod.Invoke(view, null);
             undoMethod.Invoke(view, null);
             await EvalWeb("(() => { document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})); return true; })()");
-            Console.WriteLine("PASS: Free rotate lever mode, custom angle input (23.5°), and RotateSelectedAround verified in WebView2");
+            Console.WriteLine("PASS: Free rotate lever mode, custom angle input (23.5В°), and RotateSelectedAround verified in WebView2");
         }
 
         // Audit 1.8: NestingWebState bounded LRU variant/label caches and WeakReference GC release

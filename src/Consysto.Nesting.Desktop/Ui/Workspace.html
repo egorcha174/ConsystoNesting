@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
@@ -37,6 +37,7 @@
             <button type="button" data-act="openProject" id="menuOpenCnest" data-i18n="hdr.openCnest">Проект Consysto (.cnest)…</button>
             <button type="button" data-act="openLxds" id="menuOpenLxds" data-i18n="hdr.openLxds">Проект CypCut (.lxds)…</button>
             <button type="button" data-act="openNsp" id="menuOpenNsp" data-i18n="hdr.openNsp">Проект RayTools (.nsp)…</button>
+            <button type="button" data-act="openPwj5" id="menuOpenPwj5" data-i18n="hdr.openPwj5">Проект LaserCAD (.pwj5)…</button>
           </div>
         </div>
         <button type="button" class="cn-qat-btn" id="btnSave" data-act="saveProject" title="Сохранить проект (.cnest)" aria-label="Сохранить" data-i18n-title="hdr.saveTip" data-i18n-aria="hdr.save">
@@ -53,13 +54,14 @@
         <button type="button" class="cn-rib-tab is-on" data-rib-tab="nest" id="tabRibNest" data-i18n="rib.tabNest">Раскрой и лист</button>
         <button type="button" class="cn-rib-tab" data-rib-tab="draw" id="tabRibDraw" data-i18n="rib.tabDraw">Графика и массивы</button>
         <button type="button" class="cn-rib-tab" data-rib-tab="cam" id="tabRibCam" data-i18n="rib.tabCam">Технология (CAM)</button>
+        <button type="button" class="cn-rib-tab" data-rib-tab="output" id="tabRibOutput" data-i18n="rib.tabOutput">Смета и отчёты</button>
         <span class="cn-rib-hint" id="ribbonModePill" hidden></span>
       </nav>
 
       <div class="cn-spacer"></div>
 
       <div class="cn-top-group">
-        <button type="button" class="cu-btn cu-btn-sm cn-btn-update" id="btnUpdate" title="Проверить обновления Consysto Nesting" data-i18n-title="hdr.checkUpdatesTip">↻</button>
+        <button type="button" class="cu-btn cu-btn-sm cn-btn-update" id="btnUpdate" title="Проверить обновления Consysto Nesting" data-i18n-title="hdr.checkUpdatesTip">&#x21BB;</button>
         <button class="cu-btn cu-btn-sm cn-btn-lic" id="btnLicense" title="Лицензия и активация Consysto Nesting" data-i18n="hdr.license" data-i18n-title="hdr.licenseTip">Лицензия</button>
         <button class="cu-icon-btn cn-head-icon" id="btnSettings" title="Настройки и тема" data-i18n-title="hdr.settingsTip">⚙</button>
         <button class="cu-icon-btn cn-head-icon" id="btnHelp" data-act="openHelp" title="Справка и руководство пользователя (F1)" aria-label="Справка" data-i18n-title="hdr.helpTip" data-i18n-aria="hdr.helpAria">?</button>
@@ -202,8 +204,11 @@
             <span class="cn-rib-lbl" data-i18n="rib.grpAnalysis">Анализ и вид</span>
           </div>
 
-          <div class="cn-rib-sep"></div>
 
+
+        </div>
+
+        <div class="cn-rib-pane" id="ribPaneOutput" hidden>
           <!-- Group 5: Cost, Format-Agnostic Export & Reports -->
           <div class="cn-rib-grp">
             <div class="cn-rib-btns">
@@ -230,6 +235,7 @@
                   <div class="cn-menu-lbl" data-i18n="hdr.grpCnc">Программы для ЧПУ</div>
                   <button type="button" data-act="exportLxds" id="menuExportLxds" data-i18n="hdr.exportLxds">Проект CypCut (.lxds)…</button>
                   <button type="button" data-act="exportNsp" id="menuExportNsp" data-i18n="hdr.exportNsp">Проект RayTools (.nsp)…</button>
+                  <button type="button" data-act="exportPwj5" id="menuExportPwj5" data-i18n="hdr.exportPwj5">Проект LaserCAD (.pwj5)…</button>
                 </div>
               </div>
 
@@ -472,6 +478,9 @@
                   <button type="button" class="cn-rb-sm" data-act="exportNsp" id="ribBtnExportNsp" aria-label="Экспорт RayTools" data-tip-title="Экспорт готовой программы в RayTools (.nsp)" data-tip-desc="Сохранить раскладку со слоями CUT/ENGRAVE, дугами, врезками и компенсацией реза в формат RayTools .nsp." data-i18n-aria="rib.exportNspAria" data-i18n-tip="tip.exportNsp">
                     <span>RayTools</span>
                   </button>
+                  <button type="button" class="cn-rb-sm" data-act="exportPwj5" id="ribBtnExportPwj5" aria-label="Экспорт LaserCAD" data-tip-title="Экспорт программы в LaserCAD (.pwj5)" data-tip-desc="Сохранить раскладку со слоями CUT/ENGRAVE, дугами и окружностями в бинарный формат LaserCAD .pwj5." data-i18n-aria="rib.exportPwj5Aria" data-i18n-tip="tip.exportPwj5">
+                    <span>LaserCAD</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -483,6 +492,7 @@
 
     <!-- Main 3-column workspace -->
     <main class="cn-workspace" id="workspace">
+      <div class="cn-drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
       <!-- Left Sidebar: 2 Tabs (Parts / Stock) + Pinned Optimization Footer -->
       <aside class="cn-left" id="leftPanel">
         <div class="cn-left-tabs">
@@ -685,6 +695,10 @@
 
       <!-- Center Stage: Status + Canvas + Floating Selection Toolbar -->
       <section class="cn-stage">
+        <div class="cn-portrait-panel-tools" id="portraitPanelTools">
+          <button type="button" class="cu-btn cu-btn-sm" id="btnPortraitParts" aria-controls="leftPanel" aria-expanded="false"><span data-i18n="left.tabParts">Детали</span></button>
+          <button type="button" class="cu-btn cu-btn-sm" id="btnPortraitSheets" aria-controls="rightPanel" aria-expanded="false"><span id="portraitSheetsLabel" data-i18n="stage.sheetsHeaderInit">Листы (0)</span></button>
+        </div>
         <div class="cn-stage-head" id="stageHead">
           <!-- Proposal banner (hidden unless MCP proposal pending) -->
           <div class="cu-callout is-info cn-proposal-bar" id="proposalBanner" hidden>
@@ -846,7 +860,7 @@
     <div class="cu-card cn-file-drop-card">
       <div class="cn-file-drop-icon">⇩</div>
       <h3 data-i18n="drop.title">Отпустите файлы для добавления</h3>
-      <p data-i18n="drop.desc">Поддерживаются .dxf, .ipt, проекты .cnest, .lxds, .nsp и папки с DXF</p>
+      <p data-i18n="drop.desc">Поддерживаются .dxf, .ipt, проекты .cnest, .lxds, .nsp, .pwj5 и папки с DXF</p>
     </div>
   </div>
 
@@ -1083,6 +1097,21 @@
                   <option value="14" data-i18n="set.ch14">Слой 14</option>
                   <option value="15" data-i18n="set.ch15">Слой 15</option>
                   <option value="1" data-i18n="set.ch1">Слой 1 (общий с резкой)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="cu-sec">
+            <div class="cu-sec-h is-static" data-i18n="set.secPwj5">Экспорт LaserCAD (.pwj5)</div>
+            <div class="cu-row">
+              <label for="selPwj5Origin" data-i18n="set.pwj5Origin">Начало координат листа</label>
+              <div class="cu-select">
+                <select id="selPwj5Origin">
+                  <option value="0" data-i18n="set.pwj5BR">Справа-снизу (по умолч.)</option>
+                  <option value="1" data-i18n="set.pwj5TL">Слева-сверху</option>
+                  <option value="2" data-i18n="set.pwj5BL">Слева-снизу</option>
+                  <option value="3" data-i18n="set.pwj5TR">Справа-сверху</option>
                 </select>
               </div>
             </div>

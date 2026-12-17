@@ -31,6 +31,7 @@ internal sealed class UiSettings
     public double EngraveTextHeightMm { get; set; } = 7.0;
     public bool LxdsRotateToPortrait { get; set; } = true;
     public int LxdsEngraveChannelPort { get; set; } = 2;
+    public Pwj5OriginCorner Pwj5OriginCorner { get; set; } = Pwj5OriginCorner.BottomRight;
     public Dictionary<string, double> MaterialDensitiesKgM3 { get; set; } = ProductionSettings.Default.MaterialDensitiesKgM3.ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
     public double CutSpeedMmPerMin { get; set; } = 3000;
     public double EngraveSpeedMmPerMin { get; set; } = 6000;
@@ -138,6 +139,8 @@ internal sealed class UiSettings
 
     public LxdsExportOptions ToLxdsOptions() =>
         new(Math.Clamp(LxdsEngraveChannelPort, 1, 15), LxdsRotateToPortrait, ToLaserCamOptions());
+    public Pwj5ExportOptions ToPwj5Options() =>
+        new(Enum.IsDefined(Pwj5OriginCorner) ? Pwj5OriginCorner : Pwj5OriginCorner.BottomRight);
     public ProductionSettings ToProductionSettings() => new(
         MaterialDensitiesKgM3,
         CutSpeedMmPerMin,
@@ -208,6 +211,8 @@ internal sealed class UiSettings
                     loaded.EngraveMinSideMm = Math.Clamp(loaded.EngraveMinSideMm, 0.0, 2000.0);
                     loaded.EngraveTextHeightMm = Math.Clamp(loaded.EngraveTextHeightMm, 3.0, 40.0);
                     loaded.LxdsEngraveChannelPort = Math.Clamp(loaded.LxdsEngraveChannelPort, 1, 15);
+                    if (!Enum.IsDefined(loaded.Pwj5OriginCorner))
+                        loaded.Pwj5OriginCorner = Pwj5OriginCorner.BottomRight;
                     loaded.MaterialDensitiesKgM3 ??= ProductionSettings.Default.MaterialDensitiesKgM3.ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
                     loaded.MaterialDensitiesKgM3 = new Dictionary<string, double>(loaded.MaterialDensitiesKgM3, StringComparer.OrdinalIgnoreCase);
                     loaded.CutSpeedMmPerMin = Math.Clamp(loaded.CutSpeedMmPerMin, 1, 1000000);

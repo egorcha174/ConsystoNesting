@@ -88,7 +88,7 @@ internal sealed partial class MainForm : Form
         Text = AppLoc.T("Consysto Nesting — контурный раскрой", "Consysto Nesting — Contour Nesting");
         try { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         Size = new Size(1340, 840);
-        MinimumSize = new Size(960, 620);
+        MinimumSize = new Size(760, 520);
         Font = new Font("Segoe UI", 9.5f);
         var bootDark = ResolveDarkTheme();
         var bootColors = ResolveCaramelColors(bootDark);
@@ -976,6 +976,8 @@ internal sealed partial class MainForm : Form
         { Enabled = !busy && result != null && targetSheet.Placements.Count > 0 });
         menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Экспорт RayTools (.nsp)...", "Export RayTools (.nsp)..."), null, (_, _) => ExportSingleSheetNsp(sheetIdx))
         { Enabled = !busy && result != null && targetSheet.Placements.Count > 0 });
+        menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Экспорт LaserCAD (.pwj5)...", "Export LaserCAD (.pwj5)..."), null, (_, _) => ExportSingleSheetPwj5(sheetIdx))
+        { Enabled = !busy && result != null && targetSheet.Placements.Count > 0 });
 
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem(AppLoc.T("Удалить лист", "Delete sheet"), null, (_, _) => DeleteSheetFromSidebar(sheetIdx))
@@ -1048,6 +1050,40 @@ internal sealed partial class MainForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message, AppLoc.T("Экспорт NSP", "Export NSP"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ExportSingleSheetPwj5(int sheetIdx)
+    {
+        if (result == null || sheetIdx < 0 || sheetIdx >= result.Sheets.Count) return;
+        if (!LayoutSafety.Validate(result, sheetIdx, out string reason))
+        {
+            MessageBox.Show(this, AppLoc.T("Небезопасная раскладка: ", "Unsafe layout: ") + reason,
+                AppLoc.T($"Экспорт Листа {sheetIdx + 1}", $"Export Sheet {sheetIdx + 1}"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        using var dlg = new SaveFileDialog
+        {
+            Title = AppLoc.T($"Экспорт Листа {sheetIdx + 1} в LaserCAD (.pwj5)", $"Export Sheet {sheetIdx + 1} to LaserCAD (.pwj5)"),
+            Filter = AppLoc.T("Проект LaserCAD (*.pwj5)|*.pwj5", "LaserCAD project (*.pwj5)|*.pwj5"),
+            DefaultExt = "pwj5",
+            AddExtension = true,
+            FileName = AppLoc.IsEnglish
+                ? $"ConsystoNest_{DateTime.Now:yyyyMMdd_HHmmss}_Sheet{sheetIdx + 1}.pwj5"
+                : $"ConsystoNest_{DateTime.Now:yyyyMMdd_HHmmss}_Лист{sheetIdx + 1}.pwj5"
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            if (File.Exists(dlg.FileName)) File.Delete(dlg.FileName);
+            Pwj5SheetWriter.Export(result, sheetIdx, dlg.FileName, uiSettings.ToNumberingOptions(), parts, uiSettings.ToPwj5Options(), uiSettings.ToRemnantCutOptions());
+            NotifyExportCompleted(
+                AppLoc.T($"Экспортирован Лист {sheetIdx + 1} (LaserCAD): {dlg.FileName}", $"Exported Sheet {sheetIdx + 1} (LaserCAD): {dlg.FileName}"),
+                AppLoc.T("Экспорт LaserCAD (.pwj5)", "LaserCAD Export (.pwj5)"));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppLoc.T("Экспорт PWJ5", "Export PWJ5"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -1511,7 +1547,7 @@ internal sealed partial class MainForm : Form
                 {
                     if (seenPartFiles.Add(p)) partFiles.Add(p);
                 }
-                else if (ext is ".cnest" or ".lxds" or ".nsp")
+                else if (ext is ".cnest" or ".lxds" or ".nsp" or ".pwj5")
                 {
                     projectFiles.Add(p);
                 }
@@ -1530,8 +1566,8 @@ internal sealed partial class MainForm : Form
         }
 
         string unsupportedMsg = AppLoc.T(
-            "Поддерживаются файлы .dxf, .ipt, .cnest, .lxds, .nsp и папки с DXF.",
-            "Supported files: .dxf, .ipt, .cnest, .lxds, .nsp and folders with DXF.");
+            "Поддерживаются файлы .dxf, .ipt, .cnest, .lxds, .nsp, .pwj5 и папки с DXF.",
+            "Supported files: .dxf, .ipt, .cnest, .lxds, .nsp, .pwj5 and folders with DXF.");
         if (webActive && webReady) SendWebToast(unsupportedMsg, "warn");
         else status.Text = unsupportedMsg;
     }
@@ -2872,10 +2908,10 @@ internal sealed partial class MainForm : Form
     {
         using var dialog = new OpenFileDialog
         {
-            Title = AppLoc.T("Открыть раскладку (.cnest / .lxds / .nsp)", "Open layout (.cnest / .lxds / .nsp)"),
+            Title = AppLoc.T("Открыть раскладку (.cnest / .lxds / .nsp / .pwj5)", "Open layout (.cnest / .lxds / .nsp / .pwj5)"),
             Filter = AppLoc.T(
-                "Проекты раскроя (*.cnest;*.lxds;*.nsp)|*.cnest;*.lxds;*.nsp|Проект Consysto (*.cnest)|*.cnest|Проект CypCut (*.lxds)|*.lxds|Проект RayTools (*.nsp)|*.nsp",
-                "Nesting projects (*.cnest;*.lxds;*.nsp)|*.cnest;*.lxds;*.nsp|Consysto project (*.cnest)|*.cnest|CypCut project (*.lxds)|*.lxds|RayTools project (*.nsp)|*.nsp")
+                "Проекты раскроя (*.cnest;*.lxds;*.nsp;*.pwj5)|*.cnest;*.lxds;*.nsp;*.pwj5|Проект Consysto (*.cnest)|*.cnest|Проект CypCut (*.lxds)|*.lxds|Проект RayTools (*.nsp)|*.nsp|Проект LaserCAD (*.pwj5)|*.pwj5",
+                "Nesting projects (*.cnest;*.lxds;*.nsp;*.pwj5)|*.cnest;*.lxds;*.nsp;*.pwj5|Consysto project (*.cnest)|*.cnest|CypCut project (*.lxds)|*.lxds|RayTools project (*.nsp)|*.nsp|LaserCAD project (*.pwj5)|*.pwj5")
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             LoadProjectFile(dialog.FileName);
@@ -2887,8 +2923,8 @@ internal sealed partial class MainForm : Form
         {
             Title = AppLoc.T("Открыть проект CypCut (.lxds)", "Open CypCut project (.lxds)"),
             Filter = AppLoc.T(
-                "Проект CypCut (*.lxds)|*.lxds|Все файлы проектов (*.lxds;*.cnest;*.nsp)|*.lxds;*.cnest;*.nsp",
-                "CypCut project (*.lxds)|*.lxds|All project files (*.lxds;*.cnest;*.nsp)|*.lxds;*.cnest;*.nsp")
+                "Проект CypCut (*.lxds)|*.lxds|Все файлы проектов (*.lxds;*.cnest;*.nsp;*.pwj5)|*.lxds;*.cnest;*.nsp;*.pwj5",
+                "CypCut project (*.lxds)|*.lxds|All project files (*.lxds;*.cnest;*.nsp;*.pwj5)|*.lxds;*.cnest;*.nsp;*.pwj5")
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             LoadProjectFile(dialog.FileName);
@@ -2900,8 +2936,21 @@ internal sealed partial class MainForm : Form
         {
             Title = AppLoc.T("Открыть проект RayTools (.nsp)", "Open RayTools project (.nsp)"),
             Filter = AppLoc.T(
-                "Проект RayTools (*.nsp)|*.nsp|Все файлы проектов (*.nsp;*.cnest;*.lxds)|*.nsp;*.cnest;*.lxds",
-                "RayTools project (*.nsp)|*.nsp|All project files (*.nsp;*.cnest;*.lxds)|*.nsp;*.cnest;*.lxds")
+                "Проект RayTools (*.nsp)|*.nsp|Все файлы проектов (*.nsp;*.cnest;*.lxds;*.pwj5)|*.nsp;*.cnest;*.lxds;*.pwj5",
+                "RayTools project (*.nsp)|*.nsp|All project files (*.nsp;*.cnest;*.lxds;*.pwj5)|*.nsp;*.cnest;*.lxds;*.pwj5")
+        };
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+            LoadProjectFile(dialog.FileName);
+    }
+
+    void OpenPwj5Project()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = AppLoc.T("Открыть проект LaserCAD (.pwj5)", "Open LaserCAD project (.pwj5)"),
+            Filter = AppLoc.T(
+                "Проект LaserCAD (*.pwj5)|*.pwj5|Все файлы проектов (*.pwj5;*.cnest;*.lxds;*.nsp)|*.pwj5;*.cnest;*.lxds;*.nsp",
+                "LaserCAD project (*.pwj5)|*.pwj5|All project files (*.pwj5;*.cnest;*.lxds;*.nsp)|*.pwj5;*.cnest;*.lxds;*.nsp")
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             LoadProjectFile(dialog.FileName);
@@ -2956,6 +3005,14 @@ internal sealed partial class MainForm : Form
                 openedSummary = AppLoc.T(
                     $"Открыт проект RayTools: {Path.GetFileName(filePath)} (поз.: {loaded.Parts.Count}, дет.: {loaded.Layout.TotalCount}, врезок: {nsp.LeadInCount}).",
                     $"Opened RayTools project: {Path.GetFileName(filePath)} (types: {loaded.Parts.Count}, parts: {loaded.Layout.TotalCount}, lead-ins: {nsp.LeadInCount}).");
+            }
+            else if (filePath.EndsWith(".pwj5", StringComparison.OrdinalIgnoreCase))
+            {
+                var pwj = Pwj5ProjectReader.Load(filePath);
+                loaded = pwj.Project;
+                openedSummary = AppLoc.T(
+                    $"Открыт проект LaserCAD: {Path.GetFileName(filePath)} (поз.: {loaded.Parts.Count}, дет.: {loaded.Layout.TotalCount}, слоёв: {pwj.ActiveLayerCount}).",
+                    $"Opened LaserCAD project: {Path.GetFileName(filePath)} (types: {loaded.Parts.Count}, parts: {loaded.Layout.TotalCount}, layers: {pwj.ActiveLayerCount}).");
             }
             else
             {
@@ -3123,6 +3180,44 @@ internal sealed partial class MainForm : Form
         {
             MessageBox.Show(this, AppLoc.T($"Готовых листов: {count}. Ошибка: ", $"Exported sheets: {count}. Error: ") + ex.Message,
                 AppLoc.T("Экспорт NSP", "Export NSP"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    void ExportPwj5()
+    {
+        if (result == null) return;
+        var nonEmpty = result.Sheets.Where(s => s.Placements.Count > 0 || s.Graphics.Count > 0).ToList();
+        if (nonEmpty.Count == 0) return;
+        if (nonEmpty.Count == 1)
+        {
+            ExportSingleSheetPwj5(nonEmpty[0].Index);
+            return;
+        }
+        using var dlg = new FolderBrowserDialog { Description = AppLoc.T("Папка для файлов LaserCAD (.pwj5)", "Folder for LaserCAD (.pwj5) files") };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        int count = 0;
+        try
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            var numbering = uiSettings.ToNumberingOptions();
+            var remnantCut = uiSettings.ToRemnantCutOptions();
+            var pwjOpts = uiSettings.ToPwj5Options();
+            foreach (var sheet in nonEmpty)
+            {
+                string target = Path.Combine(dlg.SelectedPath, $"ConsystoNest_{stamp}_{sheet.Index + 1:000}.pwj5");
+                Pwj5SheetWriter.Export(result, sheet.Index, target, numbering, parts, pwjOpts, remnantCut);
+                count++;
+            }
+            NotifyExportCompleted(
+                AppLoc.T(
+                    $"Экспортировано {count} листов в LaserCAD (.pwj5) (CUT + ENGRAVE).",
+                    $"Exported {count} sheet(s) to LaserCAD (.pwj5) (CUT + ENGRAVE)."),
+                AppLoc.T("Экспорт LaserCAD (.pwj5)", "LaserCAD Export (.pwj5)"));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, AppLoc.T($"Готовых листов: {count}. Ошибка: ", $"Exported sheets: {count}. Error: ") + ex.Message,
+                AppLoc.T("Экспорт PWJ5", "Export PWJ5"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 

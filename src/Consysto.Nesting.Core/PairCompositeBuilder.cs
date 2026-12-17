@@ -111,25 +111,58 @@ public static class PairCompositeBuilder
             double occCross=mouthAxis==0?occShape.Bounds.Width:occShape.Bounds.Height;
             if(occCross>crossDim-2*wallGap)continue;
             // Occupant placed-bbox min in host placed coords.
-            double ox,oy;
+            var candidates=new List<(double Ox,double Oy)>();
             if(mouthAxis==2)
             {
                 if(occShape.Bounds.Width>cw-2*wallGap||
                    occShape.Bounds.Height>ch-2*wallGap)continue;
-                ox=(cMinX+cMaxX)/2-occShape.Bounds.Width/2;
-                oy=(cMinY+cMaxY)/2-occShape.Bounds.Height/2;
+                double tightGap=options.GapMm+0.35;
+                double minOx=cMinX+tightGap,maxOx=cMaxX-tightGap-occShape.Bounds.Width;
+                double minOy=cMinY+tightGap,maxOy=cMaxY-tightGap-occShape.Bounds.Height;
+                double wMinOx=cMinX+wallGap,wMaxOx=cMaxX-wallGap-occShape.Bounds.Width;
+                double wMinOy=cMinY+wallGap,wMaxOy=cMaxY-wallGap-occShape.Bounds.Height;
+                double midOx=(cMinX+cMaxX)/2-occShape.Bounds.Width/2;
+                double midOy=(cMinY+cMaxY)/2-occShape.Bounds.Height/2;
+
+                // Prefer hugging corners/edges first so room remains for sibling parts,
+                // falling back to center (needed for circular/arched openings).
+                if(minOx<=maxOx && minOy<=maxOy)
+                {
+                    candidates.Add((minOx,minOy));
+                    candidates.Add((maxOx,minOy));
+                    candidates.Add((minOx,maxOy));
+                    candidates.Add((maxOx,maxOy));
+                }
+                if(wMinOx<=wMaxOx && wMinOy<=wMaxOy)
+                {
+                    candidates.Add((wMinOx,wMinOy));
+                    candidates.Add((wMaxOx,wMinOy));
+                    candidates.Add((wMinOx,wMaxOy));
+                    candidates.Add((wMaxOx,wMaxOy));
+                }
+                if(minOy<=maxOy)
+                {
+                    candidates.Add((midOx,minOy));
+                    candidates.Add((midOx,maxOy));
+                }
+                if(minOx<=maxOx)
+                {
+                    candidates.Add((minOx,midOy));
+                    candidates.Add((maxOx,midOy));
+                }
+                candidates.Add((midOx,midOy));
             }
             else if(mouthAxis==0)
             {
                 double cx=cMinX+crossDim/2;
-                ox=cx-occShape.Bounds.Width/2;
-                oy=mouthAtMin?cMaxY-wallGap-occShape.Bounds.Height:cMinY+wallGap;
+                candidates.Add((cx-occShape.Bounds.Width/2,
+                    mouthAtMin?cMaxY-wallGap-occShape.Bounds.Height:cMinY+wallGap));
             }
             else
             {
-                double cy=cMinY+ (cMaxY-cMinY)/2;
-                oy=cy-occShape.Bounds.Height/2;
-                ox=mouthAtMin?cMaxX-wallGap-occShape.Bounds.Width:cMinX+wallGap;
+                double cy=cMinY+(cMaxY-cMinY)/2;
+                candidates.Add((mouthAtMin?cMaxX-wallGap-occShape.Bounds.Width:cMinX+wallGap,
+                    cy-occShape.Bounds.Height/2));
             }
             // Internal validity of the pair (exact contours, real gap). The
             // validation runs on a larger virtual sheet: the occupant tail
@@ -139,14 +172,24 @@ public static class PairCompositeBuilder
                 SheetWidthMm=options.SheetWidthMm+1600,
                 SheetHeightMm=options.SheetHeightMm+1600
             };
+            double ox=0,oy=0;
+            bool pairValid=false;
             var hostHere=new NestingPlacement(host,1,800,800,0,0,false);
-            var occHere=new NestingPlacement(occ,1,800+ox,800+oy,0,occAngle,false);
-            var test=new NestingResult{Options=virtualOptions};
-            var sheet=new NestingSheet{Index=0};
-            test.Sheets.Add(sheet);
-            sheet.Placements.Add(hostHere);
-            sheet.Placements.Add(occHere);
-            if(!LayoutSafety.Validate(test,0,out _))continue;
+            foreach(var (candOx,candOy) in candidates)
+            {
+                var occHere=new NestingPlacement(occ,1,800+candOx,800+candOy,0,occAngle,false);
+                var test=new NestingResult{Options=virtualOptions};
+                var sheet=new NestingSheet{Index=0};
+                test.Sheets.Add(sheet);
+                sheet.Placements.Add(hostHere);
+                sheet.Placements.Add(occHere);
+                if(LayoutSafety.Validate(test,0,out _))
+                {
+                    ox=candOx;oy=candOy;pairValid=true;
+                    break;
+                }
+            }
+            if(!pairValid)continue;
             // Composite geometry: host drawing shifted so its placed bbox min
             // is at (0,0); occupant drawing shifted to its spot.
             var hostNative=PlacementGeometry.RotatedCutBounds(host,0,false);

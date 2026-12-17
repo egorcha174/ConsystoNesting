@@ -6,7 +6,7 @@ namespace Consysto.Nesting.Core;
 
 /// <summary>
 /// Sparrow-inspired multi-threaded overlap-resolution (separation) solver.
-/// Used to eliminate a sparse trailing sheet (1..8 parts) by placing its parts
+/// Used to eliminate a trailing sheet by placing its parts
 /// onto an earlier sheet with temporary overlap and iteratively separating all
 /// collisions via Guided Local Search across CPU cores until zero overlap.
 /// </summary>
@@ -87,7 +87,7 @@ public static class SparrowSeparationSolver
         if (source.Sheets.Count < 2 || budget <= TimeSpan.Zero) return null;
         int lastIdx = source.Sheets.Count - 1;
         var donors = source.Sheets[lastIdx].Placements;
-        if (donors.Count == 0 || donors.Count > 12) return null;
+        if (donors.Count == 0) return null;
 
         var options = source.Options;
         double usableArea = Math.Max(1, (options.SheetWidthMm - 2 * options.MarginMm) *

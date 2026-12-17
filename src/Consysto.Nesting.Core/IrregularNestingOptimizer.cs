@@ -257,6 +257,16 @@ public static class IrregularNestingOptimizer
         IReadOnlyList<PairCompositeBuilder.Built>? customPairs=null)
         => OptimizeWithBudget(parts, options, settings, report, cancellationToken, seedLayout, customPairs, sharedSw: null, sharedDeadlineSec: null);
 
+    /// <summary>Improves a supplied layout without starting a fresh from-scratch nest.</summary>
+    public static NestingResult ImproveExistingLayout(
+        NestingResult existingLayout,
+        TimeSpan budget,
+        int rotationStepDegrees = 90,
+        Action<string>? report = null,
+        CancellationToken cancellationToken = default,
+        double minimumRemnantDimensionMm = 100.0)
+        => NestingImprovementOptimizer.ImproveExistingLayout(
+            existingLayout, budget, rotationStepDegrees, report, cancellationToken, minimumRemnantDimensionMm);
     private static IrregularNestingOutcome OptimizeWithBudget(
         IEnumerable<PartDefinition> parts,NestingOptions options,
         IrregularNestingSettings? settings,
@@ -547,9 +557,7 @@ public static class IrregularNestingOptimizer
             chosen = pairedBestOutcome ?? stdOutcome!;
         }
 
-        if (!chosen.RanTailEliminator && chosen.Layout.Sheets.Count > 1 &&
-            chosen.Layout.Sheets[^1].Placements.Count <= 28 &&
-            !cancellationToken.IsCancellationRequested)
+        if (!chosen.RanTailEliminator && chosen.Layout.Sheets.Count > 1 && !cancellationToken.IsCancellationRequested)
         {
             double remTail = totalLimitSec - totalSw.Elapsed.TotalSeconds;
             double dteSec = remTail >= 1.2
@@ -643,6 +651,34 @@ public static class IrregularNestingOptimizer
         }
 
         RunRasterRefillPass(0.55, 0.40, 2.4);
+
+        if (!cancellationToken.IsCancellationRequested && settings.ReserveRightMm <= 0)
+        {
+            double remTotal = Math.Max(0.0, totalLimitSec - totalSw.Elapsed.TotalSeconds);
+            if (remTotal >= 0.45)
+            {
+                double holeSec = Math.Clamp(remTotal * 0.25, 0.25, 1.5);
+                double matArea = chosen.MaterialAreaMm2;
+                int curSheets = Math.Max(1, chosen.Layout.Sheets.Count);
+                var holed = FrameHolePacker.TryPackHoles(
+                    chosen.Layout,
+                    settings.RotationStepDegrees,
+                    TimeSpan.FromSeconds(holeSec),
+                    msg => report?.Invoke(new IrregularNestingProgress(chosen.Attempts, settings.Trials, curSheets,
+                        Math.Round(matArea / (curSheets * options.SheetWidthMm * options.SheetHeightMm) * 100, 2), msg)),
+                    cancellationToken);
+                if (!ReferenceEquals(holed, chosen.Layout) && LayoutSafety.ValidateAll(holed, out _))
+                {
+                    if (holed.Sheets.Count < chosen.Layout.Sheets.Count ||
+                        NestingQuality.EffectiveScore(holed) + 1e-6 < NestingQuality.EffectiveScore(chosen.Layout))
+                    {
+                        int newSheets = Math.Max(1, holed.Sheets.Count);
+                        double newUtil = Math.Round(matArea / (newSheets * options.SheetWidthMm * options.SheetHeightMm) * 100, 2);
+                        chosen = chosen with { Layout = holed, UtilizationPercent = newUtil };
+                    }
+                }
+            }
+        }
 
         if (groupBudgetSec >= 6.0 || polishReserve > 0)
         {
@@ -875,7 +911,7 @@ public static class IrregularNestingOptimizer
         }
         bool CheckPlateauReached()
         {
-            int minStale = (best != null && best.Sheets.Count > 1 && best.Sheets[^1].Placements.Count <= 12) ? 3 : 2;
+            int minStale = 2;
             if (settings.TimeLimitSeconds < 12 || best == null || staleStages < minStale)
                 return false;
             double stagnant = stopwatch.Elapsed.TotalSeconds - lastImproveSec;
@@ -1061,6 +1097,36 @@ public static class IrregularNestingOptimizer
                 RecordStage(pImproved, prevPSh, prevPSc, best);
                 pocket1Ran = true;
                 changedSincePocket1 = false;
+            }
+        }
+        if (best != null && hasConcaveOrHollow && count >= 3 && settings.TimeLimitSeconds >= 6 &&
+            !CheckPlateauReached() && preNfpLimit - stopwatch.Elapsed.TotalSeconds >= 0.6)
+        {
+            double holeCoreSec = Math.Clamp((preNfpLimit - stopwatch.Elapsed.TotalSeconds) * 0.15, 0.25, 0.9);
+            var holedCore = FrameHolePacker.TryPackHoles(
+                best,
+                settings.RotationStepDegrees,
+                TimeSpan.FromSeconds(holeCoreSec),
+                msg => report?.Invoke(new IrregularNestingProgress(attempt, 0, best.Sheets.Count,
+                    totalArea / (Math.Max(1, best.Sheets.Count) * options.SheetWidthMm * options.SheetHeightMm) * 100, msg)),
+                cancellationToken);
+            if (!ReferenceEquals(holedCore, best) && LayoutSafety.ValidateAll(holedCore, out _))
+            {
+                int prevHSh = best.Sheets.Count;
+                double prevHSc = bestScore;
+                double hScore = EffectiveScore(holedCore);
+                bool hImproved = holedCore.Sheets.Count < best.Sheets.Count || hScore + 1e-6 < bestScore;
+                if (hImproved)
+                {
+                    best = holedCore;
+                    bestScore = hScore;
+                    changedSincePocket1 = true;
+                    report?.Invoke(new IrregularNestingProgress(attempt, 0, best.Sheets.Count,
+                        totalArea / (Math.Max(1, best.Sheets.Count) * realOptions.SheetWidthMm * realOptions.SheetHeightMm) * 100,
+                        CoreLoc.T("Упаковка деталей в окна рамок улучшена", "Frame-hole packing improved"),
+                        SafePreview(best)));
+                }
+                RecordStage(hImproved, prevHSh, prevHSc, best);
             }
         }
         if(best!=null && count>=6 && settings.TimeLimitSeconds>=10 && !CheckPlateauReached())
@@ -1355,8 +1421,7 @@ public static class IrregularNestingOptimizer
                 double remDist=multiSheetLimit-stopwatch.Elapsed.TotalSeconds;
                 if(plateauTriggered && remDist<1.5)
                     remDist=Math.Clamp(effectiveBudget-stopwatch.Elapsed.TotalSeconds-0.5, 0.0, 4.5);
-                if(best!=null&&best.Sheets.Count>1&&best.Sheets[^1].Placements.Count<=28&&
-                   remDist>1.5 && !cancellationToken.IsCancellationRequested)
+                if(best!=null&&best.Sheets.Count>1&&remDist>1.5 && !cancellationToken.IsCancellationRequested)
                 {
                     ranDteInCore=true;
                     double dteCap=plateauTriggered ? 4.5 : 12.0;
@@ -1394,9 +1459,7 @@ public static class IrregularNestingOptimizer
                 // Cross-sheet pair rebalancer: jointly repack under-filled earlier sheets
                 // together with the trailing sheet so earlier sheets reach high density.
                 double remReb=multiSheetLimit-stopwatch.Elapsed.TotalSeconds;
-                if(best!=null&&best.Sheets.Count>1&&settings.TimeLimitSeconds>=15&&
-                   best.Sheets[^1].Placements.Count<=12&&
-                   remReb>1.5 && !cancellationToken.IsCancellationRequested &&
+                if(best!=null&&best.Sheets.Count>1&&remReb>1.5 && !cancellationToken.IsCancellationRequested &&
                    !CheckPlateauReached())
                 {
                     remReb=Math.Clamp(remReb,1.5,14.0);
@@ -1428,9 +1491,7 @@ public static class IrregularNestingOptimizer
                 // only has a few parts left (<= 12), try inserting them into earlier sheets
                 // via Guided Local Search overlap resolution across CPU cores.
                 double remSparrow=Math.Min(multiSheetLimit, effectiveBudget - 0.3) - stopwatch.Elapsed.TotalSeconds;
-                if(best!=null&&best.Sheets.Count>1&&best.Sheets[^1].Placements.Count<=12&&
-                   remSparrow>1.2 && !cancellationToken.IsCancellationRequested &&
-                   !(best.Sheets[^1].Placements.Count>12 && CheckPlateauReached()))
+                if(best!=null&&best.Sheets.Count>1&&remSparrow>1.2 && !cancellationToken.IsCancellationRequested)
                 {
                     remSparrow=Math.Clamp(remSparrow,1.2,20.0);
                     var sparrowLayout=SparrowSeparationSolver.TryEliminateLastSheet(
@@ -1569,8 +1630,7 @@ public static class IrregularNestingOptimizer
         cancellationToken.ThrowIfCancellationRequested();
         var decomposed=PairCompositeBuilder.Decompose(
             WithOptions(best,options),pairs);
-        if(!skipPolish && decomposed.Sheets.Count>1 && decomposed.Sheets[^1].Placements.Count<=28 &&
-           !cancellationToken.IsCancellationRequested)
+        if(!skipPolish && decomposed.Sheets.Count>1 && !cancellationToken.IsCancellationRequested)
         {
             double remLate=effectiveBudget-stopwatch.Elapsed.TotalSeconds;
             if(remLate>=2.5)
@@ -2379,7 +2439,7 @@ public static class IrregularNestingOptimizer
                 }
 
                 rem = deadlineSeconds - watch.Elapsed.TotalSeconds;
-                if(sheet.Placements.Count<=12 && rem >= 1.5)
+                if(rem >= 1.5)
                 {
                     try
                     {

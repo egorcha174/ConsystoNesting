@@ -112,7 +112,7 @@ public static class FileNameMetadataParser
 
     private static readonly HashSet<string> KnownExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".dxf", ".dwg", ".ipt", ".iam", ".stp", ".step", ".igs", ".iges", ".svg", ".cnest", ".lxds", ".nsp", ".nc", ".pdf", ".txt"
+        ".dxf", ".dwg", ".ipt", ".iam", ".stp", ".step", ".igs", ".iges", ".svg", ".cnest", ".lxds", ".nsp", ".pwj5", ".nc", ".pdf", ".txt"
     };
 
     private static string StripKnownFileExtension(string input)

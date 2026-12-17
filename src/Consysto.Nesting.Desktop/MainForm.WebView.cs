@@ -565,6 +565,11 @@ internal sealed partial class MainForm
                     OpenNspProject();
                     return;
 
+                case "openPwj5":
+                    if (!EnsureLicenseUnlocked()) return;
+                    OpenPwj5Project();
+                    return;
+
                 case "importDxf":
                 {
                     if (!EnsureLicenseUnlocked()) return;
@@ -604,6 +609,12 @@ internal sealed partial class MainForm
                 case "exportNsp":
                     if (!EnsureLicenseUnlocked()) return;
                     ExportNsp();
+                    SendWebState();
+                    return;
+
+                case "exportPwj5":
+                    if (!EnsureLicenseUnlocked()) return;
+                    ExportPwj5();
                     SendWebState();
                     return;
 
@@ -1093,6 +1104,9 @@ internal sealed partial class MainForm
                         uiSettings.DefaultPackingCorner = pref;
                     uiSettings.LxdsRotateToPortrait = GetBool(payload, "lxdsRotateToPortrait", uiSettings.LxdsRotateToPortrait);
                     uiSettings.LxdsEngraveChannelPort = Math.Clamp(GetInt(payload, "lxdsEngraveChannelPort", uiSettings.LxdsEngraveChannelPort), 1, 15);
+                    var pwjOrigin = (Pwj5OriginCorner)GetInt(payload, "pwj5OriginCorner", (int)uiSettings.Pwj5OriginCorner);
+                    if (Enum.IsDefined(pwjOrigin))
+                        uiSettings.Pwj5OriginCorner = pwjOrigin;
                     bool wasShowRemnants = uiSettings.ShowRemnants;
                     uiSettings.ShowRemnants = GetBool(payload, "showRemnants", uiSettings.ShowRemnants);
                     uiSettings.CutRemnants = GetBool(payload, "cutRemnants", uiSettings.CutRemnants);
@@ -1615,6 +1629,12 @@ internal sealed partial class MainForm
                 case "exportSingleSheetNsp":
                     if (!EnsureLicenseUnlocked()) return;
                     ExportSingleSheetNsp(GetInt(payload, "sheet", currentSheet));
+                    SendWebState();
+                    return;
+
+                case "exportSingleSheetPwj5":
+                    if (!EnsureLicenseUnlocked()) return;
+                    ExportSingleSheetPwj5(GetInt(payload, "sheet", currentSheet));
                     SendWebState();
                     return;
 

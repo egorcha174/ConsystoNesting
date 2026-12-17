@@ -19,9 +19,10 @@ $sizeKB = [long][Math]::Ceiling(($files | Measure-Object -Property Length -Sum).
 $mcpExe = Join-Path $payload 'Consysto.Nesting.Mcp.exe'
 $hasMcp = Test-Path -LiteralPath $mcpExe
 $processCheck = @'
-$ErrorActionPreference='Stop';try{$dir=[IO.Path]::GetDirectoryName($env:CONSYSTO_SETUP_TARGET);foreach($p in Get-Process){if($p.ProcessName -eq 'Consysto.Nesting.Desktop' -or $p.ProcessName -eq 'Consysto.Nesting.Mcp'){$v=$p.Path;if(!$v){exit 20};if($v -ieq $env:CONSYSTO_SETUP_TARGET -or ($dir -and $v.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase))){exit 10}}};exit 0}catch{exit 20}
+$ErrorActionPreference='Stop';try{$t=$env:CONSYSTO_SETUP_TARGET;$d=(Split-Path $t)+'\';foreach($p in ps Consysto.Nesting.Desktop,Consysto.Nesting.Mcp -EA 0){$v=$p.Path;if(!$v){exit 20};if($v-ieq$t-or$v.StartsWith($d,5)){exit 10}};exit 0}catch{exit 20}
 '@
 $encodedCheck = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($processCheck))
+if ($encodedCheck.Length -gt 850) { throw "PROCESS_CHECK exceeds NSIS string limit safety margin ($($encodedCheck.Length) chars)" }
 
 $nsi = Join-Path $PSScriptRoot 'ConsystoNesting-setup.nsi'
 New-Item -ItemType Directory -Force -Path ([IO.Path]::GetDirectoryName($OutputExe)) | Out-Null

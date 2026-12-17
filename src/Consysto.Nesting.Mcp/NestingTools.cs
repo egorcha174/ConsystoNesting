@@ -34,9 +34,9 @@ public sealed class NestingTools(HybridNestingTransport transport)
     // ── Projects, Import & Parameters ──────────────────────────────────────
 
     [McpServerTool(Name = "open_project"), Description(
-        "Open a .cnest, .lxds, or .nsp nesting project file into the active session.")]
+        "Open a .cnest, .lxds, .nsp, or .pwj5 nesting project file into the active session.")]
     public Task<string> OpenProject(
-        [Description("Path to .cnest, .lxds, or .nsp file")] string path,
+        [Description("Path to .cnest, .lxds, .nsp, or .pwj5 file")] string path,
         CancellationToken cancellationToken) =>
         Execute(NestingOperations.OpenProject, new { path }, cancellationToken);
 
@@ -346,11 +346,11 @@ public sealed class NestingTools(HybridNestingTransport transport)
         }, cancellationToken);
 
     [McpServerTool(Name = "export_files"), Description(
-        "Export layout or reports to outputDir: 'dxf', 'lxds', 'nsp', 'xlsx_production', " +
-        "'xlsx_cost', 'xlsx_numbering', 'png', or 'svg'. Manufacturing exports (dxf/lxds/nsp) " +
+        "Export layout or reports to outputDir: 'dxf', 'lxds', 'nsp', 'pwj5', 'xlsx_production', " +
+        "'xlsx_cost', 'xlsx_numbering', 'png', or 'svg'. Manufacturing exports (dxf/lxds/nsp/pwj5) " +
         "are blocked on geometry conflicts. Never overwrites existing files without overwrite=true.")]
     public Task<string> ExportFiles(
-        [Description("Export format: dxf, lxds, nsp, xlsx_production, xlsx_cost, xlsx_numbering, png, svg")] string format,
+        [Description("Export format: dxf, lxds, nsp, pwj5, xlsx_production, xlsx_cost, xlsx_numbering, png, svg")] string format,
         [Description("Destination folder path")] string outputDir,
         [Description("Output file name prefix")] string fileNamePrefix = "nesting",
         [Description("Optional 0-based sheet indices (defaults to all sheets)")] int[]? sheetIndices = null,

@@ -286,6 +286,14 @@ body.cu {
   left: 0;
   right: auto;
 }
+.cn-menu.cn-menu-portal {
+  position: fixed;
+  z-index: 10000;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .cn-menu-lbl {
   font-size: 10px;
   font-weight: 700;
@@ -2480,4 +2488,532 @@ html[data-theme="dark"] .cn-bend-chip {
   user-select: text;
   margin: 6px 0 0;
   color: var(--cu-ink);
+}
+/* Consysto portrait workspace: first implementation slice */
+.cn-portrait-panel-tools { display: none; }
+.cn-drawer-backdrop { display: none; }
+@media (orientation: portrait), (max-width: 1100px) {
+  .cn-workspace {
+    position: relative;
+    display: block;
+    min-width: 0;
+    min-height: 0;
+  }
+  .cn-stage {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    min-width: 0;
+    min-height: 0;
+    padding: 8px 8px 6px;
+  }
+  .cn-portrait-panel-tools {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 8px;
+  }
+  .cn-portrait-panel-tools button {
+    min-height: 36px;
+    min-width: 112px;
+    justify-content: center;
+  }
+  .cn-left,
+  .cn-right {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 30;
+    width: min(420px, calc(100vw - 48px));
+    max-width: 88%;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, .22);
+    transition: transform .18s ease;
+    will-change: transform;
+  }
+  .cn-left {
+    left: 0;
+    transform: translateX(-102%);
+    border-right: 1px solid var(--cu-line);
+  }
+  .cn-right {
+    right: 0;
+    transform: translateX(102%);
+    border-left: 1px solid var(--cu-line);
+  }
+  .cn-workspace.is-left-open .cn-left,
+  .cn-workspace.is-right-open .cn-right {
+    transform: translateX(0);
+  }
+  .cn-splitter { display: none; }
+  .cn-drawer-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    display: none;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: rgba(0, 0, 0, .28);
+    cursor: default;
+  }
+  .cn-workspace.is-left-open .cn-drawer-backdrop,
+  .cn-workspace.is-right-open .cn-drawer-backdrop {
+    display: block;
+  }
+  .cn-ribbon-body {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    overscroll-behavior-x: contain;
+  }
+  .cn-rib-pane {
+    width: max-content;
+    min-width: 100%;
+  }
+}
+/* Consysto portrait header and compact ribbon */
+@media (orientation: portrait), (max-width: 1100px) {
+  .cn-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-content: center;
+    gap: 3px 8px;
+    padding: 4px 8px 2px;
+  }
+  .cn-brand { order: 1; }
+  .cn-qat {
+    order: 2;
+    margin-left: auto;
+  }
+  .cn-top-sep,
+  .cn-topbar > .cn-spacer { display: none; }
+  .cn-ribbon-tabs {
+    order: 3;
+    align-self: center;
+    margin-right: auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .cn-ribbon-tabs::-webkit-scrollbar { display: none; }
+  .cn-top-group {
+    order: 4;
+    margin-left: auto;
+    gap: 3px;
+  }
+  .cn-ribbon-body {
+    padding: 4px 8px 3px;
+  }
+  .cn-rb-lg {
+    height: 52px;
+    min-width: 58px;
+    padding: 3px 6px;
+    gap: 3px;
+    border-radius: 7px;
+  }
+  .cn-rb-lg svg {
+    width: 23px;
+    height: 23px;
+  }
+  .cn-rb-lg span {
+    font-size: 10px;
+  }
+  .cn-rib-seg { height: 52px; }
+  .cn-rib-lbl { font-size: 9px; }
+}
+
+/* Portrait workstation refinement: keep the sheet dominant and make drawers touch-friendly. */
+@media (orientation: portrait), (max-width: 1100px) {
+  .cn-qat {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .cn-qat::-webkit-scrollbar,
+  .cn-top-group::-webkit-scrollbar { display: none; }
+  .cn-top-group {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .cn-ribbon-body {
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x;
+  }
+  .cn-rib-pane { flex: 0 0 max-content; }
+  .cn-stage { gap: 6px; }
+  .cn-stage-head { gap: 4px; }
+  .cn-portrait-panel-tools button {
+    flex: 1 1 0;
+    min-height: 44px;
+    font-size: 12px;
+  }
+  .cn-summary-card {
+    min-width: 0;
+    gap: 8px;
+    padding: 6px 9px;
+  }
+  .cn-summary-text { min-width: 0; }
+  .cn-summary-text b { white-space: normal; line-height: 1.25; }
+  .cn-summary-text small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cn-proposal-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+    max-height: 30vh;
+    overflow-y: auto;
+  }
+  .cn-callout-actions { flex-wrap: wrap; }
+  .cn-left,
+  .cn-right {
+    max-width: min(440px, calc(100vw - 32px));
+    max-height: 100%;
+    overscroll-behavior: contain;
+  }
+  .cn-left-pane-scroll,
+  .cn-parts-list,
+  .cn-sheets-list {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .cn-workspace.is-left-open .cn-left,
+  .cn-workspace.is-right-open .cn-right {
+    box-shadow: 0 10px 34px rgba(0, 0, 0, .28);
+  }
+  .cn-portrait-panel-tools button[aria-expanded="true"] {
+    border-color: var(--cu-accent);
+    background: var(--cu-accent-soft);
+    color: var(--cu-accent-ink);
+  }
+}
+@media (orientation: portrait) and (max-height: 900px) {
+  .cn-topbar { gap: 2px 6px; padding: 3px 7px 1px; }
+  .cn-brand { padding-bottom: 1px; }
+  .cn-ribbon-body { padding-top: 3px; padding-bottom: 2px; }
+  .cn-rb-lg { height: 46px; min-width: 54px; }
+  .cn-rb-lg svg { width: 20px; height: 20px; }
+  .cn-rib-seg { height: 46px; }
+  .cn-portrait-panel-tools button { min-height: 40px; }
+  .cn-summary-text small { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cn-left,
+  .cn-right { transition: none; }
+}
+
+/* Portrait edge tabs: folder-like handles keep the canvas clear. */
+@media (orientation: portrait), (max-width: 1100px) {
+  .cn-portrait-panel-tools {
+    position: absolute;
+    inset: 0;
+    z-index: 45;
+    display: block;
+    pointer-events: none;
+  }
+  .cn-portrait-panel-tools button {
+    position: absolute;
+    top: 43%;
+    width: 38px;
+    min-width: 38px;
+    min-height: 0;
+    height: auto;
+    padding: 14px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    writing-mode: vertical-rl;
+    text-orientation: mixed;
+    font-size: 12px;
+    font-weight: 650;
+    letter-spacing: .02em;
+    line-height: 1;
+    color: var(--cu-ink);
+    background: var(--cu-panel);
+    border: 1px solid var(--cu-line-strong, var(--cu-line));
+    box-shadow: 0 3px 12px rgba(15, 30, 45, .16);
+    transform: translateY(-50%);
+    transition: background .16s ease, border-color .16s ease, box-shadow .16s ease;
+  }
+  #btnPortraitParts {
+    left: 0;
+    border-left: 0;
+    border-radius: 0 9px 9px 0;
+  }
+  #btnPortraitSheets {
+    right: 0;
+    border-right: 0;
+    border-radius: 9px 0 0 9px;
+  }
+  .cn-portrait-panel-tools button[aria-expanded="true"] {
+    color: var(--cu-accent-ink);
+    background: var(--cu-accent-soft);
+    border-color: var(--cu-accent);
+    box-shadow: 0 4px 16px rgba(15, 30, 45, .22);
+  }
+  .cn-portrait-panel-tools button:focus-visible {
+    outline: 2px solid var(--cu-accent);
+    outline-offset: -3px;
+  }
+}
+/* Portrait ribbon: wrap command groups instead of scrolling horizontally. */
+@media (orientation: portrait), (max-width: 1100px) {
+  .cn-ribbon-body {
+    min-width: 0;
+    padding: 4px 8px 5px;
+    overflow: visible;
+  }
+  .cn-rib-pane {
+    min-width: 0;
+    width: 100%;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    align-items: center;
+    gap: 4px 8px;
+    overflow: visible;
+  }
+  .cn-rib-grp {
+    flex: 0 0 auto;
+    justify-content: center;
+    gap: 0;
+    padding: 0;
+  }
+  .cn-rib-sep,
+  .cn-rib-lbl {
+    display: none;
+  }
+  .cn-rib-btns { gap: 2px; }
+  .cn-rb-lg {
+    min-width: 54px;
+    height: 52px;
+    padding: 3px 5px;
+    gap: 2px;
+  }
+  .cn-rb-lg svg { width: 22px; height: 22px; }
+  .cn-rb-lg span { font-size: 10px; }
+  .cn-rb-sm {
+    height: 25px;
+    padding: 0 5px;
+    gap: 3px;
+    font-size: 10.5px;
+  }
+  .cn-rb-sm svg { width: 15px; height: 15px; }
+  .cn-rb-stack { gap: 2px; }
+}
+/* Accessible workstation UI: larger controls and clearer text on every display. */
+body.cu {
+  font-size: 15.6px;
+}
+.cn-brand .cu-title { font-size: 15.6px; }
+.cn-brand-text { gap: 8px; }
+.cn-brand { gap: 10px; }
+.cn-qat { gap: 3px; }
+.cn-qat-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  font-size: 13.2px;
+}
+.cn-qat-btn svg { width: 18px; height: 18px; }
+.cn-qat-caret { min-width: 19px; font-size: 12px; }
+.cn-head-icon { width: 34px; height: 34px; font-size: 17px; }
+
+.cn-rib-tab {
+  padding: 8px 14px 9px;
+  font-size: 14.4px;
+  min-height: 38px;
+}
+.cn-ribbon-body { padding: 7px 14px 7px; }
+.cn-rib-pane { gap: 9px; }
+.cn-rib-grp { gap: 4px; }
+.cn-rib-btns { gap: 5px; }
+.cn-rib-lbl { font-size: 12px; }
+.cn-rb-lg {
+  min-width: 74px;
+  height: 72px;
+  padding: 6px 9px;
+  gap: 5px;
+  border-radius: 10px;
+}
+.cn-rb-lg svg { width: 34px; height: 34px; }
+.cn-rb-lg span { font-size: 13.2px; line-height: 1.1; }
+.cn-rb-sm {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 9px;
+  gap: 6px;
+  font-size: 13.8px;
+}
+.cn-rb-sm svg { width: 20px; height: 20px; }
+.cn-rb-stack { gap: 5px; }
+.cn-rib-seg { height: 72px; gap: 3px; }
+.cn-rib-seg button { padding: 4px 9px; font-size: 13.2px; }
+.cn-rib-hint { font-size: 12px; }
+
+.cn-left-tabs { min-height: 38px; }
+.cn-left-tab { min-height: 36px; padding: 7px 12px; font-size: 13.8px; }
+.cn-tab-badge { min-width: 19px; min-height: 19px; font-size: 12px; }
+.cn-right-head { padding: 11px 13px 7px; font-size: 13.2px; }
+.cn-part-item { padding: 8px 10px; }
+.cn-part-title-row { gap: 5px; }
+.cn-part-field-lbl,
+.cn-mini-field > span,
+.cn-mini-head > span { font-size: 13.2px; }
+.cn-qty-input, .cn-thk-input { min-height: 32px; font-size: 14.4px; }
+.cn-search-field { min-height: 36px; font-size: 14.4px; }
+.cn-stock-hint { font-size: 13.2px; padding: 6px 9px; }
+.cn-stock-card { padding: 10px 12px; }
+.cn-stock-title { font-size: 14.4px; }
+.cn-sheet-card { padding: 10px; }
+.cn-sheet-card-title { font-size: 14.4px; }
+.cn-sheet-card-meta { font-size: 12.6px; }
+.cn-summary-card { padding: 8px 11px; gap: 9px; }
+.cn-summary-text b { font-size: 15px; }
+.cn-summary-text small { font-size: 12.6px; }
+.cn-stage-head { gap: 6px; }
+.cn-foot-status { font-size: 12.6px; }
+.cn-snap-btn, .cn-snap-chip { min-height: 32px; padding: 5px 9px; font-size: 13.2px; }
+.cn-empty-card h3 { font-size: 18px; }
+.cn-empty-card p { font-size: 15px; }
+.cn-drawer-head { font-size: 15.6px; }
+.cn-drawer-body { font-size: 14.4px; }
+.cn-drawer-foot { padding: 14px 18px; }
+.cn-menu button, .cn-ctx-menu button { min-height: 34px; padding: 7px 12px; font-size: 14.4px; }
+.cn-menu-lbl { font-size: 12.6px; }
+.cn-ctx-title { font-size: 14.4px; }
+
+/* Shared Caramel controls used by settings, dialogs, tables and forms. */
+body.cu .cu-btn {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 14.4px;
+}
+body.cu .cu-btn-sm {
+  min-height: 30px;
+  padding: 5px 10px;
+  font-size: 13.2px;
+}
+body.cu .cu-field,
+body.cu input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+body.cu select,
+body.cu textarea {
+  font-size: 14.4px;
+}
+body.cu input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+body.cu select {
+  min-height: 34px;
+}
+body.cu input[type="checkbox"],
+body.cu input[type="radio"] {
+  width: 17px;
+  height: 17px;
+}
+body.cu .cu-switch { transform: scale(1.08); transform-origin: left center; }
+body.cu .cu-label,
+body.cu .cu-field-label { font-size: 13.2px; }
+
+/* Keep the touch layout readable too; groups still wrap, never shrink to tiny text. */
+@media (orientation: portrait), (max-width: 1100px) {
+  .cn-ribbon-body { padding: 6px 8px 7px; }
+  .cn-rib-pane { gap: 6px 8px; }
+  .cn-rb-lg {
+    min-width: 70px;
+    min-height: 70px;
+    height: 70px;
+    padding: 5px 7px;
+    gap: 4px;
+  }
+  .cn-rb-lg svg { width: 32px; height: 32px; }
+  .cn-rb-lg span { font-size: 13.2px; }
+  .cn-rb-sm { min-height: 34px; height: 34px; font-size: 13.8px; }
+  .cn-rb-sm svg { width: 19px; height: 19px; }
+  .cn-rib-seg { height: 70px; }
+  .cn-rib-tab { min-height: 38px; font-size: 14.4px; padding: 7px 11px; }
+  .cn-portrait-panel-tools button { font-size: 14.4px; padding: 16px 9px; }
+  .cn-summary-text b { font-size: 15px; }
+}
+@media (orientation: portrait) and (max-height: 900px) {
+  .cn-rb-lg { min-height: 64px; height: 64px; }
+  .cn-rb-lg svg { width: 29px; height: 29px; }
+  .cn-rib-seg { height: 64px; }
+}
+/* Adaptive ribbon overflow: preserve readable command sizes on narrow workstations. */
+.cn-rib-pane.cn-ribbon-adaptive {
+  position: relative;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: visible;
+}
+.cn-rib-overflow { position: relative; flex: 0 0 auto; align-self: stretch; z-index: 80; }
+.cn-rib-overflow[hidden], .cn-rib-overflow-panel[hidden] { display: none !important; }
+.cn-rib-overflow-trigger {
+  min-width: 66px; min-height: 48px; height: 100%; padding: 7px 10px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  border: 1px solid var(--cu-line); border-radius: 9px; background: var(--cu-surface-2);
+  color: var(--cu-ink); font: inherit; font-size: 13.8px; font-weight: 650; cursor: pointer;
+}
+.cn-rib-overflow-trigger:hover, .cn-rib-overflow-trigger[aria-expanded="true"] {
+  border-color: var(--cu-accent); background: var(--cu-accent-soft); color: var(--cu-accent-ink);
+}
+.cn-rib-overflow-chevron { font-size: 12px; line-height: 1; }
+.cn-rib-overflow-panel {
+  position: absolute; top: calc(100% + 5px); right: 0; z-index: 150;
+  display: flex; flex-direction: column; gap: 7px; min-width: 210px;
+  max-width: min(460px, calc(100vw - 24px)); max-height: min(65vh, 560px); overflow: auto;
+  padding: 10px; border: 1px solid var(--cu-line); border-radius: 12px;
+  background: var(--cu-surface); box-shadow: 0 12px 32px rgba(0,0,0,.22);
+}
+.cn-rib-overflow-panel .cn-rib-grp {
+  width: 100%; min-width: 0; padding: 5px 2px 8px; border-bottom: 1px solid var(--cu-line);
+  gap: 5px; align-items: stretch;
+}
+.cn-rib-overflow-panel .cn-rib-grp:last-child { border-bottom: 0; }
+.cn-rib-overflow-panel .cn-rib-lbl { display: block; text-align: left; font-size: 11px; }
+.cn-rib-overflow-panel .cn-rib-btns { flex-wrap: wrap; gap: 5px; }
+.cn-rib-overflow-panel .cn-rb-lg { min-width: 76px; min-height: 70px; height: auto; }
+.cn-rib-overflow-panel .cn-rb-sm { min-height: 38px; height: auto; }
+.cn-rib-overflow-panel .cn-rib-sep { display: none !important; }
+
+/* Adaptive ribbon must measure against the actual viewport, not a max-content strip. */
+.cn-ribbon-body {
+  min-width: 0;
+  overflow: hidden;
+}
+.cn-rib-pane.cn-ribbon-adaptive {
+  box-sizing: border-box;
+  flex: 1 1 0 !important;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+.cn-rib-overflow-trigger {
+  min-width: 74px;
+  white-space: nowrap;
+}
+.cn-rib-overflow-trigger .cn-rib-overflow-chevron {
+  font-size: 13px;
+}
+
+/* Overflow popup is portaled to body and positioned against the viewport. */
+.cn-rib-overflow-panel {
+  position: fixed !important;
+  z-index: 99999 !important;
+  inset: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  isolation: isolate;
 }

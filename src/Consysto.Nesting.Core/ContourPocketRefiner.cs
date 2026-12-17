@@ -137,18 +137,20 @@ public static class ContourPocketRefiner
                     var pocketsToTry = isSingleSheetProject
                         ? pockets.OrderBy(p => p.Width * p.Height).ThenBy(p => p.MinX)
                         : pockets.OrderBy(p => p.MinX);
+                    double sheetMaxX=placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
+                    double sheetMaxY=placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxY);
+                    bool onOuterFrontier=originBounds.MaxX>=sheetMaxX-40 || originBounds.MaxY>=sheetMaxY-40;
                     foreach(var pocket in pocketsToTry)
                     {
                         if(watch.Elapsed>=budget||sheetWatch.Elapsed>=sheetBudget)break;
                         if(pocket.Owner==index||pocket.Sheet!=sheetIndex)continue;
                         // Protect large clean internal cutouts from being spoiled by medium/small
                         // stray parts when we are already on a single sheet, unless the
-                        // move meaningfully shrinks the sheet's outer frontier.
+                        // move meaningfully shrinks the sheet's outer frontier (right or top).
                         double pocketBoxArea=pocket.Width*pocket.Height;
                         double partBoxArea=originBounds.Width*originBounds.Height;
-                        double sheetMaxX=placements.Max(p=>PlacementGeometry.PlacedCutBounds(p).MaxX);
                         if(pocket.Closed && isSingleSheetProject && pocketBoxArea>=60_000 &&
-                           partBoxArea<pocketBoxArea*0.42 && originBounds.MaxX<sheetMaxX-40)
+                           partBoxArea<pocketBoxArea*0.42 && !onOuterFrontier)
                             continue;
                         // Tight spaces inside material cutouts need margin
                         // only to the real border, NOT the outer bbox.
@@ -178,12 +180,22 @@ public static class ContourPocketRefiner
                             {
                                 if(watch.Elapsed>=budget)break;
                                 cancellationToken.ThrowIfCancellationRequested();
-                                if(x>=originBounds.MinX-2)continue; // progressive left compaction
+                                bool improvesLeft=x<originBounds.MinX-2;
+                                bool improvesTopIntoPocket=pocket.Closed &&
+                                    originBounds.MaxY>=sheetMaxY-40 &&
+                                    originBounds.MaxY>pocket.MaxY+2 &&
+                                    originBounds.MinX<pocket.MaxX &&
+                                    originBounds.MaxX>pocket.MinX-80 &&
+                                    x+dims.Width<=sheetMaxX+0.5 &&
+                                    y+dims.Height<originBounds.MaxY-2;
+                                if(!improvesLeft && !improvesTopIntoPocket)continue;
                                 var candidate=origin with{OriginX=x,OriginY=y,RotationDegrees=degrees,Mirrored=mirrored};
                                 evaluations++;
                                 if(!CanPlace(candidate,placements,index,layout.Options,sheetIndex))
                                     continue;
-                                double cost=x*8+y*.12+((Math.Abs(degrees-origin.RotationDegrees)>1e-7)?5:0);
+                                double cost=improvesLeft
+                                    ? x*8+y*.12+((Math.Abs(degrees-origin.RotationDegrees)>1e-7)?5:0)
+                                    : (y+dims.Height)*6+x*.25+((Math.Abs(degrees-origin.RotationDegrees)>1e-7)?5:0);
                                 if(cost<itemScore)
                                 {
                                     itemBest=candidate;itemScore=cost;found=true;selectedClosed=pocket.Closed;

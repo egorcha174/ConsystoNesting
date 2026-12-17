@@ -3,6 +3,33 @@ using Consysto.Nesting.Ipc;
 using Consysto.FlatPattern.Geometry;
 using System.Text.Json;
 
+if (args.Length >= 2 && args[1].Equals("improve", StringComparison.OrdinalIgnoreCase))
+{
+    var project = NestingProjectStore.Load(args[0]);
+    if (!LayoutSafety.ValidateAll(project.Layout, out var initialIssue))
+        throw new Exception("Input .cnest is invalid: " + initialIssue);
+    double seconds = args.Length >= 3
+        ? double.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture)
+        : 10;
+    var beforeIds = project.Layout.Sheets.SelectMany(s => s.Placements).Select(p => p.Id).ToHashSet();
+    double beforeScore = NestingQuality.EffectiveScore(project.Layout);
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    var improved = IrregularNestingOptimizer.ImproveExistingLayout(
+        project.Layout, TimeSpan.FromSeconds(seconds), rotationStepDegrees: 90);
+    double afterScore = NestingQuality.EffectiveScore(improved);
+    var afterIds = improved.Sheets.SelectMany(s => s.Placements).Select(p => p.Id).ToHashSet();
+    if (!LayoutSafety.ValidateAll(improved, out var failure) ||
+        improved.TotalCount != project.Layout.TotalCount ||
+        improved.Sheets.Count > project.Layout.Sheets.Count ||
+        !beforeIds.SetEquals(afterIds) || afterScore > beforeScore + 1e-6)
+        throw new Exception("Existing-layout improvement failed validation: " + failure);
+    Console.WriteLine($"IMPROVE existing: sheets {project.Layout.Sheets.Count} -> {improved.Sheets.Count}; " +
+        $"parts={improved.TotalCount}; score {beforeScore:0} -> {afterScore:0}; " +
+        $"offcut {NestingQuality.Measure(project.Layout).LargestCleanEdgeRemnantMm2 / 1e6:0.000} -> " +
+        $"{NestingQuality.Measure(improved).LargestCleanEdgeRemnantMm2 / 1e6:0.000} m2; " +
+        $"elapsed={watch.Elapsed.TotalSeconds:0.00}s; IDs preserved={beforeIds.Count}");
+    return;
+}
 var assertions=0;
 void Check(bool ok,string desc){assertions++;if(!ok)throw new Exception("FAILED: "+desc);Console.WriteLine("PASS "+desc);}
 var dir=Path.Combine(Path.GetTempPath(),"ConsystoNestingSmoke-"+Guid.NewGuid().ToString("N"));
@@ -4338,6 +4365,131 @@ try
               sw15.Elapsed.TotalSeconds <= 8.5,
             $"Audit 1.5: OptimizeByMaterialAndThickness 7 groups stayed within shared budget ({sw15.Elapsed.TotalSeconds:0.00}s <= 8.5s)");
     }
+
+        PartDefinition MakeRectWithHole(string name, double w, double h, double x1, double y1, double x2, double y2, bool allowMirror = true)
+        {
+            var outer = new[] { (0d, 0d), (w, 0d), (w, h), (0d, h) };
+            if (x2 > x1 && y2 > y1)
+            {
+                var innerClockwise = new[] { (x1, y1), (x1, y2), (x2, y2), (x2, y1) };
+                return Polygon(name, outer, innerClockwise) with { AllowAutoMirror = allowMirror };
+            }
+            return Polygon(name, outer) with { AllowAutoMirror = allowMirror };
+        }
+
+        var opts43 = new NestingOptions(1200, 1000, 8, 10);
+        // Regression 42: donor counts above the former cutoffs are searched under a time budget.
+        var tailOptions = new NestingOptions(1000, 800, 8, 10);
+        var tailPart = Polygon("largeTailDonor", new[] { (0d, 0d), (30d, 0d), (30d, 20d), (0d, 20d) });
+        NestingResult BuildTailFixture(int count, string prefix)
+        {
+            var fixture = new NestingResult { Options = tailOptions };
+            fixture.Sheets.Add(new NestingSheet { Index = 0 });
+            var tail = new NestingSheet { Index = 1 };
+            for (int i = 0; i < count; i++)
+                tail.Placements.Add(new NestingPlacement(tailPart with { Name = prefix + i }, i + 1,
+                    10 + (i % 6) * 40, 10 + (i / 6) * 30, 1, 0, false));
+            fixture.Sheets.Add(tail);
+            return fixture;
+        }
+        var dteLargeTail = BuildTailFixture(29, "DTE-large-");
+        var dteLargeResult = DistributedTailEliminator.TryEliminateTrailingSheet(
+            dteLargeTail, TimeSpan.FromSeconds(4), 90);
+        Check(dteLargeResult != null && dteLargeResult.Sheets.Count == 1 &&
+              dteLargeResult.TotalCount == 29 && LayoutSafety.ValidateAll(dteLargeResult, out _),
+            "Regression 42: DistributedTailEliminator handles 29 donor parts without a count cutoff");
+
+        var sparrowLargeTail = BuildTailFixture(13, "Sparrow-large-");
+        var sparrowLargeResult = SparrowSeparationSolver.TryEliminateLastSheet(
+            sparrowLargeTail, TimeSpan.FromSeconds(4), 90);
+        Check(sparrowLargeResult != null && sparrowLargeResult.Sheets.Count == 1 &&
+              sparrowLargeResult.TotalCount == 13 && LayoutSafety.ValidateAll(sparrowLargeResult, out _),
+            "Regression 42: SparrowSeparationSolver handles 13 donor parts without a count cutoff");
+
+        // Regression 43: frame, ring and nested parts remain safe with orthogonal and any-angle search.
+        foreach (int step43 in new[] { 90, 1 })
+        {
+            var frame43a = MakeRectWithHole("frame43a-" + step43, 825, 555, 42, 38, 783, 510);
+            var ring43a = MakeRectWithHole("ring43a-" + step43, 500, 300, 30, 30, 470, 270);
+            var small43 = Enumerable.Range(0, 4)
+                .Select(i => MakeRectWithHole("small43-" + step43 + "-" + i, 60, 40, 0, 0, 0, 0)).ToArray();
+            var layout43 = new NestingResult { Options = opts43 };
+            var sheet43 = new NestingSheet { Index = 0 };
+            sheet43.Placements.Add(new NestingPlacement(frame43a, 1, 10, 10, 0, 0, false));
+            sheet43.Placements.Add(new NestingPlacement(ring43a, 1, 100, 100, 0, 0, false));
+            for (int i = 0; i < small43.Length; i++)
+                sheet43.Placements.Add(new NestingPlacement(small43[i], 1, 140 + i * 70, 140, 0, 0, false));
+            layout43.Sheets.Add(sheet43);
+            var result43 = FrameHolePacker.TryPackHoles(layout43, step43, TimeSpan.FromSeconds(1));
+            var bounds43 = result43.Sheets[0].Placements.Select(PlacementGeometry.PlacedCutBounds).ToArray();
+            double spanX43 = bounds43.Max(b => b.MaxX) - bounds43.Min(b => b.MinX);
+            double spanY43 = bounds43.Max(b => b.MaxY) - bounds43.Min(b => b.MinY);
+            Check(spanX43 * spanY43 <= 570.0 * 845.0,
+                $"Regression 43 (step={step43}): all parts remain inside frame envelope ({spanX43:0.#}x{spanY43:0.#})");
+            Check(LayoutSafety.ValidateAll(result43, out _) && result43.Sheets.Count == 1 && result43.TotalCount == 6,
+                $"Regression 43 (step={step43}): frame+ring+4 parts remain safe on one sheet");
+            if (step43 >= 90)
+                Check(result43.Sheets[0].Placements.All(p => Math.Abs(p.RotationDegrees % 90.0) < 1e-6),
+                    "Regression 43 (step=90): strictly orthogonal angles preserved");
+        }
+
+        // Regression 44: FrameHolePacker respects AllowAutoMirror=false.
+        var noMirFrame = MakeRectWithHole("noMirFrame", 825, 555, 42, 38, 783, 510, allowMirror: false);
+        var noMirL = Polygon("noMirL", new[] { (0d, 0d), (260d, 0d), (260d, 40d), (40d, 40d), (40d, 160d), (0d, 160d) }) with { AllowAutoMirror = false };
+        var noMirBar = MakeRectWithHole("noMirBar", 200, 45, 0, 0, 0, 0, allowMirror: false);
+        var noMirLayout = new NestingResult { Options = opts43 };
+        var nmSh = new NestingSheet { Index = 0 };
+        nmSh.Placements.Add(new NestingPlacement(noMirFrame, 1, 10, 10, 0, 0, false));
+        nmSh.Placements.Add(new NestingPlacement(noMirL, 1, 10, 575, 0, 0, false));
+        nmSh.Placements.Add(new NestingPlacement(noMirBar, 1, 280, 575, 0, 0, false));
+        noMirLayout.Sheets.Add(nmSh);
+        var nmPacked = FrameHolePacker.TryPackHoles(noMirLayout, 90, TimeSpan.FromSeconds(2));
+        Check(LayoutSafety.ValidateAll(nmPacked, out _) && nmPacked.Sheets[0].Placements.All(p => !p.Mirrored),
+            "Regression 44: FrameHolePacker respects AllowAutoMirror=false");
+
+        // Regression 45: ContourPocketRefiner moves a top-frontier part into a closed hole.
+        var frame43 = MakeRectWithHole("frame43", 825, 555, 42, 38, 783, 510);
+        var bar43 = MakeRectWithHole("bar43", 200, 45, 0, 0, 0, 0);
+        var cprLayout = new NestingResult { Options = opts43 };
+        var cprSh = new NestingSheet { Index = 0 };
+        cprSh.Placements.Add(new NestingPlacement(frame43, 1, 10, 10, 0, 90, false));
+        cprSh.Placements.Add(new NestingPlacement(bar43, 1, 10, 845, 0, 0, false));
+        cprLayout.Sheets.Add(cprSh);
+        var cprRes = ContourPocketRefiner.Refine(cprLayout, TimeSpan.FromSeconds(2), 90);
+        double maxYAfter = cprRes.Layout.Sheets[0].Placements.Max(p => PlacementGeometry.PlacedCutBounds(p).MaxY);
+        Check(LayoutSafety.ValidateAll(cprRes.Layout, out _) && maxYAfter <= 836.0 && cprRes.AfterScore < cprRes.BeforeScore,
+            $"Regression 45: ContourPocketRefiner moves top-frontier bar into closed hole (maxY 862 -> {maxYAfter:0.#})");
+
+        // Regression 46: repeated nesting improves the supplied layout rather than dropping its incumbent.
+        var improveSourceIds = noMirLayout.Sheets.SelectMany(s => s.Placements).Select(p => p.Id).ToHashSet();
+        double improveSourceScore = NestingQuality.EffectiveScore(noMirLayout);
+        var improvedExisting = IrregularNestingOptimizer.ImproveExistingLayout(
+            noMirLayout, TimeSpan.FromSeconds(2), rotationStepDegrees: 90);
+        var improvedExistingIds = improvedExisting.Sheets.SelectMany(s => s.Placements).Select(p => p.Id).ToHashSet();
+        Check(LayoutSafety.ValidateAll(improvedExisting, out _) &&
+              improvedExisting.TotalCount == noMirLayout.TotalCount &&
+              improvedExisting.Sheets.Count <= noMirLayout.Sheets.Count &&
+              NestingQuality.EffectiveScore(improvedExisting) <= improveSourceScore + 1e-6 &&
+              improveSourceIds.SetEquals(improvedExistingIds),
+            "Regression 46: ImproveExistingLayout preserves incumbent parts and placement IDs without degrading the layout");
+
+        // Regression 47: mixed-material layouts are improved locally without cross-material transfers.
+        var mixedLayout = new NestingResult { Options = opts43 };
+        var mixedSheetA = new NestingSheet { Index = 0, Material = "Steel", ThicknessMm = 2, Options = opts43 };
+        mixedSheetA.Placements.AddRange(noMirLayout.Sheets[0].Placements.Select(p => p with { SheetIndex = 0 }));
+        var mixedPartB = MakeRectWithHole("mixedPartB", 70, 40, 0, 0, 0, 0);
+        var mixedSheetB = new NestingSheet { Index = 1, Material = "Aluminum", ThicknessMm = 1, Options = opts43 };
+        mixedSheetB.Placements.Add(new NestingPlacement(mixedPartB, 1, 50, 50, 1));
+        mixedLayout.Sheets.Add(mixedSheetA);
+        mixedLayout.Sheets.Add(mixedSheetB);
+        var mixedIds = mixedLayout.Sheets.SelectMany(s => s.Placements).Select(p => p.Id).ToHashSet();
+        var mixedImproved = IrregularNestingOptimizer.ImproveExistingLayout(
+            mixedLayout, TimeSpan.FromSeconds(1), rotationStepDegrees: 90);
+        Check(LayoutSafety.ValidateAll(mixedImproved, out _) &&
+              mixedImproved.TotalCount == mixedLayout.TotalCount &&
+              mixedImproved.Sheets.Count <= mixedLayout.Sheets.Count &&
+              mixedIds.SetEquals(mixedImproved.Sheets.SelectMany(s => s.Placements).Select(p => p.Id)),
+            "Regression 47: mixed-material improvement stays sheet-local and preserves every placement ID");
 
     Console.WriteLine($"{assertions}/{assertions} smoke tests passed");
 }
