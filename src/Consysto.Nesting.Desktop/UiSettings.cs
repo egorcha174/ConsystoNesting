@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using Consysto.Nesting.Core;
 
 namespace Consysto.Nesting.Desktop;
@@ -43,6 +43,7 @@ internal sealed class UiSettings
     public bool ShowGrid { get; set; } = true;
     public int GridMultiple { get; set; } = 5;
     public bool SnapToGrid { get; set; } = true;
+    public bool SnapToEdges { get; set; } = true;
 
     // Kit sheet-fill mode ("standard" or "fillSheets")
     public string NestMode { get; set; } = "standard";

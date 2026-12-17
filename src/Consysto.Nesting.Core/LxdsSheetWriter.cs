@@ -445,8 +445,8 @@ public static class LxdsSheetWriter
         bw.Write(0u);
         WriteTagName(bw, "LwPolyline", 16);
         bw.Write(startPos);
-        // CypCut polyline flags: 1 = closed loop, 4 = open common-edge remainder (see reference Test_1.lxds)
-        bw.Write(coedge == CoedgeRole.Partial ? 4u : coedge == CoedgeRole.Primary ? 1u : closed ? 1u : 0u);
+        // CypCut polyline flags: 1 = closed loop, 4 = open common-edge path (see reference Test_1.lxds)
+        bw.Write((coedge is CoedgeRole.Partial or CoedgeRole.Separation) ? 4u : coedge == CoedgeRole.Primary ? 1u : closed ? 1u : 0u);
         bw.Write((uint)points.Count);
 
         for (int i = 0; i < points.Count; i++)
@@ -588,7 +588,7 @@ public static class LxdsSheetWriter
         WriteTagName(bw, "Shape", 16);
         bw.Write(channelPort);
         bw.Write(new byte[16]);
-        bw.Write(coedge == CoedgeRole.Partial ? 1u : 0u); // open common-edge remainder
+        bw.Write(coedge is CoedgeRole.Partial or CoedgeRole.Separation ? 1u : 0u); // open common-edge path
         bw.Write(new byte[8]);
         bw.Write((!hasLeadIn && closed && coedge == CoedgeRole.None) ? 1u : 0u);
         bw.Write(new byte[16]);

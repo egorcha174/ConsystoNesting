@@ -1114,6 +1114,7 @@ internal sealed partial class MainForm
                     uiSettings.ShowGrid = GetBool(payload, "showGrid", uiSettings.ShowGrid);
                     uiSettings.GridMultiple = Math.Clamp(GetInt(payload, "gridMultiple", uiSettings.GridMultiple), 1, 50);
                     uiSettings.SnapToGrid = GetBool(payload, "snapToGrid", uiSettings.SnapToGrid);
+                    uiSettings.SnapToEdges = GetBool(payload, "snapToEdges", uiSettings.SnapToEdges);
                     double lp = GetDouble(payload, "laserPowerKw", uiSettings.LaserPowerKw);
                     if (lp > 0) uiSettings.LaserPowerKw = Math.Clamp(lp, 0.5, 30.0);
                     int ag = GetInt(payload, "assistGas", (int)uiSettings.LaserAssistGas);

@@ -2034,6 +2034,15 @@ try
         var grpPositions=Enumerable.Range(0,sortedPls.Count).Where(idx=>sortedPls[idx].GroupId==sharedGroup).ToArray();
         Check(innerPos>=0 && hostPos>innerPos && grpPositions.Length==2 && Math.Abs(grpPositions[0]-grpPositions[1])==1,
             $"LaserCamEngine.SortPlacements cuts nested inner parts before host frames and keeps combined groups contiguous (inner={innerPos}, host={hostPos})");
+        foreach(var sortMode in new[]{CamCutSortMode.SnakeX,CamCutSortMode.SnakeY,CamCutSortMode.BottomToTop})
+        {
+            var modeOrder=LaserCamEngine.SortPlacements(camSheet.Placements,sortMode);
+            int modeInner=modeOrder.FindIndex(p=>ReferenceEquals(p.Part,camInnerPart));
+            int modeHost=modeOrder.FindIndex(p=>ReferenceEquals(p.Part,camHostPart));
+            var modeGroup=Enumerable.Range(0,modeOrder.Count).Where(idx=>modeOrder[idx].GroupId==sharedGroup).ToArray();
+            Check(modeInner>=0 && modeHost>modeInner && modeGroup.Length==2 && modeGroup[1]-modeGroup[0]==1,
+                $"LaserCamEngine.SortPlacements preserves nested-first and combined-block atomicity in {sortMode}");
+        }
 
         camSheet.Placements.Clear();
         camSheet.Placements.AddRange(sortedPls);
@@ -2096,7 +2105,7 @@ try
                 "MicrojointLeadIn=true emits <LeadIn/> inside <MicroConnect>");
         }
 
-        // Verify Coedge (common-edge cutting with 2*kerf gap, baked kerf, arc corners, and open partial remainder)
+        // Verify Coedge cuts the merged outside perimeter first and the common separation edge last.
         var cePart=SheetGraphicGeometry.BuildParametricRectanglePart("coedge-rect",400,200,0,2);
         var ceGroup=Guid.NewGuid();
         var ceLayout=new NestingResult{Options=new NestingOptions(2000,1000,8,10)};
@@ -2110,17 +2119,108 @@ try
         var ceBlocks=LaserCamEngine.PrepareSheetBlocks(ceSheet,new LaserCamOptions(EnableKerf:true,OuterKerfMm:0.20,InnerKerfMm:0.15,EnableLead:true,LeadStyle:CamLeadStyle.Line,LeadInLengthMm:2.0,ExportBlocks:true));
         Check(ceBlocks.Count==1 &&
               ceBlocks[0].Contours.Count(c=>c.Coedge==CoedgeRole.Primary)==1 &&
-              ceBlocks[0].Contours.Count(c=>c.Coedge==CoedgeRole.Partial)>=1,
-            "LaserCamEngine.PrepareSheetBlocks emits Primary closed kerf-offset loop and open Partial remainder for Coedge group");
-        var cePrimary=ceBlocks[0].Contours.First(c=>c.Coedge==CoedgeRole.Primary);
-        var cePartial=ceBlocks[0].Contours.First(c=>c.Coedge==CoedgeRole.Partial);
-        Check(cePrimary.PolyPoints.Count==8 && cePrimary.PolyPoints.Any(pt=>Math.Abs(pt.Bulge)>0.1) &&
-              !cePrimary.EnableKerf && !cePartial.EnableKerf && !cePartial.IsClosed,
-            "Coedge Primary has 8 vertices with corner arcs and baked kerf; Partial is open without shared edge");
+              ceBlocks[0].Contours.Count(c=>c.Coedge==CoedgeRole.Separation)==1 &&
+              ceBlocks[0].Contours.All(c=>c.Coedge!=CoedgeRole.Partial),
+            "LaserCamEngine.PrepareSheetBlocks emits one merged outer loop followed by one separation edge");
+        var cePrimary=ceBlocks[0].Contours.Single(c=>c.Coedge==CoedgeRole.Primary);
+        var ceSeparation=ceBlocks[0].Contours.Single(c=>c.Coedge==CoedgeRole.Separation);
+        Check(cePrimary.IsClosed && cePrimary.PolyPoints.Count>=4 && cePrimary.PolyPoints.Any(pt=>Math.Abs(pt.Bulge)>0.1) &&
+              !cePrimary.EnableKerf && !ceSeparation.EnableKerf && !ceSeparation.IsClosed,
+            "Coedge merged outside contour stays closed with baked kerf arcs; separation edge is open");
+        bool HasSharedCompensationLine(IReadOnlyList<(double X,double Y,double Bulge)> pts, bool closed)
+        {
+            int edgeCount=closed?pts.Count:Math.Max(0,pts.Count-1);
+            for(int i=0;i<edgeCount;i++)
+            {
+                var a=pts[i]; var b=pts[(i+1)%pts.Count];
+                if(Math.Abs(a.Y-250.20)<0.03 && Math.Abs(b.Y-250.20)<0.03 &&
+                   Math.Min(a.X,b.X)<55 && Math.Max(a.X,b.X)>445) return true;
+            }
+            return false;
+        }
+        Check(!HasSharedCompensationLine(cePrimary.PolyPoints,true) &&
+              HasSharedCompensationLine(ceSeparation.PolyPoints,false) &&
+              Array.IndexOf(ceBlocks[0].Contours.ToArray(),cePrimary)<Array.IndexOf(ceBlocks[0].Contours.ToArray(),ceSeparation),
+            "Coedge outside perimeter excludes the shared edge and cuts that edge last exactly once");
+
+        // The real-world test pair has unequal side lengths (260/223 mm) and a rotated common edge.
+        var ceLong=SheetGraphicGeometry.BuildParametricRectanglePart("coedge-long-260x106-rotated",106,260,0,1);
+        var ceShort=SheetGraphicGeometry.BuildParametricRectanglePart("coedge-short-223x122-rotated",122,223,0,1);
+        var ceUnequalGroup=Guid.NewGuid();
+        var ceUnequalSheet=new NestingSheet{Index=0};
+        ceUnequalSheet.Placements.Add(new NestingPlacement(ceLong,1,50,50,0){GroupId=ceUnequalGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        ceUnequalSheet.Placements.Add(new NestingPlacement(ceShort,1,156.40,50,0){GroupId=ceUnequalGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        var ceUnequalBlocks=LaserCamEngine.PrepareSheetBlocks(ceUnequalSheet,new LaserCamOptions(EnableKerf:true,OuterKerfMm:0.20,EnableLead:true,LeadStyle:CamLeadStyle.Line,LeadInLengthMm:2.0,ExportBlocks:true));
+        var ceUnequalPaths=ceUnequalBlocks.Single().Contours;
+        var ceUnequalOuter=ceUnequalPaths.Single(c=>c.Coedge==CoedgeRole.Primary);
+        var ceUnequalSeam=ceUnequalPaths.Single(c=>c.Coedge==CoedgeRole.Separation);
+        bool HasUnequalVerticalSeam(IReadOnlyList<(double X,double Y,double Bulge)> pts)
+        {
+            for(int i=0;i<pts.Count-1;i++)
+                if(Math.Abs(pts[i].X-156.20)<0.03 && Math.Abs(pts[i+1].X-156.20)<0.03 &&
+                   Math.Abs(pts[i].Y-pts[i+1].Y)>200) return true;
+            return false;
+        }
+        Check(ceUnequalOuter.IsClosed && ceUnequalSeam.IsClosed==false &&
+              !HasUnequalVerticalSeam(ceUnequalOuter.PolyPoints) && HasUnequalVerticalSeam(ceUnequalSeam.PolyPoints) &&
+              Array.IndexOf(ceUnequalPaths.ToArray(),ceUnequalOuter)<Array.IndexOf(ceUnequalPaths.ToArray(),ceUnequalSeam),
+            "Coedge unequal rotated edges produce one merged perimeter followed by the full-length shared separation cut");
+        var ceFirstRaw=new List<(double X,double Y,double Bulge)>{(50,50,0),(50,250,0),(450,250,0),(450,50,0)};
+        var ceSecondRaw=new List<(double X,double Y,double Bulge)>{(50,250.40,0),(50,450.40,0),(450,450.40,0),(450,250.40,0)};
+        var ceFirstComp=CoedgeCam.OffsetClosedCw(ceFirstRaw,0.20)!;
+        var ceSecondComp=CoedgeCam.OffsetClosedCw(ceSecondRaw,0.20)!;
+        var ceSecondSlightlyOffset=CoedgeCam.OffsetClosedCw(
+            new List<(double X,double Y,double Bulge)>{(50,250.41,0),(50,450.41,0),(450,450.41,0),(450,250.41,0)},0.20)!;
+        var ceSnapped=CoedgeCam.SnapSharedEdges(new IReadOnlyList<(double X,double Y,double Bulge)>[]{ceFirstComp,ceSecondSlightlyOffset});
+        bool firstSnappedToMidline=ceSnapped[0].Where(p=>Math.Abs(p.Y-250.205)<0.002).Any();
+        bool secondSnappedToMidline=ceSnapped[1].Where(p=>Math.Abs(p.Y-250.205)<0.002).Any();
+        Check(HasSharedCompensationLine(ceFirstComp,true) && HasSharedCompensationLine(ceSecondComp,true) &&
+              firstSnappedToMidline && secondSnappedToMidline,
+            "Coedge neighbour compensation paths converge onto one shared line and snap symmetrically within tolerance");
+
+        // Regression: the first contour's lead must avoid a common edge even when a prior placement changes the preferred entry.
+        var ceLeadDummy=SheetGraphicGeometry.BuildParametricRectanglePart("coedge-lead-dummy",10,10,0,1);
+        var ceLeadSheet=new NestingSheet{Index=0};
+        ceLeadSheet.Placements.Add(new NestingPlacement(ceLeadDummy,1,180,240,0));
+        var ceLeadGroup=Guid.NewGuid();
+        ceLeadSheet.Placements.Add(new NestingPlacement(cePart,1,50,50,0){GroupId=ceLeadGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        ceLeadSheet.Placements.Add(new NestingPlacement(cePart,2,50,250.40,0){GroupId=ceLeadGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        var ceLeadBlocks=LaserCamEngine.PrepareSheetBlocks(ceLeadSheet,new LaserCamOptions(EnableKerf:true,OuterKerfMm:0.20,InnerKerfMm:0.15,EnableLead:true,LeadStyle:CamLeadStyle.Line,LeadInLengthMm:2.0,ExportBlocks:true));
+        var ceLeadPrimary=ceLeadBlocks.Single(b=>b.GroupId==ceLeadGroup).Contours.Single(c=>c.Coedge==CoedgeRole.Primary);
+        Check(ceLeadPrimary.Lead!=null &&
+              !(Math.Abs(ceLeadPrimary.Lead.EntryY-250.20)<0.02 && ceLeadPrimary.Lead.EntryX>50 && ceLeadPrimary.Lead.EntryX<450),
+            "Coedge regression: primary Lead-In is moved off the shared edge when a preceding placement changes lead selection");
+
+        // Signed offset supports both outside contours (expand) and inside contours (shrink).
+        var cwSquare=new List<(double X,double Y,double Bulge)>{(0,0,0),(0,100,0),(100,100,0),(100,0,0)};
+        var outerOffset=CoedgeCam.OffsetClosedCw(cwSquare,0.20)!;
+        var innerOffset=CoedgeCam.OffsetClosedCw(cwSquare,-0.15)!;
+        Check(outerOffset.Min(p=>p.X)<-0.19 && outerOffset.Max(p=>p.X)>100.19 &&
+              innerOffset.Min(p=>p.X)>0.14 && innerOffset.Max(p=>p.X)<99.86,
+            "Kerf preview geometry: positive offset expands outer contour and negative offset contracts inner contour");
 
         string ceLxdsPath=Path.Combine(dir,"cam-coedge.lxds");
         LxdsSheetWriter.Export(ceLayout,ceLxdsPath,null,new[]{cePart},new LxdsExportOptions(2,true,new LaserCamOptions(EnableKerf:true,OuterKerfMm:0.20,InnerKerfMm:0.15,EnableLead:true,LeadStyle:CamLeadStyle.Line,LeadInLengthMm:2.0,ExportBlocks:true)));
         Check(File.Exists(ceLxdsPath) && new FileInfo(ceLxdsPath).Length>1000,"Coedge .lxds archive exported cleanly");
+        using (var ceZip=System.IO.Compression.ZipFile.OpenRead(ceLxdsPath))
+        {
+            using var ceShapesReader=new StreamReader(ceZip.GetEntry("Shapes2D/content.xml")!.Open());
+            var ceShapesDoc=System.Xml.Linq.XDocument.Parse(ceShapesReader.ReadToEnd());
+            using var ceShapesMs=new MemoryStream(); ceZip.GetEntry("Shapes2D/data.bin")!.Open().CopyTo(ceShapesMs);
+            using var ceGeometryMs=new MemoryStream(); ceZip.GetEntry("Geometry2D/data.bin")!.Open().CopyTo(ceGeometryMs);
+            var ceShapesBin=ceShapesMs.ToArray(); var ceGeometryBin=ceGeometryMs.ToArray();
+            var ceCutPolys=ceShapesDoc.Root!.Elements()
+                .Where(e=>e.Name.LocalName=="LwPolyline" && e.Attribute("LayerName")?.Value=="0")
+                .Select(e=>
+                {
+                    int da=int.Parse(e.Attribute("DataAddr")!.Value);
+                    int ga=int.Parse(e.Attribute("GeoAddr")!.Value);
+                    return (OpenFlag:BitConverter.ToUInt32(ceShapesBin,da+132), PolyFlags:BitConverter.ToUInt32(ceGeometryBin,ga+80));
+                }).ToArray();
+            Check(ceCutPolys.Length==2 && ceCutPolys[0].OpenFlag==0 && ceCutPolys[0].PolyFlags==1 &&
+                  ceCutPolys[1].OpenFlag==1 && ceCutPolys[1].PolyFlags==4,
+                "Coedge LXDS stores the merged outside loop first and the open separation edge last (Shape flag=1, polyline flag=4)");
+        }
 
         // Verify manual microjoint moves Lead-In directly onto the microjoint location
         var mjLeadPart=SheetGraphicGeometry.BuildParametricRectanglePart("mj-lead-rect",200,100,0,1);

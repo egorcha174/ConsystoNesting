@@ -39,9 +39,10 @@
   var pendingTextPoint = null;
   var arcPoints = [];
   var measureState = { p1: null, p2: null, locked: false, circle: null, hoverCircle: null };
-  var snapState = { master: true, endpoint: true, midpoint: true, center: true, intersection: true };
+  var snapState = { master: true, edge: true, endpoint: true, midpoint: true, center: true, intersection: true };
   var activeSnap = null;
   var gridSnapGuide = null; // { gx, gy }
+  var edgeSnapGuide = null; // alignment axis centred in the safe clearance between two contour edges
   var cadHover = null; // { tool, wx, wy, preview }
   var partDrag = null; // { active, partIndex, part, pathCut, pathEng, startX, startY, clientX, clientY, overCanvas, wx, wy }
   var suppressNextPartClick = false;
@@ -388,6 +389,9 @@
     // Draw placements
     var colorByPart = state && state.options && state.options.colorByPart;
     var partsArr = state ? state.parts : [];
+    var camPreviewForCoedge = state && state.camPreview ? state.camPreview : null;
+    var coedgePlacementSet = new Set(camPreviewForCoedge && Array.isArray(camPreviewForCoedge.coedgePlacementIndices)
+      ? camPreviewForCoedge.coedgePlacementIndices : []);
     if (sheet && sheet.placements) {
       for (var i = 0; i < sheet.placements.length; i++) {
         var pl = sheet.placements[i];
@@ -455,7 +459,7 @@
           ctx.lineWidth = lw / m.scale;
           ctx.lineJoin = 'round';
           ctx.lineCap = 'round';
-          ctx.stroke(variant.cutPath);
+          if (!coedgePlacementSet.has(i)) ctx.stroke(variant.cutPath);
         }
 
         if (variant.engPath) {
@@ -542,6 +546,48 @@
     var showMj = showCamOverlay || drawTool === 'microjoint';
     if (state && state.camPreview) {
       var cp = state.camPreview;
+      // Coedge placements are rendered from their real prepared CAM contours below;
+      // do not overlay their original per-part outlines (those are not the shared cut path).
+      if (coedgePlacementSet.size > 0 && Array.isArray(cp.paths)) {
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        for (var cpiCo = 0; cpiCo < cp.paths.length; cpiCo++) {
+          var coPath = cp.paths[cpiCo];
+          if (coPath.pi == null || !coedgePlacementSet.has(coPath.pi) || !coPath.pts || coPath.pts.length < 4) continue;
+          ctx.beginPath();
+          ctx.moveTo(coPath.pts[0], sh - coPath.pts[1]);
+          for (var cpk = 2; cpk + 1 < coPath.pts.length; cpk += 2)
+            ctx.lineTo(coPath.pts[cpk], sh - coPath.pts[cpk + 1]);
+          if (coPath.closed) ctx.closePath();
+          ctx.strokeStyle = coPath.kind === 'coedge' ? '#2B8A3E' : (coPath.kind === 'engrave' ? '#AE3EC9' : c.ink);
+          ctx.lineWidth = (coPath.kind === 'coedge' ? 1.7 : 1.25) / m.scale;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      // Actual kerf-compensated contours are shown whenever compensation is enabled,
+      // independently of the optional CAM direction/rapid overlay.
+      if (Array.isArray(cp.kerfPaths) && cp.kerfPaths.length > 0) {
+        ctx.save();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.setLineDash([4 / m.scale, 2.5 / m.scale]);
+        ctx.lineWidth = 1.7 / m.scale;
+        for (var kpi = 0; kpi < cp.kerfPaths.length; kpi++) {
+          var kp = cp.kerfPaths[kpi];
+          if (!kp.pts || kp.pts.length < 4) continue;
+          if (!kp.coedge && !(camCfg && camCfg.enableKerf)) continue;
+          ctx.strokeStyle = kp.coedge ? '#2B8A3E' : (kp.outer ? '#F08C00' : '#7950F2');
+          ctx.beginPath();
+          ctx.moveTo(kp.pts[0], sh - kp.pts[1]);
+          for (var kpj = 2; kpj + 1 < kp.pts.length; kpj += 2)
+            ctx.lineTo(kp.pts[kpj], sh - kp.pts[kpj + 1]);
+          if (kp.closed !== false) ctx.closePath();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
       // Rapid travel path with directional arrows
       if (showCamOverlay && Array.isArray(cp.rapid) && cp.rapid.length >= 2) {
         ctx.save();
@@ -867,6 +913,21 @@
     }
     ctx.restore();
 
+    // Highlight the edge-alignment axis while the selected part is being dragged.
+    if (edgeSnapGuide) {
+      var es1 = worldToScreen(edgeSnapGuide.x1, edgeSnapGuide.y1, m);
+      var es2 = worldToScreen(edgeSnapGuide.x2, edgeSnapGuide.y2, m);
+      ctx.save();
+      ctx.strokeStyle = c.ok;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([7, 3]);
+      ctx.beginPath();
+      ctx.moveTo(es1.x, es1.y);
+      ctx.lineTo(es2.x, es2.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Active Object Snap marker (drawn in crisp screen pixels)
     if (activeSnap && state && state.layout.hasLayout) {
       var sp = worldToScreen(activeSnap.x, activeSnap.y, m);
@@ -885,6 +946,11 @@
         ctx.lineTo(sp.x - sr - 1, sp.y + sr);
         ctx.closePath();
         ctx.fill();
+        ctx.stroke();
+      } else if (activeSnap.kind === 'edge') {
+        ctx.beginPath();
+        ctx.moveTo(sp.x - sr, sp.y - 2.5); ctx.lineTo(sp.x + sr, sp.y - 2.5);
+        ctx.moveTo(sp.x - sr, sp.y + 2.5); ctx.lineTo(sp.x + sr, sp.y + 2.5);
         ctx.stroke();
       } else if (activeSnap.kind === 'center') {
         ctx.beginPath();
@@ -1411,6 +1477,125 @@
     return best;
   }
 
+  function findBestEdgeSnap(rawDx, rawDy, m) {
+    if (!snapState.master || !snapState.edge || !state || !state.options ||
+        state.options.snapToEdges === false || !state.activeEdges || state.activeEdges.length === 0) return null;
+    var sheet = activeSheetObj();
+    if (!sheet || !sheet.placements || !interaction.selBounds) return null;
+
+    var tolerance = Math.max(1.0, Math.min(20.0, 10 / Math.max(0.05, m.scale)));
+    var cam = state.options.cam || {};
+    var kerf = Math.max(0.05, Math.min(5.0, Number(cam.outerKerfMm) || 0.20));
+    var coedgeGap = Math.round(2 * kerf * 10000) / 10000;
+    var snapGap = Math.max(coedgeGap, Number(state.layout && state.layout.sheetGap) || 0);
+    var selected = new Set();
+    for (var pi = 0; pi < sheet.placements.length; pi++) {
+      if (sheet.placements[pi] && sheet.placements[pi].selected) selected.add(pi);
+    }
+    if (selected.size === 0) return null;
+
+    var movingEdges = [], fixedEdges = [];
+    var edges = state.activeEdges;
+    for (var ei = 0; ei < edges.length; ei++) {
+      var e = edges[ei];
+      if (!e || e.isG || !e.outer || e.k !== 'L' || String(e.layer || '').toUpperCase() !== 'CUT' || e.pi == null || e.pi < 0) continue;
+      var dx = e.x2 - e.x1, dy = e.y2 - e.y1;
+      var len = Math.hypot(dx, dy);
+      if (len < 6) continue;
+      if (selected.has(e.pi)) movingEdges.push({ edge: e, len: len, ux: dx / len, uy: dy / len });
+      else fixedEdges.push({ edge: e, len: len, minX: Math.min(e.x1, e.x2), maxX: Math.max(e.x1, e.x2), minY: Math.min(e.y1, e.y2), maxY: Math.max(e.y1, e.y2) });
+    }
+    if (movingEdges.length === 0 || fixedEdges.length === 0) return null;
+
+    var best = null;
+    var bestScore = tolerance + 1e-6;
+    for (var mi = 0; mi < movingEdges.length; mi++) {
+      var moving = movingEdges[mi];
+      var source = moving.edge;
+      var sx1 = source.x1 + rawDx, sy1 = source.y1 + rawDy;
+      var sx2 = source.x2 + rawDx, sy2 = source.y2 + rawDy;
+      var smMinX = Math.min(sx1, sx2), smMaxX = Math.max(sx1, sx2);
+      var smMinY = Math.min(sy1, sy2), smMaxY = Math.max(sy1, sy2);
+      var sourcePlacement = sheet.placements[source.pi];
+      var sourceCx = sourcePlacement ? (sourcePlacement.minX + sourcePlacement.maxX) * 0.5 + rawDx : (sx1 + sx2) * 0.5;
+      var sourceCy = sourcePlacement ? (sourcePlacement.minY + sourcePlacement.maxY) * 0.5 + rawDy : (sy1 + sy2) * 0.5;
+
+      for (var fi = 0; fi < fixedEdges.length; fi++) {
+        var fixed = fixedEdges[fi];
+        var target = fixed.edge;
+        var reach = tolerance + snapGap + 0.5;
+        if (fixed.maxX < smMinX - reach || fixed.minX > smMaxX + reach ||
+            fixed.maxY < smMinY - reach || fixed.minY > smMaxY + reach) continue;
+
+        var tx = (target.x2 - target.x1) / fixed.len;
+        var ty = (target.y2 - target.y1) / fixed.len;
+        // Common-edge cutting needs parallel straight contour segments, not point proximity.
+        var cross = moving.ux * ty - moving.uy * tx;
+        var angularDrift = Math.abs(cross) * Math.min(moving.len, fixed.len);
+        if (angularDrift > 0.35) continue;
+
+        var nx = -ty, ny = tx;
+        var sourceMidX = (sx1 + sx2) * 0.5;
+        var sourceMidY = (sy1 + sy2) * 0.5;
+        var distanceN = (sourceMidX - target.x1) * nx + (sourceMidY - target.y1) * ny;
+        var targetPlacement = sheet.placements[target.pi];
+        var targetCx = targetPlacement ? (targetPlacement.minX + targetPlacement.maxX) * 0.5 : (target.x1 + target.x2) * 0.5;
+        var targetCy = targetPlacement ? (targetPlacement.minY + targetPlacement.maxY) * 0.5 : (target.y1 + target.y2) * 0.5;
+        var sideProbe = (sourceCx - targetCx) * nx + (sourceCy - targetCy) * ny;
+        var side = Math.abs(sideProbe) > 0.01 ? Math.sign(sideProbe) : Math.sign(distanceN);
+        if (!side) continue;
+
+        // Keep the normal nesting clearance while aligning the geometric edges.
+        // The explicit Coedge command later reduces this to 2 × Kerf and creates the shared cut.
+        var normalCorrection = side * snapGap - distanceN;
+        var targetLength = fixed.len;
+        var q1 = (sx1 - target.x1) * tx + (sy1 - target.y1) * ty;
+        var q2 = (sx2 - target.x1) * tx + (sy2 - target.y1) * ty;
+        var sourceLo = Math.min(q1, q2), sourceHi = Math.max(q1, q2);
+        var alongGap = Math.max(0, -sourceHi, sourceLo - targetLength);
+        if (alongGap > tolerance) continue;
+        // Preserve an already-maximal overlap. Move only enough to fully contain
+        // the shorter edge inside the longer one; do not force their centres to match.
+        var sourceLength = sourceHi - sourceLo;
+        var minAlongCorrection = sourceLength >= targetLength
+          ? targetLength - sourceHi
+          : -sourceLo;
+        var maxAlongCorrection = sourceLength >= targetLength
+          ? -sourceLo
+          : targetLength - sourceHi;
+        var alongCorrection = Math.max(minAlongCorrection, Math.min(maxAlongCorrection, 0));
+        if (Math.abs(alongCorrection) > tolerance) continue;
+
+        var snapDistance = Math.hypot(normalCorrection, alongCorrection);
+        if (snapDistance > tolerance || snapDistance >= bestScore) continue;
+        var totalDx = alongCorrection * tx + normalCorrection * nx;
+        var totalDy = alongCorrection * ty + normalCorrection * ny;
+        var movedLo = sourceLo + alongCorrection;
+        var movedHi = sourceHi + alongCorrection;
+        var overlapLo = Math.max(0, movedLo), overlapHi = Math.min(targetLength, movedHi);
+        if (overlapHi - overlapLo < Math.max(4, Math.min(moving.len, fixed.len) * 0.15)) continue;
+
+        var halfGap = side * snapGap * 0.5;
+        var guide = {
+          x1: target.x1 + tx * overlapLo + nx * halfGap,
+          y1: target.y1 + ty * overlapLo + ny * halfGap,
+          x2: target.x1 + tx * overlapHi + nx * halfGap,
+          y2: target.y1 + ty * overlapHi + ny * halfGap
+        };
+        bestScore = snapDistance;
+        best = {
+          dx: totalDx,
+          dy: totalDy,
+          guide: guide,
+          x: (guide.x1 + guide.x2) * 0.5,
+          y: (guide.y1 + guide.y2) * 0.5,
+          label: I18N.t('js.snapEdge')
+        };
+      }
+    }
+    return best;
+  }
+
   function snapPoint(wx, wy, m) {
     var sp = findBestSnap(wx, wy, m);
     activeSnap = sp;
@@ -1896,6 +2081,8 @@
       }
       interaction.selBounds = isFinite(sMinX) ? { minX: sMinX, minY: sMinY, maxX: sMaxX, maxY: sMaxY } : null;
       gridSnapGuide = null;
+      edgeSnapGuide = null;
+      activeSnap = null;
       canvas.style.cursor = 'move';
       drawCanvas();
     } else {
@@ -2121,14 +2308,25 @@
       interaction.curY = sy;
       var rawDx = (sx - interaction.startX) / m.scale;
       var rawDy = -(sy - interaction.startY) / m.scale;
-      if (interaction.selBounds) {
-        var sb = interaction.selBounds;
-        var gSnap = snapBoundsToGrid(sb.minX + rawDx, sb.minY + rawDy, sb.maxX + rawDx, sb.maxY + rawDy, m, e.altKey, e.shiftKey);
-        rawDx += gSnap.dx;
-        rawDy += gSnap.dy;
-        gridSnapGuide = (gSnap.gx !== null || gSnap.gy !== null) ? { gx: gSnap.gx, gy: gSnap.gy } : null;
-      } else {
+      var edgeSnap = findBestEdgeSnap(rawDx, rawDy, m);
+      if (edgeSnap) {
+        rawDx += edgeSnap.dx;
+        rawDy += edgeSnap.dy;
+        edgeSnapGuide = edgeSnap.guide;
+        activeSnap = { x: edgeSnap.x, y: edgeSnap.y, kind: 'edge', label: edgeSnap.label };
         gridSnapGuide = null;
+      } else {
+        edgeSnapGuide = null;
+        activeSnap = null;
+        if (interaction.selBounds) {
+          var sb = interaction.selBounds;
+          var gSnap = snapBoundsToGrid(sb.minX + rawDx, sb.minY + rawDy, sb.maxX + rawDx, sb.maxY + rawDy, m, e.altKey, e.shiftKey);
+          rawDx += gSnap.dx;
+          rawDy += gSnap.dy;
+          gridSnapGuide = (gSnap.gx !== null || gSnap.gy !== null) ? { gx: gSnap.gx, gy: gSnap.gy } : null;
+        } else {
+          gridSnapGuide = null;
+        }
       }
       interaction.dxMm = rawDx;
       interaction.dyMm = rawDy;
@@ -2241,6 +2439,8 @@
 
     if (mode === 'drag') {
       gridSnapGuide = null;
+      edgeSnapGuide = null;
+      activeSnap = null;
       if (Math.abs(interaction.dxMm) > 0.02 || Math.abs(interaction.dyMm) > 0.02) {
         act('commitDrag', { dx: interaction.dxMm, dy: interaction.dyMm });
       }
@@ -3748,6 +3948,7 @@
     $('chkShowGrid').checked = o.showGrid !== false;
     $('inpGridMultiple').value = String(o.gridMultiple || 5);
     $('chkSnapToGrid').checked = o.snapToGrid !== false;
+    if ($('chkSnapToEdges')) $('chkSnapToEdges').checked = o.snapToEdges !== false;
     if ($('selSetLaserPower')) $('selSetLaserPower').value = String(o.laserPowerKw != null ? o.laserPowerKw : 3);
     if ($('selSetAssistGas')) $('selSetAssistGas').value = String(o.assistGas != null ? o.assistGas : 0);
     if ($('inpSetDynamicsFactor')) $('inpSetDynamicsFactor').value = String(o.dynamicsFactor != null ? o.dynamicsFactor : 1.2);
@@ -3923,6 +4124,7 @@
   // ── Host Events ─────────────────────────────────────────────────
   Caramel.on('state', function (m) {
     state = m;
+    syncSnapUi();
     if (window.I18N && m && m.options && m.options.resolvedLang) {
       I18N.setLang(m.options.resolvedLang);
     }
@@ -4824,6 +5026,7 @@
       showGrid: !!$('chkShowGrid').checked,
       gridMultiple: Math.max(1, Math.min(50, parseInt($('inpGridMultiple').value, 10) || 5)),
       snapToGrid: !!$('chkSnapToGrid').checked,
+      snapToEdges: $('chkSnapToEdges') ? !!$('chkSnapToEdges').checked : true,
       autoGapMarginByThickness: $('chkAutoGapMargin') ? !!$('chkAutoGapMargin').checked : true,
       laserPowerKw: $('selSetLaserPower') ? (parseFloat($('selSetLaserPower').value) || 3) : 3,
       assistGas: $('selSetAssistGas') ? (parseInt($('selSetAssistGas').value, 10) || 0) : 0,
@@ -5199,7 +5402,9 @@
     $('btnSnapMaster').classList.toggle('is-on', snapState.master);
     $('snapToggleBar').classList.toggle('is-muted', !snapState.master);
     document.querySelectorAll('[data-snap]').forEach(function (b) {
-      b.classList.toggle('is-on', !!snapState[b.dataset.snap]);
+      var enabled = !!snapState[b.dataset.snap];
+      if (b.dataset.snap === 'edge' && state && state.options && state.options.snapToEdges === false) enabled = false;
+      b.classList.toggle('is-on', enabled);
     });
   }
   function updateGridStepHint() {

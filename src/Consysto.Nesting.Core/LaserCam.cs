@@ -28,10 +28,12 @@ public sealed record ContourTypeOverride(int ContourIndex, bool IsOuter);
 public enum CoedgeRole
 {
     None = 0,
-    /// <summary>Full kerf-offset loop of the first part in a coedge group (cut with lead-in).</summary>
+    /// <summary>Closed unified external perimeter of the complete coedge group (cut with lead-in).</summary>
     Primary = 1,
-    /// <summary>Open remainder of a neighbour's kerf-offset loop without the already-cut shared edges.</summary>
-    Partial = 2
+    /// <summary>Open external perimeter fragment used when a group boundary cannot be safely stitched closed.</summary>
+    Partial = 2,
+    /// <summary>Internal shared edge separating the members; emitted after external boundaries.</summary>
+    Separation = 3
 }
 
 public sealed record PlacementCamSettings(
@@ -432,7 +434,7 @@ public static class LaserCamEngine
         ref double curY)
     {
         var inner = new List<PreparedCamContour>();
-        var outers = new List<(NestingPlacement Pl, PreparedCamContour? Outer)>();
+        var outers = new List<(int PlacementIndex, NestingPlacement Pl, PreparedCamContour? Outer)>();
         foreach (int pi in members)
         {
             var pl = pls[pi];
@@ -447,58 +449,103 @@ public static class LaserCamEngine
             var prepared = PrepareElementSetContours(elems, opts, pl.Cam, Math.Max(pb.Width, pb.Height), ref curX, ref curY, placementIndex: pi);
             var outerList = prepared.Where(c => c.Layer == "CUT" && c.IsClosed && c.IsOuter).ToList();
             inner.AddRange(prepared.Where(c => !outerList.Contains(c)));
-            if (outerList.Count == 1 && !outerList[0].IsCircle) outers.Add((pl, outerList[0]));
+            if (outerList.Count == 1 && !outerList[0].IsCircle) outers.Add((pi, pl, outerList[0]));
             else { inner.AddRange(outerList); }
         }
 
         var result = new List<PreparedCamContour>(inner);
-        var cutRings = new List<IReadOnlyList<(double X, double Y, double Bulge)>>();
-        bool leadOn = opts.EnableLead;
-        foreach (var (pl, outer) in outers)
-        {
-            double k = Math.Max(0, (pl.Cam?.CoedgeGapMm ?? 0) * 0.5);
-            var cw = EnsureClockwise(outer!.PolyPoints);
-            var ring = CoedgeCam.OffsetClosedCw(cw, k);
-            if (ring == null || ring.Count < 3) { result.Add(outer); continue; }
+        var preparedRings = outers
+            .Select(x => (x.PlacementIndex, x.Pl, Outer: x.Outer!, Ring: CoedgeCam.OffsetClosedCw(EnsureClockwise(x.Outer!.PolyPoints), Math.Max(0, (x.Pl.Cam?.CoedgeGapMm ?? 0) * 0.5))))
+            .Where(x => x.Ring is { Count: >= 3 })
+            .Select(x => (x.PlacementIndex, x.Pl, x.Outer, Ring: x.Ring!))
+            .ToList();
+        if (preparedRings.Count == 0) return result;
 
-            var chains = cutRings.Count == 0 ? null : CoedgeCam.SubtractSharedEdges(ring, cutRings);
+        var snappedRings = CoedgeCam.SnapSharedEdges(
+            preparedRings.Select(x => (IReadOnlyList<(double X, double Y, double Bulge)>)x.Ring).ToList());
+        for (int i = 0; i < preparedRings.Count; i++)
+            preparedRings[i] = (preparedRings[i].PlacementIndex, preparedRings[i].Pl, preparedRings[i].Outer, snappedRings[i]);
+
+        var ringViews = preparedRings
+            .Select(x => (IReadOnlyList<(double X, double Y, double Bulge)>)x.Ring)
+            .ToList();
+        var externalClosed = new List<(int PlacementIndex, List<(double X, double Y, double Bulge)> Ring)>();
+        var externalChains = new List<List<(double X, double Y, double Bulge)>>();
+
+        // Remove every shared segment from every member first. The remaining chains form
+        // the outside perimeter of the combined group, rather than cutting one full part
+        // (and its shared edge) before moving on to its neighbour.
+        for (int i = 0; i < preparedRings.Count; i++)
+        {
+            var others = ringViews.Where((_, j) => j != i).ToList();
+            var chains = CoedgeCam.SubtractSharedEdges(preparedRings[i].Ring, others);
             if (chains == null)
             {
-                // Full loop (first member, or a member not touching the others): CCW like CypCut, baked kerf, line lead-in.
-                var (segIdx, segT, ex, ey, nx, ny, tx, ty) = PickBestPolylineLeadPoint(ring, true, curX, curY);
-                ContourLeadSpec? lead = null;
-                int n = ring.Count;
-                double ccwPos = (n - 1 - segIdx) + (1 - segT);
-                if (leadOn)
-                {
-                    double angRad = Math.Clamp(opts.LeadInAngleDeg, 10, 90) * Math.PI / 180.0;
-                    double len = Math.Max(0.2, opts.LeadInLengthMm);
-                    double dirX = nx * Math.Sin(angRad) + tx * Math.Cos(angRad);
-                    double dirY = ny * Math.Sin(angRad) + ty * Math.Cos(angRad);
-                    lead = new ContourLeadSpec(CamLeadStyle.Line, ccwPos, angRad, len, Math.Max(0, opts.LeadArcRadiusMm),
-                        0, 0, Math.PI * 0.5, ex + dirX * len, ey + dirY * len, ex, ey);
-                }
-                result.Add(new PreparedCamContour("CUT", true, true, false, 0, 0, 0,
-                    CoedgeCam.ReverseClosed(ring), false, 0, lead, Array.Empty<ContourMicrojointSpec>())
-                { Coedge = CoedgeRole.Primary });
-                curX = ex; curY = ey;
+                externalClosed.Add((preparedRings[i].PlacementIndex, preparedRings[i].Ring.ToList()));
+                continue;
             }
-            else
-            {
-                foreach (var ch in chains)
-                {
-                    var ccw = CoedgeCam.ReverseOpen(ch);
-                    result.Add(new PreparedCamContour("CUT", false, true, false, 0, 0, 0,
-                        ccw, false, 0, null, Array.Empty<ContourMicrojointSpec>())
-                    { Coedge = CoedgeRole.Partial });
-                    curX = ccw[^1].X; curY = ccw[^1].Y;
-                }
-            }
-            cutRings.Add(ring);
+            externalChains.AddRange(chains.Where(c => c.Count >= 2));
         }
+
+        var sharedEdges = CoedgeCam.CollectSharedEdges(ringViews);
+        var assembledLoops = externalChains.Count > 0
+            ? CoedgeCam.AssembleClosedBoundaryLoops(externalChains)
+            : new List<List<(double X, double Y, double Bulge)>>();
+
+        bool leadOn = opts.EnableLead;
+        int leadPlacement = preparedRings[0].PlacementIndex;
+        var outsideLoops = new List<(int PlacementIndex, List<(double X, double Y, double Bulge)> Ring)>();
+        outsideLoops.AddRange(externalClosed);
+        if (assembledLoops != null)
+        {
+            outsideLoops.AddRange(assembledLoops.Select(r => (leadPlacement, r)));
+        }
+        else
+        {
+            // Defensive fallback for unusual multi-branch groups: still cut every outside
+            // fragment before any shared edge, never put a separation line into a full loop.
+            foreach (var chain in externalChains)
+                if (chain.Count >= 2)
+                    result.Add(new PreparedCamContour("CUT", false, true, false, 0, 0, 0,
+                        CoedgeCam.ReverseOpen(chain), false, 0, null, Array.Empty<ContourMicrojointSpec>())
+                    { Coedge = CoedgeRole.Partial, PlacementIndex = leadPlacement });
+        }
+
+        foreach (var (placementIndex, ring) in outsideLoops)
+        {
+            var cwRing = EnsureClockwise(ring);
+            var (segIdx, segT, ex, ey, nx, ny, tx, ty) = PickBestPolylineLeadPoint(cwRing, true, curX, curY);
+            ContourLeadSpec? lead = null;
+            int n = cwRing.Count;
+            double ccwPos = (n - 1 - segIdx) + (1 - segT);
+            if (leadOn)
+            {
+                double angRad = Math.Clamp(opts.LeadInAngleDeg, 10, 90) * Math.PI / 180.0;
+                double len = Math.Max(0.2, opts.LeadInLengthMm);
+                double dirX = nx * Math.Sin(angRad) + tx * Math.Cos(angRad);
+                double dirY = ny * Math.Sin(angRad) + ty * Math.Cos(angRad);
+                lead = new ContourLeadSpec(CamLeadStyle.Line, ccwPos, angRad, len, Math.Max(0, opts.LeadArcRadiusMm),
+                    0, 0, Math.PI * 0.5, ex + dirX * len, ey + dirY * len, ex, ey);
+            }
+            result.Add(new PreparedCamContour("CUT", true, true, false, 0, 0, 0,
+                CoedgeCam.ReverseClosed(cwRing), false, 0, lead, Array.Empty<ContourMicrojointSpec>())
+            { Coedge = CoedgeRole.Primary, PlacementIndex = placementIndex });
+            curX = ex; curY = ey;
+        }
+
+        // Internal common edges are the final cutting operation for the group.
+        // Each coincident segment is emitted once, after the complete outside perimeter.
+        foreach (var seam in sharedEdges)
+        {
+            if (seam.Count < 2) continue;
+            result.Add(new PreparedCamContour("CUT", false, true, false, 0, 0, 0,
+                seam, false, 0, null, Array.Empty<ContourMicrojointSpec>())
+            { Coedge = CoedgeRole.Separation, PlacementIndex = leadPlacement });
+            curX = seam[^1].X; curY = seam[^1].Y;
+        }
+
         return result;
     }
-
     public static IReadOnlyList<PreparedCamContour> PrepareElementSetContours(
         IReadOnlyList<DxfElement> elements,
         LaserCamOptions globalOpts,
@@ -929,7 +976,8 @@ public static class LaserCamEngine
         IReadOnlyList<(double X, double Y, double Bulge)> cwPts,
         bool isOuter,
         double refX,
-        double refY)
+        double refY,
+        IReadOnlyList<IReadOnlyList<(double X, double Y, double Bulge)>>? excludedRings = null)
     {
         int n = cwPts.Count;
         int bestIdx = 0;
@@ -941,6 +989,7 @@ public static class LaserCamEngine
             var b = cwPts[(i + 1) % n];
             double len = Dist(a.X, a.Y, b.X, b.Y);
             if (len < 0.5) continue;
+            if (excludedRings != null && excludedRings.Any(r => IsSharedStraightSegment(a, b, r))) continue;
             var (mx, my) = EvalSegmentPoint(a, b, 0.5);
             double straightBonus = Math.Abs(a.Bulge) < 1e-4 ? 1.35 : 0.75;
             double travelPenalty = Dist(mx, my, refX, refY) * 0.04;
@@ -959,6 +1008,32 @@ public static class LaserCamEngine
         double scrapNx = isOuter ? -ty : ty;
         double scrapNy = isOuter ? tx : -tx;
         return (bestIdx, 0.5, ex, ey, scrapNx, scrapNy, tx, ty);
+    }
+
+
+    private static bool IsSharedStraightSegment(
+        (double X, double Y, double Bulge) a,
+        (double X, double Y, double Bulge) b,
+        IReadOnlyList<(double X, double Y, double Bulge)> other)
+    {
+        if (Math.Abs(a.Bulge) > 1e-9 || other.Count < 2) return false;
+        double dx = b.X - a.X, dy = b.Y - a.Y;
+        double len = Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1e-6) return false;
+        double ux = dx / len, uy = dy / len;
+        for (int j = 0; j < other.Count; j++)
+        {
+            var c = other[j]; var d = other[(j + 1) % other.Count];
+            if (Math.Abs(c.Bulge) > 1e-9) continue;
+            double d1 = Math.Abs((c.X - a.X) * uy - (c.Y - a.Y) * ux);
+            double d2 = Math.Abs((d.X - a.X) * uy - (d.Y - a.Y) * ux);
+            if (d1 > CoedgeCam.SharedTolMm || d2 > CoedgeCam.SharedTolMm) continue;
+            double t1 = ((c.X - a.X) * ux + (c.Y - a.Y) * uy) / len;
+            double t2 = ((d.X - a.X) * ux + (d.Y - a.Y) * uy) / len;
+            double overlap = Math.Min(1, Math.Max(t1, t2)) - Math.Max(0, Math.Min(t1, t2));
+            if (overlap * len > 0.05) return true;
+        }
+        return false;
     }
 
     public static List<(double X, double Y, double Bulge)> EnsureClockwise(IReadOnlyList<(double X, double Y, double Bulge)> pts)

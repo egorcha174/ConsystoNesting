@@ -444,7 +444,7 @@
               </button>
               <button type="button" class="cn-rb-lg" id="ribBtnToggleKerf" aria-label="Компенсация реза" data-tip-title="Компенсация реза (Kerf)" data-tip-desc="Включить или выключить экспорт компенсации ширины луча (наружу для деталей, внутрь для отверстий)." data-i18n-aria="rib.kerfAria" data-i18n-tip="tip.kerf">
                 <svg viewBox="0 0 32 32"><rect x="9" y="9" width="14" height="14" rx="1.5" fill="var(--cu-accent-soft)" stroke="var(--cu-accent-ink)" stroke-width="1.8"/><rect x="5" y="5" width="22" height="22" rx="2.5" fill="none" stroke="#D98A2B" stroke-dasharray="3 2" stroke-width="1.6"/></svg>
-                <span>Kerf</span>
+                <span data-i18n="rib.kerfLabel">Компенсации</span>
               </button>
               <div class="cn-rb-stack">
                 <button type="button" class="cn-rb-sm" id="ribBtnToggleMj" aria-label="Микроперемычки" data-tip-title="Авто-микроперемычки" data-tip-desc="Включить или выключить автоматические микроперемычки на контурах резки." data-i18n-aria="rib.autoMjAria" data-i18n-tip="tip.autoMj">
@@ -829,6 +829,7 @@
               <button type="button" class="cn-snap-btn is-on" id="btnSnapMaster" data-tip-title="Объектная привязка (OSnap)" data-tip-desc="Включить или выключить привязки к характерным точкам геометрии." data-tip-key="F3" data-i18n="stage.snapMasterChip" data-i18n-tip="tip.snapMaster">Привязка</button>
               <button type="button" class="cn-snap-btn cn-snap-caret" id="btnOsnapMenu" title="Настроить объектные привязки" data-i18n-title="stage.osnapMenuTip">▾</button>
               <div class="cn-osnap-popover" id="osnapPopover" hidden>
+                <button type="button" class="cn-snap-chip is-on" data-snap="edge" data-tip-title="Кромка к кромке" data-tip-desc="При перетаскивании совмещает параллельные участки CUT-контуров с рабочим зазором раскладки. После привязки используйте «Общий рез» для перехода на 2 × Kerf." data-i18n="stage.snapEdgeChip" data-i18n-tip="tip.snapEdge">⇔ Кромка</button>
                 <button type="button" class="cn-snap-chip is-on" data-snap="endpoint" data-tip-title="Конец (Endpoint)" data-tip-desc="Привязка к концам отрезков, дуг и углам прямоугольников." data-i18n="stage.snapEndChip" data-i18n-tip="tip.snapEnd">□ Конец</button>
                 <button type="button" class="cn-snap-chip is-on" data-snap="midpoint" data-tip-title="Середина (Midpoint)" data-tip-desc="Привязка к серединам отрезков и сторон." data-i18n="stage.snapMidChip" data-i18n-tip="tip.snapMid">△ Серед.</button>
                 <button type="button" class="cn-snap-chip is-on" data-snap="center" data-tip-title="Центр (Center)" data-tip-desc="Привязка к центрам окружностей, дуг и прямоугольников." data-i18n="stage.snapCenterChip" data-i18n-tip="tip.snapCenter">○ Центр</button>
@@ -1002,6 +1003,7 @@
             </div>
             <div class="cu-note" id="gridStepHint" data-i18n="set.gridHintInit">Шаг сетки: 5 × 8 мм = 40 мм</div>
             <label class="cu-switch"><input type="checkbox" id="chkSnapToGrid"><span class="cu-switch-t"></span><span data-i18n="set.snapToGrid">Привязка краёв деталей к линиям и узлам сетки</span></label>
+            <label class="cu-switch"><input type="checkbox" id="chkSnapToEdges"><span class="cu-switch-t"></span><span data-i18n="set.snapToEdges">Привязка параллельных контуров при перемещении; общий рез затем уменьшает зазор до 2 × Kerf</span></label>
           </div>
 
           <div class="cu-sec">

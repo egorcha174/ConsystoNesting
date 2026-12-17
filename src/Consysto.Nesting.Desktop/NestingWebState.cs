@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -420,6 +420,8 @@ internal sealed class NestingWebState
             allSheetsValid;
 
         bool collectEdges = !busy && shownLayout != null && safeActiveSheet >= 0 && safeActiveSheet < shownLayout.Sheets.Count;
+        var outerCutEdgeKeys = new HashSet<(int PlacementIndex, long X1, long Y1, long X2, long Y2)>();
+        var camPreviewDto = BuildActiveCamPreview(shownLayout, safeActiveSheet, uiSettings, outerCutEdgeKeys);
         int rawActiveElems = collectEdges
             ? shownLayout!.Sheets[safeActiveSheet].Placements.Sum(p => p.Part.Geometry.Elements.Count)
             : 0;
@@ -437,6 +439,8 @@ internal sealed class NestingWebState
                     si = e.Target.SubIndex,
                     k = e.Kind == ElementKind.Line ? "L" : (e.Kind == ElementKind.Circle ? "C" : "A"),
                     layer = e.Layer,
+                    outer = e.Kind == ElementKind.Line && e.Layer == "CUT" && e.Target.PlacementIndex >= 0 &&
+                        outerCutEdgeKeys.Contains(MakeOuterCutEdgeKey(e.Target.PlacementIndex, e.X1, e.Y1, e.X2, e.Y2)),
                     x1 = Math.Round(e.X1, 4),
                     y1 = Math.Round(e.Y1, 4),
                     x2 = Math.Round(e.X2, 4),
@@ -622,6 +626,7 @@ internal sealed class NestingWebState
                 showGrid = uiSettings.ShowGrid,
                 gridMultiple = uiSettings.GridMultiple,
                 snapToGrid = uiSettings.SnapToGrid,
+                snapToEdges = uiSettings.SnapToEdges,
                 laserPowerKw = uiSettings.LaserPowerKw,
                 assistGas = (int)uiSettings.LaserAssistGas,
                 dynamicsFactor = uiSettings.CuttingDynamicsFactor,
@@ -682,7 +687,7 @@ internal sealed class NestingWebState
             },
             sheets = sheetsDto,
             activeEdges = activeEdgesDto,
-            camPreview = BuildActiveCamPreview(shownLayout, safeActiveSheet, uiSettings),
+            camPreview = camPreviewDto,
             clearVariants = clearVariantsFlag,
             variants = deltaVariants.ToArray(),
             proposal = proposalDto,
@@ -729,7 +734,22 @@ internal sealed class NestingWebState
         };
     }
 
-    private static object? BuildActiveCamPreview(NestingResult? shownLayout, int safeActiveSheet, UiSettings uiSettings)
+    private static (int PlacementIndex, long X1, long Y1, long X2, long Y2) MakeOuterCutEdgeKey(
+        int placementIndex, double x1, double y1, double x2, double y2)
+    {
+        long ax = (long)Math.Round(x1 * 10000), ay = (long)Math.Round(y1 * 10000);
+        long bx = (long)Math.Round(x2 * 10000), by = (long)Math.Round(y2 * 10000);
+        if (ax > bx || (ax == bx && ay > by))
+        {
+            (ax, bx) = (bx, ax);
+            (ay, by) = (by, ay);
+        }
+        return (placementIndex, ax, ay, bx, by);
+    }
+
+    private static object? BuildActiveCamPreview(
+        NestingResult? shownLayout, int safeActiveSheet, UiSettings uiSettings,
+        HashSet<(int PlacementIndex, long X1, long Y1, long X2, long Y2)>? outerCutEdgeKeys = null)
     {
         if (shownLayout == null || safeActiveSheet < 0 || safeActiveSheet >= shownLayout.Sheets.Count)
             return null;
@@ -746,9 +766,15 @@ internal sealed class NestingWebState
             var leads = new List<object>();
             var microjoints = new List<object>();
             var paths = new List<object>();
+            var kerfPaths = new List<object>();
+            var coedgePlacementIndices = new HashSet<int>();
 
             foreach (var blk in blocks)
             {
+                if (blk.Contours.Any(c => c.Layer == "CUT" && c.Coedge != CoedgeRole.None))
+                {
+                    foreach (int pi in blk.PlacementIndices) coedgePlacementIndices.Add(pi);
+                }
                 rapid.Add(new { x = Math.Round(blk.EntryX, 2), y = Math.Round(blk.EntryY, 2) });
                 foreach (var c in blk.Contours)
                 {
@@ -780,7 +806,7 @@ internal sealed class NestingWebState
                     }
                 }
             }
-            return new { rapid, leads, microjoints, paths };
+            return new { rapid, leads, microjoints, paths, kerfPaths, coedgePlacementIndices = coedgePlacementIndices.OrderBy(i => i).ToArray() };
 
             void AppendContourPreview(PreparedCamContour c, string blockLabel)
             {
@@ -799,6 +825,21 @@ internal sealed class NestingWebState
                     };
                     leads.Add(leadObj);
                 }
+                if (c.Layer == "CUT" && c.Coedge != CoedgeRole.None && c.PlacementIndex >= 0)
+                    coedgePlacementIndices.Add(c.PlacementIndex);
+                if (outerCutEdgeKeys != null && c.Layer == "CUT" && c.IsClosed && c.IsOuter &&
+                    c.Coedge == CoedgeRole.None && !c.IsCircle && c.PlacementIndex >= 0)
+                {
+                    var outerPoints = c.PolyPoints;
+                    for (int oi = 0; oi < outerPoints.Count; oi++)
+                    {
+                        var a = outerPoints[oi];
+                        var b = outerPoints[(oi + 1) % outerPoints.Count];
+                        if (Math.Abs(a.Bulge) < 1e-9 &&
+                            (Math.Abs(a.X - b.X) > 1e-6 || Math.Abs(a.Y - b.Y) > 1e-6))
+                            outerCutEdgeKeys.Add(MakeOuterCutEdgeKey(c.PlacementIndex, a.X, a.Y, b.X, b.Y));
+                    }
+                }
                 foreach (var mj in c.Microjoints)
                 {
                     microjoints.Add(new
@@ -808,6 +849,35 @@ internal sealed class NestingWebState
                         size = Math.Round(mj.SizeMm, 2)
                     });
                 }
+                if (c.Layer == "CUT" && c.IsClosed && c.EnableKerf && c.KerfOffsetMm > 1e-6)
+                {
+                    PreparedCamContour compensated;
+                    if (c.IsCircle)
+                    {
+                        double radius = c.CircleRadius + (c.IsOuter ? c.KerfOffsetMm : -c.KerfOffsetMm);
+                        compensated = c with { CircleRadius = radius, Lead = null, Microjoints = Array.Empty<ContourMicrojointSpec>() };
+                    }
+                    else
+                    {
+                        var cw = LaserCamEngine.EnsureClockwise(c.PolyPoints);
+                        double signedOffset = c.IsOuter ? c.KerfOffsetMm : -c.KerfOffsetMm;
+                        var offset = CoedgeCam.OffsetClosedCw(cw, signedOffset);
+                        if (offset == null || offset.Count < 3) offset = cw;
+                        compensated = c with { PolyPoints = offset, Lead = null, Microjoints = Array.Empty<ContourMicrojointSpec>() };
+                    }
+                    var compensatedPoints = LaserCamEngine.SampleContourPath(compensated);
+                    if (compensatedPoints.Count >= 2)
+                    {
+                        var kerfFlat = new List<double>(compensatedPoints.Count * 2);
+                        foreach (var pt in compensatedPoints)
+                        {
+                            kerfFlat.Add(Math.Round(pt.X, 2));
+                            kerfFlat.Add(Math.Round(pt.Y, 2));
+                        }
+                        kerfPaths.Add(new { outer = c.IsOuter, closed = true, coedge = false, pts = kerfFlat });
+                    }
+                }
+
                 var sampled = LaserCamEngine.SampleContourPath(c);
                 if (sampled.Count >= 2)
                 {

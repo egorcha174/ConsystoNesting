@@ -199,6 +199,7 @@
     'rib.leadAria': 'Lead-in / Lead-out',
     'tip.lead': { title: 'Lead-in / Lead-out', desc: 'Toggle automatic lead-in lines outside part contours and inside holes.' },
     'rib.kerfAria': 'Kerf compensation',
+    'rib.kerfLabel': 'Compensation',
     'tip.kerf': { title: 'Kerf compensation', desc: 'Toggle export of beam-width compensation (outward for contours, inward for holes).' },
     'rib.autoMjAria': 'Microjoints',
     'tip.autoMj': { title: 'Auto microjoints', desc: 'Toggle automatic microjoints (MicroConnect) on cutting contours.' },
@@ -376,6 +377,8 @@
     'tip.snapGrid': { title: 'Snap edges to grid', desc: 'Snap dragged part edges and corners to grid lines and intersections (hold Alt to bypass).' },
     'stage.snapMasterChip': 'OSnap',
     'tip.snapMaster': { title: 'Object Snap (OSnap)', desc: 'Toggle snapping to geometric key points.', key: 'F3' },
+    'stage.snapEdgeChip': '⇔ Edge',
+    'tip.snapEdge': { title: 'Edge to edge', desc: 'While dragging, align parallel CUT contour edges using the normal layout clearance. Then use Common Edge to reduce the gap to 2 × Kerf.' },
     'stage.snapEndChip': '□ End',
     'tip.snapEnd': { title: 'Endpoint', desc: 'Snap to endpoints of segments, arcs, and rectangle corners.' },
     'stage.snapMidChip': '△ Mid',
@@ -419,6 +422,7 @@
     'set.gridMultiple': 'Multiple of part gap',
     'set.gridHintInit': 'Grid step: 5 × 8 mm = 40 mm',
     'set.snapToGrid': 'Snap part edges to grid lines and nodes',
+    'set.snapToEdges': 'Snap parallel contours while moving; Common Edge then reduces the clearance to 2 × Kerf',
     'set.secRemnants': 'Usable Remnants',
     'set.showRemnants': 'Show usable remnants on sheet and include in exports',
     'set.cutRemnants': 'Export usable remnants to .lxds & .dxf (cut + engrave)',
@@ -613,6 +617,8 @@
     'js.snapMid': 'Mid',
     'js.snapCenter': 'Center',
     'js.snapInter': 'Intersect',
+    'js.snapEdge': 'Edge ↔ edge',
+    'js.snapEdge': 'Кромка ↔ кромка',
     'js.snapCenterDiam': 'Center · Ø {d}',
     'js.snapDiamUnit': 'Ø {d} mm',
     'js.snapOnSeg': 'Nearest',
@@ -945,6 +951,11 @@
   };
 
   var RU = {
+    'stage.snapEdgeChip': '⇔ Кромка',
+    'tip.snapEdge': { title: 'Кромка к кромке', desc: 'При перетаскивании совмещает параллельные участки CUT-контуров с рабочим зазором раскладки. Затем команда «Общий рез» уменьшает зазор до 2 × Kerf.' },
+    'set.snapToEdges': 'Привязка параллельных контуров при перемещении; команда «Общий рез» затем уменьшает зазор до 2 × Kerf',
+    'js.snapEdge': 'Кромка ↔ кромка',
+
     'rib.tabOutput': 'Смета и отчёты',
     'left.material': 'Материал',
     'left.materialTip': 'Материал по умолчанию, если он не определился из имени файла',

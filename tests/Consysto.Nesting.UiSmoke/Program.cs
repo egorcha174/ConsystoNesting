@@ -91,7 +91,58 @@ form.Shown+=(_,_)=>form.BeginInvoke(new Action(async()=>
         var layout=session.Layout;
         if(layout==null || layout.TotalCount!=1 || layout.Sheets.Count!=1)
             throw new Exception("Imported part not placed by UI Calculate workflow");
-        var partsGrid=(DataGridView)type.GetField("partsGrid",
+
+        // Verify the live CAM preview exposes both outward outer-contour and inward hole compensation paths.
+        var uiSettingsType=desktop.GetType("Consysto.Nesting.Desktop.UiSettings",true)!;
+        var previewSettings=Activator.CreateInstance(uiSettingsType,nonPublic:true)!;
+        uiSettingsType.GetProperty("CamEnableKerf")!.SetValue(previewSettings,true);
+        uiSettingsType.GetProperty("CamOuterKerfMm")!.SetValue(previewSettings,0.20);
+        uiSettingsType.GetProperty("CamInnerKerfMm")!.SetValue(previewSettings,0.15);
+        uiSettingsType.GetProperty("ShowRemnants")!.SetValue(previewSettings,false);
+        var webStateTypeForPreview=desktop.GetType("Consysto.Nesting.Desktop.NestingWebState",true)!;
+        var buildPreview=webStateTypeForPreview.GetMethod("BuildActiveCamPreview",BindingFlags.NonPublic|BindingFlags.Static)!;
+        var outerPreviewEdges=new HashSet<(int PlacementIndex,long X1,long Y1,long X2,long Y2)>();
+        var previewData=buildPreview.Invoke(null,new object?[]{layout,0,previewSettings,outerPreviewEdges})!;
+        if(outerPreviewEdges.Count<4)
+            throw new Exception($"CAM preview must classify the outer CUT boundary lines for edge snapping (count={outerPreviewEdges.Count})");
+        Console.WriteLine($"PASS: CAM preview classifies {outerPreviewEdges.Count} external CUT edges for magnetic snapping");
+        var kerfPaths=(IEnumerable)previewData.GetType().GetProperty("kerfPaths")!.GetValue(previewData)!;
+        var kerfEntries=kerfPaths.Cast<object>().ToArray();
+        bool hasOuterKerf=kerfEntries.Any(k=>(bool)k.GetType().GetProperty("outer")!.GetValue(k)!);
+        bool hasInnerKerf=kerfEntries.Any(k=>!(bool)k.GetType().GetProperty("outer")!.GetValue(k)!);
+        if(kerfEntries.Length<2||!hasOuterKerf||!hasInnerKerf)
+            throw new Exception($"CAM preview should contain outer and inner compensated paths; got {kerfEntries.Length}, outer={hasOuterKerf}, inner={hasInnerKerf}");
+        Console.WriteLine("PASS: CAM preview builds visible outer and inner kerf-compensated contours");
+        var coedgePart=SheetGraphicGeometry.BuildParametricRectanglePart("coedge-preview",400,200,0,2);
+        var coedgeGroup=Guid.NewGuid();
+        var coedgeLayout=new NestingResult{Options=new NestingOptions(2000,1000,8,10)};
+        var coedgeSheet=new NestingSheet{Index=0};
+        coedgeSheet.Placements.Add(new NestingPlacement(coedgePart,1,50,50,0){GroupId=coedgeGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        coedgeSheet.Placements.Add(new NestingPlacement(coedgePart,2,50,250.40,0){GroupId=coedgeGroup,Cam=new PlacementCamSettings(CoedgeGapMm:0.40)});
+        coedgeLayout.Sheets.Add(coedgeSheet);
+        var coedgePreview=buildPreview.Invoke(null,new object?[]{coedgeLayout,0,previewSettings,new HashSet<(int PlacementIndex,long X1,long Y1,long X2,long Y2)>()})!;
+        var coedgePaths=((IEnumerable)coedgePreview.GetType().GetProperty("paths")!.GetValue(coedgePreview)!).Cast<object>()
+            .Where(p=>(string)p.GetType().GetProperty("kind")!.GetValue(p)! == "coedge").ToArray();
+        bool hasCoedgePrimary=coedgePaths.Any(p=>(bool)p.GetType().GetProperty("closed")!.GetValue(p)!);
+        bool hasCoedgeSeparation=coedgePaths.Any(p=>!(bool)p.GetType().GetProperty("closed")!.GetValue(p)!);
+        if(!hasCoedgePrimary||!hasCoedgeSeparation || coedgePaths.Length!=2)
+            throw new Exception($"CAM preview must expose one merged closed outside contour and one open final separation path (count={coedgePaths.Length})");
+        var coedgeMemberIndices=((IEnumerable)coedgePreview.GetType().GetProperty("coedgePlacementIndices")!.GetValue(coedgePreview)!).Cast<int>().OrderBy(x=>x).ToArray();
+        if(!coedgeMemberIndices.SequenceEqual(new[]{0,1}))
+            throw new Exception("CAM preview must identify every placement whose raw outline is replaced by the merged coedge toolpath");
+        bool HasSharedBoundary(object path)
+        {
+            var pts=((IEnumerable)path.GetType().GetProperty("pts")!.GetValue(path)!).Cast<double>().ToArray();
+            for(int i=0;i+3<pts.Length;i+=2)
+                if(Math.Abs(pts[i+1]-250.20)<0.03 && Math.Abs(pts[i+3]-250.20)<0.03 &&
+                   Math.Min(pts[i],pts[i+2])<55 && Math.Max(pts[i],pts[i+2])>445) return true;
+            return false;
+        }
+        bool firstClosed=(bool)coedgePaths[0].GetType().GetProperty("closed")!.GetValue(coedgePaths[0])!;
+        bool lastClosed=(bool)coedgePaths[^1].GetType().GetProperty("closed")!.GetValue(coedgePaths[^1])!;
+        if(!firstClosed || lastClosed || HasSharedBoundary(coedgePaths[0]) || !HasSharedBoundary(coedgePaths[^1]))
+            throw new Exception("CAM preview must cut the merged outside contour first and the common separation edge last");
+        Console.WriteLine("PASS: CAM preview orders the merged perimeter before the single final shared-edge cut and suppresses both raw outlines");        var partsGrid=(DataGridView)type.GetField("partsGrid",
             BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(form)!;
         partsGrid.Rows[0].Selected=true;
         partsGrid.Rows[0].Cells[3].Value=true;
