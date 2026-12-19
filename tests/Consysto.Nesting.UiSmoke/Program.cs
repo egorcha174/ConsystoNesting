@@ -1162,6 +1162,20 @@ if(!selectedSource.AllowAutoMirror||layout.TotalCount!=1||
             if (string.IsNullOrWhiteSpace(simOverlayReOnDiag) || !simOverlayReOnDiag.Contains("badgeDrawn\\\":true", StringComparison.Ordinal) || !simOverlayReOnDiag.Contains("overlayBtnOn\\\":true", StringComparison.Ordinal) || !simOverlayReOnDiag.Contains("simBarOpen\\\":true", StringComparison.Ordinal))
                 throw new Exception("CAM trajectory did not reappear after toggling overlay ON during active simulation: " + simOverlayReOnDiag);
 
+            // Rotating the sheet while simulation is active must stop the animation before geometry changes.
+            var rotateDuringSimDiag = await EvalWeb(@"(() => {
+                const rotate = document.getElementById('ribBtnSwapXY');
+                if (!rotate) return 'missing-rotate-button';
+                rotate.click();
+                const stopped = document.getElementById('simBar').hidden &&
+                    !document.getElementById('ribBtnSimulate').classList.contains('is-on');
+                rotate.click(); // restore original sheet orientation for the remaining UI tests
+                return JSON.stringify({ stopped, errs: window.__jsErrors });
+            })()");
+            await Task.Delay(150);
+            if (string.IsNullOrWhiteSpace(rotateDuringSimDiag) || !rotateDuringSimDiag.Contains("stopped\\\":true", StringComparison.Ordinal) || !rotateDuringSimDiag.Contains("errs\\\":[]", StringComparison.Ordinal))
+                throw new Exception("Rotating a sheet did not stop the active cutting simulation cleanly: " + rotateDuringSimDiag);
+
             // Stop simulation and toggle overlay OFF for the subsequent remnant tests
             var simStopDiag = await EvalWeb(@"(() => {
                 document.getElementById('btnSimStop').click();

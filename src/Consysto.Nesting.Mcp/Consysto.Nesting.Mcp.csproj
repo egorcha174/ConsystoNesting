@@ -5,9 +5,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.5.19</Version>
-    <FileVersion>0.5.19.0</FileVersion>
-    <AssemblyVersion>0.5.19.0</AssemblyVersion>
+    <Version>0.5.20</Version>
+    <FileVersion>0.5.20.0</FileVersion>
+    <AssemblyVersion>0.5.20.0</AssemblyVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Consysto.Nesting.Ipc\Consysto.Nesting.Ipc.csproj" />

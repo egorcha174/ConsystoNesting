@@ -5512,15 +5512,22 @@
     if ($('simTimeText')) $('simTimeText').textContent = fmtSimTime(simState.timeSec) + ' / ' + fmtSimTime(simState.totalSec);
     if ($('ribBtnSimulate')) $('ribBtnSimulate').classList.toggle('is-on', true);
     var curOp = I18N.t('js.simOpReady');
-    for (var i = 0; i < simState.steps.length; i++) {
-      var st = simState.steps[i];
-      if (simState.timeSec >= st.t0 && simState.timeSec <= st.t1) {
+    // Timeline steps are ordered by time. Binary search avoids scanning every
+    // segment on every animation frame just to update the status label.
+    var lo = 0, hi = simState.steps.length - 1, active = -1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      if (simState.steps[mid].t1 < simState.timeSec) lo = mid + 1;
+      else { active = mid; hi = mid - 1; }
+    }
+    if (active >= 0) {
+      var st = simState.steps[active];
+      if (simState.timeSec >= st.t0) {
         curOp = st.type === 'rapid' ? I18N.t('js.simOpRapid')
           : (st.type === 'pierce' ? I18N.t('js.simOpPierce')
           : (st.type === 'engrave' ? I18N.t('js.simOpEngrave')
           : (st.type === 'lead' ? I18N.t('js.simOpLead') : I18N.t('js.simOpCut'))));
         if (st.label) curOp += ' · ' + st.label;
-        break;
       }
     }
     if ($('simStatusPill')) $('simStatusPill').textContent = curOp;
@@ -5536,6 +5543,12 @@
     ctx.lineJoin = 'round';
     ctx.lineWidth = 2.6 / m.scale;
 
+    // Batch the travelled toolpath by operation type. The previous renderer
+    // issued beginPath()+stroke() for every single segment on every frame;
+    // with hundreds of parts this produced thousands of synchronous canvas
+    // strokes per frame and could make the WebView2 renderer appear frozen.
+    var cutPath = new Path2D(), leadPath = new Path2D(), engravePath = new Path2D();
+    var hasCut = false, hasLead = false, hasEngrave = false;
     for (var i = 0; i < simState.steps.length; i++) {
       var st = simState.steps[i];
       if (st.t0 > t) break;
@@ -5543,14 +5556,18 @@
       var ex = st.x0 + (st.x1 - st.x0) * frac;
       var ey = st.y0 + (st.y1 - st.y0) * frac;
       if (st.type === 'cut' || st.type === 'lead' || st.type === 'engrave') {
-        ctx.strokeStyle = st.type === 'engrave' ? '#AE3EC9' : (st.type === 'lead' ? '#F59F00' : '#2F9E44');
-        ctx.beginPath();
-        ctx.moveTo(st.x0, sh - st.y0);
-        ctx.lineTo(ex, sh - ey);
-        ctx.stroke();
+        var path = st.type === 'cut' ? cutPath : (st.type === 'lead' ? leadPath : engravePath);
+        path.moveTo(st.x0, sh - st.y0);
+        path.lineTo(ex, sh - ey);
+        if (st.type === 'cut') hasCut = true;
+        else if (st.type === 'lead') hasLead = true;
+        else hasEngrave = true;
       }
       hx = ex; hy = ey; activeType = st.type;
     }
+    if (hasCut) { ctx.strokeStyle = '#2F9E44'; ctx.stroke(cutPath); }
+    if (hasLead) { ctx.strokeStyle = '#F59F00'; ctx.stroke(leadPath); }
+    if (hasEngrave) { ctx.strokeStyle = '#AE3EC9'; ctx.stroke(engravePath); }
 
     // Draw Laser Head Marker
     var sy = sh - hy;
